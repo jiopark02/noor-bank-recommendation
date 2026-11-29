@@ -12,19 +12,19 @@ import {
   createSession,
   acceptTerms,
   sanitizeNameField,
+  clearLocalAuthState,
 } from "@/lib/validation";
 import {
   supabase,
   getSessionSafe,
   readSession,
+  removeSupabaseAuthCookies,
 } from "@/lib/supabase-browser";
 import { buildJsonAuthorizedHeaders } from "@/lib/supabaseAuthHeaders";
 import type { Session } from "@supabase/supabase-js";
-import {
-  surveyFailureMessage,
-  signupOutcome,
-  type SignupOutcome,
-} from "@/lib/surveySubmitOutcome";
+import { surveyFailureMessage } from "@/lib/surveySubmitOutcome";
+import { checkPasswordForServer } from "@/lib/passwordPolicy";
+import { runSignOut } from "@/lib/sessionFlow";
 import { MONEY_INPUT_MAX_LENGTH, moneyInputDigits } from "@/lib/moneyInputText";
 import { moneyInputKeyBlocked } from "@/lib/moneyInputText";
 import { AUTH_COPY } from "@/lib/authErrorCopy";
@@ -407,16 +407,25 @@ export default function SurveyPage() {
   const [data, setData] = useState<SurveyData>(INITIAL_DATA);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  // Set after a successful email signup: the form is replaced by a panel that
-  // says to check the inbox, or that the email could not be sent.
-  const [signupNotice, setSignupNotice] = useState<SignupOutcome | null>(null);
+  // Set after the first signup step was accepted: the form is replaced by a
+  // panel that says to check the inbox. The route answers the same whether or
+  // not the address has an account, so the panel says the same too.
+  const [signupNotice, setSignupNotice] = useState(false);
   const [signupEmail, setSignupEmail] = useState("");
   const [resendNotice, setResendNotice] = useState<string | null>(null);
   const [isResending, setIsResending] = useState(false);
-  // True when the user reaches /survey already authenticated (e.g. OAuth
-  // profile completion). In that case we skip account creation and the password
-  // fields, and submit the survey against their existing token.
+  // True when the user reaches /survey already authenticated: after an OAuth
+  // sign-in, or after confirming an email signup. The form then completes the
+  // profile against their existing token. Without a session the page shows
+  // the first signup step only: an email address.
   const [isAuthed, setIsAuthed] = useState(false);
+  // True when the signed-in account is an email signup whose owner has not
+  // chosen a password yet (app_metadata.password_unset). Read from the
+  // session for display only; the server reads the mark again and decides.
+  const [needsPassword, setNeedsPassword] = useState(false);
+  // Set once the first password is written. Writing it ends every session of
+  // the account, so the page signs this device out and asks to sign in.
+  const [passwordSet, setPasswordSet] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
   // Read markers only. See ViewedMark.
@@ -448,6 +457,11 @@ export default function SurveyPage() {
     if (!mountedRef.current || !nextSession?.user) return;
     const session = nextSession;
     setIsAuthed(true);
+    // One-way as well: a session whose copy of app_metadata predates the
+    // password write never clears it, and the server answers such a submit.
+    if (session.user.app_metadata?.password_unset === true) {
+      setNeedsPassword(true);
+    }
     let stored: Record<string, unknown> = {};
     try {
       stored = JSON.parse(localStorage.getItem("noor_user_profile") || "{}");
@@ -491,6 +505,11 @@ export default function SurveyPage() {
   const passwordsMatch =
     data.password === data.confirmPassword && data.confirmPassword.length > 0;
 
+  // The first password, judged by the rule the server applies (character
+  // rules plus the 72-byte ceiling).
+  const passwordReady =
+    checkPasswordForServer(data.password).ok && passwordsMatch;
+
   // Judged as the server judges them: a name that sanitizes to nothing (only
   // spaces or control characters) is missing, and the email must pass the
   // same format check the server applies.
@@ -525,7 +544,77 @@ export default function SurveyPage() {
     setData((prev) => ({ ...prev, [field]: value }));
   };
 
+  // The first signup step: the address only. No password, name or answer is
+  // sent; the owner of the address chooses those after opening the link. The
+  // route answers the same for every well-formed address, so the panel that
+  // follows says the same too.
+  const handleSignupStep = async () => {
+    const email = data.email.trim().toLowerCase();
+    if (!validateEmail(email).isValid) {
+      setSubmitError("Please enter a valid email address");
+      return;
+    }
+    setIsSubmitting(true);
+    setSubmitError(null);
+    try {
+      const response = await fetch("/api/survey", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result || result.success !== true) {
+        setSubmitError(surveyFailureMessage(result));
+        return;
+      }
+      setSignupEmail(email);
+      setSignupNotice(true);
+    } catch {
+      setSubmitError("Something went wrong. Please try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Writes the first password of an email signup, after the survey was
+  // saved. Writing it ends every session of the account on the server, so a
+  // success (or an account that already has one) signs this device out and
+  // shows the sign-in panel; the page never signs in with the password itself.
+  // Returns false when the password was refused and the form stays.
+  const submitFirstPassword = async (
+    headers: Record<string, string>
+  ): Promise<boolean> => {
+    const response = await fetch("/api/auth/set-password", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ password: data.password }),
+    });
+    if (response.status === 200 || response.status === 409) {
+      setData((prev) => ({ ...prev, password: "", confirmPassword: "" }));
+      const client = supabase;
+      await runSignOut("local", {
+        signOut: client ? (scope) => client.auth.signOut({ scope }) : null,
+        removeAuthCookies: removeSupabaseAuthCookies,
+        clearLocal: clearLocalAuthState,
+        navigate: () => setPasswordSet(true),
+      });
+      return true;
+    }
+    const body = await response.json().catch(() => null);
+    setSubmitError(
+      body && typeof body.error === "string" && body.error
+        ? body.error
+        : "We couldn't set your password. Please try again."
+    );
+    return false;
+  };
+
   const handleSubmit = async () => {
+    if (!isAuthed) {
+      await handleSignupStep();
+      return;
+    }
+
     // Second layer of the consent gate. The disabled attribute on the button is
     // UI only and can be stripped from the browser, so re-check before any
     // network call. This runs before setIsSubmitting so a rejected submit never
@@ -540,16 +629,14 @@ export default function SurveyPage() {
     setIsSubmitting(true);
     setSubmitError(null);
     try {
-      // Authenticated (OAuth) completion submits with a Bearer token, which the
-      // /api/survey route uses to skip account creation. Unauthenticated signup
-      // posts without a token — unchanged behavior.
+      // The signed-in completion submits with a Bearer token, which the
+      // /api/survey route uses to take the profile path.
       //
-      // This screen deliberately does NOT use getSupabaseBearerHeaders() on the
-      // authenticated path. That helper returns {} when it cannot get a token,
-      // which lets the request go out with no Authorization header at all; the
-      // route then reads it as an anonymous signup and answers with a signup
-      // error. That is exactly the failure this guard exists to prevent, and it
-      // happened in production.
+      // This screen deliberately does NOT use getSupabaseBearerHeaders(). That
+      // helper returns {} when it cannot get a token, which lets the request
+      // go out with no Authorization header at all; the route then reads it
+      // as the first step of an email signup. That is exactly the failure this
+      // guard exists to prevent, and it happened in production.
       //
       // The helper itself is left alone on purpose — it has call sites across
       // most of the app, and changing its return contract would touch every one
@@ -559,55 +646,48 @@ export default function SurveyPage() {
       // obtained, do not send the request at all. If getSupabaseBearerHeaders()
       // is ever changed to fail loudly on a missing token, this detour becomes
       // redundant and should be folded back into it.
-      let surveyHeaders: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
+      let read = await readSession(3000, "survey-submit");
 
-      if (isAuthed) {
-        let read = await readSession(3000, "survey-submit");
-
-        // "unavailable" means the read never answered — a timeout or a failed
-        // token refresh — not that the user is signed out, so it is worth one
-        // more try. "none" is an actual answer, so retrying it would only
-        // repeat itself. The retry runs on a shorter budget to bound how long
-        // the button can sit spinning before the user hears anything.
-        if (read.status === "unavailable") {
-          await new Promise((resolve) => setTimeout(resolve, 300));
-          read = await readSession(1500, "survey-submit-retry", 2);
-        }
-
-        if (read.status !== "session") {
-          // Neither branch claims the session expired. It may not have: both
-          // outcomes are reachable with a valid cookie session, and saying
-          // "you were signed out" would be a guess presented as fact.
-          //
-          // The two do need different advice, though, and collapsing them into
-          // one message is what made this dead-end before: "unavailable" is a
-          // read that never answered, so waiting and pressing the button again
-          // can genuinely clear it, but "none" is an answer — the same button
-          // will keep producing the same answer, and telling that user to try
-          // again in a moment is a promise the page cannot keep.
-          //
-          // The "none" copy asks for a reload rather than offering to switch
-          // this form back to account creation. Deliberately no
-          // setIsAuthed(false): that path would hand the signup form to
-          // someone who already has an account, and the email collision that
-          // follows has no self-service recovery. Being asked to reload is the
-          // cheaper failure. It does cost the typed answers — nothing on this
-          // screen persists a draft — so the copy says re-enter rather than
-          // claiming they are still here.
-          setSubmitError(
-            read.status === "unavailable"
-              ? "We couldn't confirm your sign-in just now, so your answers weren't submitted. Your answers are still here — please try again in a moment."
-              : "We couldn't confirm your sign-in, so your answers weren't submitted. Please reload the page and sign in if you're asked to, then enter your answers again."
-          );
-          return;
-        }
-
-        surveyHeaders = buildJsonAuthorizedHeaders({
-          Authorization: `Bearer ${read.session.access_token}`,
-        });
+      // "unavailable" means the read never answered — a timeout or a failed
+      // token refresh — not that the user is signed out, so it is worth one
+      // more try. "none" is an actual answer, so retrying it would only
+      // repeat itself. The retry runs on a shorter budget to bound how long
+      // the button can sit spinning before the user hears anything.
+      if (read.status === "unavailable") {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        read = await readSession(1500, "survey-submit-retry", 2);
       }
+
+      if (read.status !== "session") {
+        // Neither branch claims the session expired. It may not have: both
+        // outcomes are reachable with a valid cookie session, and saying
+        // "you were signed out" would be a guess presented as fact.
+        //
+        // The two do need different advice, though, and collapsing them into
+        // one message is what made this dead-end before: "unavailable" is a
+        // read that never answered, so waiting and pressing the button again
+        // can genuinely clear it, but "none" is an answer — the same button
+        // will keep producing the same answer, and telling that user to try
+        // again in a moment is a promise the page cannot keep.
+        //
+        // The "none" copy asks for a reload rather than offering to switch
+        // this form back to the signup step. Deliberately no
+        // setIsAuthed(false): that path would hand the signup form to
+        // someone who already has an account. Being asked to reload is the
+        // cheaper failure. It does cost the typed answers — nothing on this
+        // screen persists a draft — so the copy says re-enter rather than
+        // claiming they are still here.
+        setSubmitError(
+          read.status === "unavailable"
+            ? "We couldn't confirm your sign-in just now, so your answers weren't submitted. Your answers are still here — please try again in a moment."
+            : "We couldn't confirm your sign-in, so your answers weren't submitted. Please reload the page and sign in if you're asked to, then enter your answers again."
+        );
+        return;
+      }
+
+      const surveyHeaders = buildJsonAuthorizedHeaders({
+        Authorization: `Bearer ${read.session.access_token}`,
+      });
 
       // Every key below gets written to the database. The server decides what to
       // UPDATE by testing whether the KEY is present, not whether its value is
@@ -627,7 +707,6 @@ export default function SurveyPage() {
         body: JSON.stringify({
           first_name: data.firstName,
           email: data.email,
-          password: data.password,
           monthly_income: data.monthlyIncome,
           monthly_budget: data.monthlyExpenses,
           has_us_credit_history: data.hasUsCreditHistory,
@@ -641,16 +720,14 @@ export default function SurveyPage() {
         return;
       }
 
-      // A new email signup is unconfirmed and is not signed in here: nothing
-      // is recorded locally and no session is created. The password fields
-      // are emptied, and the form gives way to the check-your-email panel.
-      if (!isAuthed) {
+      // An email signup's first password, written only now that the survey
+      // is saved. Nothing is recorded locally on this path: the write ends the
+      // session, and the panel asks to sign in with the new password.
+      if (needsPassword) {
         // Third layer of the consent gate, and the only one that is not UI: a
         // user who did not tick the box gets no acceptance record written.
         if (data.agreeToTerms) acceptTerms();
-        setData((prev) => ({ ...prev, password: "", confirmPassword: "" }));
-        setSignupEmail(data.email.trim().toLowerCase());
-        setSignupNotice(signupOutcome(result));
+        await submitFirstPassword(surveyHeaders);
         return;
       }
 
@@ -713,23 +790,39 @@ export default function SurveyPage() {
     }
   };
 
+  if (passwordSet) {
+    return (
+      <div className="min-h-screen bg-white flex flex-col items-center justify-center px-6">
+        <div className="max-w-sm w-full text-center">
+          <h1 className="text-2xl font-semibold tracking-tight mb-3">
+            You&apos;re all set
+          </h1>
+          <p className="text-gray-500 mb-6">
+            Your password is set. Sign in with it.
+          </p>
+          <button
+            type="button"
+            onClick={() => router.push("/login")}
+            className="w-full py-3 bg-black text-white rounded-xl font-medium hover:bg-gray-800 transition-colors"
+          >
+            Go to sign in
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (signupNotice) {
     return (
       <div className="min-h-screen bg-white flex flex-col items-center justify-center px-6">
         <div className="max-w-sm w-full text-center">
           <h1 className="text-2xl font-semibold tracking-tight mb-3">
-            {signupNotice === "check-email"
-              ? "Check your email"
-              : "We couldn't send the confirmation email"}
+            Check your email
           </h1>
           <p className="text-gray-500 mb-6">
-            {signupNotice === "check-email"
-              ? "We sent a confirmation link to " +
-                signupEmail +
-                ". Open it and press Confirm email to finish creating your account."
-              : "Your account was created, but the confirmation email to " +
-                signupEmail +
-                " didn't go out. Please wait a minute, then send it again."}
+            {"We've sent a message to " +
+              signupEmail +
+              " with the next step. Open the link in it to confirm your address and finish setting up your account."}
           </p>
           <button
             type="button"
@@ -737,7 +830,7 @@ export default function SurveyPage() {
             disabled={isResending}
             className="w-full py-3 mb-3 bg-black text-white rounded-xl font-medium hover:bg-gray-800 transition-colors disabled:opacity-50"
           >
-            {isResending ? "Sending..." : "Send the confirmation email again"}
+            {isResending ? "Sending..." : "Send the email again"}
           </button>
           {resendNotice && (
             <p className="text-sm text-gray-600 mb-3">{resendNotice}</p>
@@ -768,9 +861,15 @@ export default function SurveyPage() {
           <h1 className="text-3xl font-semibold tracking-tight mb-2">
             {t("survey.step1.title")}
           </h1>
-          <p className="text-gray-500 mb-8">{t("survey.step1.subtitle")}</p>
+          <p className="text-gray-500 mb-8">
+            {isAuthed
+              ? t("survey.step1.subtitle")
+              : "Enter your email to get started. We'll send a link to confirm it; you'll choose your password and answer a few questions after that."}
+          </p>
 
           <div className="space-y-4">
+            {/* The signup step asks for the email address only. */}
+            {isAuthed && (
             <Input
               placeholder={t("survey.step1.firstName")}
               value={data.firstName}
@@ -785,6 +884,7 @@ export default function SurveyPage() {
               }
               required
             />
+            )}
 
             {/* Email with validation */}
             <div className="space-y-1">
@@ -815,10 +915,10 @@ export default function SurveyPage() {
               )}
             </div>
 
-            {/* Password + confirm create the account credentials. Hidden for an
-                already-authenticated user (OAuth profile completion), since no
-                new auth account is being created. */}
-            {!isAuthed && (
+            {/* Password + confirm: shown only to an email signup whose owner
+                has not chosen a password yet. It is written after the survey
+                is saved (submitFirstPassword). */}
+            {isAuthed && needsPassword && (
               <>
                 {/* Password with strength indicator */}
                 <PasswordInput
@@ -886,6 +986,38 @@ export default function SurveyPage() {
               </>
             )}
 
+            {/* The signup step shows the policies without asking for consent:
+                consent is given on the next step, by the owner of the address. */}
+            {!isAuthed && (
+              <p className="text-sm text-gray-500">
+                After confirming your email you&apos;ll be asked to accept our{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTermsModal(true);
+                    setTermsViewed(true);
+                  }}
+                  className="text-black underline hover:opacity-70"
+                >
+                  {t("survey.terms.title")}
+                </button>{" "}
+                {t("common.and")}{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPrivacyModal(true);
+                    setPrivacyViewed(true);
+                  }}
+                  className="text-black underline hover:opacity-70"
+                >
+                  {t("survey.privacy.title")}
+                </button>
+                .
+              </p>
+            )}
+
+            {isAuthed && (
+            <>
             {/* Money in */}
             <div className="pt-2">
               <label className="block text-sm font-medium text-gray-700 mb-2">
@@ -1013,6 +1145,8 @@ export default function SurveyPage() {
                 <span className="text-red-400 ml-1">*</span>
               </span>
             </label>
+            </>
+            )}
           </div>
         </div>
       </div>
@@ -1227,20 +1361,21 @@ export default function SurveyPage() {
           )}
           <button
             onClick={handleSubmit}
-            // First layer of the consent gate, and the only place required
-            // fields get checked now that this is a single screen. The read
+            // The signup step needs a well-formed address only. The signed-in
+            // form is the first layer of the consent gate, and the only place
+            // required fields get checked now that this is a single screen;
+            // an email signup's first password is checked here too. The read
             // markers (termsViewed / privacyViewed) are deliberately absent
             // from this condition.
             disabled={
               isSubmitting ||
-              !data.agreeToTerms ||
-              firstNameMissing ||
-              !data.monthlyIncome ||
-              !data.monthlyExpenses ||
-              (!isAuthed &&
-                (!emailValid ||
-                  !passwordValidation.isValid ||
-                  !passwordsMatch))
+              (!isAuthed && !emailValid) ||
+              (isAuthed &&
+                (!data.agreeToTerms ||
+                  firstNameMissing ||
+                  !data.monthlyIncome ||
+                  !data.monthlyExpenses ||
+                  (needsPassword && !passwordReady)))
             }
             className="w-full py-3.5 bg-black text-white rounded-xl font-medium transition-all duration-300 hover:bg-gray-800 disabled:bg-gray-300 disabled:cursor-not-allowed"
           >
@@ -1265,10 +1400,12 @@ export default function SurveyPage() {
                     d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
                   />
                 </svg>
-                {t("survey.submit.creating")}
+                {isAuthed ? t("survey.submit.creating") : "Sending..."}
               </span>
-            ) : (
+            ) : isAuthed ? (
               t("survey.submit.complete")
+            ) : (
+              "Continue"
             )}
           </button>
         </div>
