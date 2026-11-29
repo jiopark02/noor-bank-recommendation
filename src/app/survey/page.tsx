@@ -459,7 +459,16 @@ export default function SurveyPage() {
     setIsAuthed(true);
     // One-way as well: a session whose copy of app_metadata predates the
     // password write never clears it, and the server answers such a submit.
-    if (session.user.app_metadata?.password_unset === true) {
+    // The mark counts only while the account still signs in by email: a
+    // sign-in with another provider for the same address removes the email
+    // provider but leaves the mark, and that user needs no password here.
+    const appMetadata = session.user.app_metadata;
+    const providers = appMetadata?.providers;
+    if (
+      appMetadata?.password_unset === true &&
+      Array.isArray(providers) &&
+      providers.indexOf("email") !== -1
+    ) {
       setNeedsPassword(true);
     }
     let stored: Record<string, unknown> = {};

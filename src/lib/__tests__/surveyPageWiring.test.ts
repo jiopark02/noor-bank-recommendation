@@ -14,6 +14,8 @@ import { describe, it, expect } from "vitest";
  *       sending more than the address                               -> W7, PW7
  *   the first password sent before the survey is saved, or for an
  *       account without the mark                                    -> W10
+ *   the password fields shown without the email provider, or on a
+ *       mark that is not exactly true                               -> W12
  *   a written password followed by a sign-in or by the dashboard,
  *       or 409 answered differently from 200                        -> W11
  *   the password put back into the /api/survey body                 -> PW6
@@ -165,6 +167,18 @@ describe("survey page wiring: submit result", () => {
     const panel = pageRegion("if (passwordSet) {", "if (signupNotice) {");
     expect(panel).toContain("Your password is set. Sign in with it.");
     expect(panel).toContain('onClick={() => router.push("/login")}');
+  });
+
+  it("W12 the password fields need the mark exactly true and the email provider still on the account", () => {
+    const adopt = pageRegion("const adoptSession = useCallback(", "let stored: Record<string, unknown>");
+    expect(adopt).toContain("const appMetadata = session.user.app_metadata;");
+    expect(adopt).toContain("const providers = appMetadata?.providers;");
+    expect(adopt).toContain(
+      'if ( appMetadata?.password_unset === true && Array.isArray(providers) && providers.indexOf("email") !== -1 ) { setNeedsPassword(true); }'
+    );
+    const page = readFileSync(PAGE, "utf8");
+    expect(page.split("setNeedsPassword(true)").length - 1).toBe(1);
+    expect(page.split("setNeedsPassword(").length - 1).toBe(1);
   });
 
   it("W4 the signed-in path records the user with true", () => {
