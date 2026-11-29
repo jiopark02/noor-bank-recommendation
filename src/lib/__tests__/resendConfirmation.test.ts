@@ -21,6 +21,7 @@ import { validatePassword } from "../validation";
  *   a user without the first-password mark mailed           -> X10
  *   an account created for an address with none             -> X11
  *   the answer depending on anything but the address format -> X1b
+ *   the default logger writing every line as an error       -> LV3
  */
 
 const EMAIL = "Person.Name@Example.com";
@@ -241,6 +242,41 @@ describe("log lines", () => {
     for (const line of lines(d)) {
       expect(line.toLowerCase()).not.toContain(NORMALIZED);
       expect(line.toLowerCase()).not.toContain("@");
+    }
+  });
+
+  it("LV3 without an injected logger, each line goes to the console method of its level only", async () => {
+    const methods = ["info", "warn", "error", "log"] as const;
+    const cases: Array<[Partial<ConfirmationMailDeps>, "info" | "warn" | "error", string]> = [
+      [
+        { lookup: vi.fn(async () => ({ kind: "none" as const })) },
+        "info",
+        "[resend-confirmation] branch=none outcome=nothing_to_send",
+      ],
+      [{}, "info", "[resend-confirmation] branch=unconfirmed outcome=sent"],
+      [
+        { getAuthUser: vi.fn(async () => authUser({ appMetadata: { provider: "email" } })) },
+        "warn",
+        "[resend-confirmation] branch=unconfirmed outcome=legacy_unmarked",
+      ],
+      [
+        { lookup: vi.fn(async () => ({ kind: "error" as const })) },
+        "error",
+        "[resend-confirmation] branch=unknown outcome=lookup_error",
+      ],
+    ];
+    for (const [overrides, level, line] of cases) {
+      const spies = methods.map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+      try {
+        const d = deps(overrides);
+        delete (d as Partial<ConfirmationMailDeps>).log;
+        await runResendConfirmation(NORMALIZED, d);
+        methods.forEach((m, i) => {
+          expect(spies[i].mock.calls, m).toEqual(m === level ? [[line]] : []);
+        });
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+      }
     }
   });
 });

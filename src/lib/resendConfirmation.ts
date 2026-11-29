@@ -2,6 +2,7 @@ import { randomBytes } from "crypto";
 import { PASSWORD_SYMBOLS } from "./validation";
 import {
   codeOf,
+  defaultMailLog,
   emitMailLine,
   normalizeSignupEmail,
   sendConfirmationToUnconfirmed,
@@ -35,7 +36,8 @@ import {
  * LOGGING
  * One line per request after the response: `[resend-confirmation]
  * branch=<branch> outcome=<outcome>`, plus `code=<code>` when an error
- * carried one. Never the address.
+ * carried one. Never the address. The level follows the outcome, by the same
+ * rule as the signup step's line (mailLogLevel, emailSignup.ts).
  */
 
 export const RESEND_MAX_BODY_BYTES = 4096;
@@ -74,7 +76,7 @@ export async function runResendConfirmation(
   email: string,
   deps: ConfirmationMailDeps
 ): Promise<void> {
-  const log = deps.log ?? ((line: string) => console.error(line));
+  const log = deps.log ?? defaultMailLog;
   let branch = "unknown";
   let result: MailOutcome;
   try {

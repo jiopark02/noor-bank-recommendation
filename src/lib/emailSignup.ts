@@ -58,7 +58,10 @@ import { hasPasswordUnsetMark } from "./passwordSet";
  * LOGGING
  * One line per request after the response: `[signup-step1] branch=<branch>
  * outcome=<outcome>`, plus `code=<code>` when an error carried one. Never the
- * address, a name, a password or a user id.
+ * address, a name, a password or a user id. The level follows the outcome
+ * (mailLogLevel): info when the run did what it should or there is evidence
+ * nothing was owed, warn when nothing failed but the address got no email and
+ * nothing shows it had one, error for every other outcome.
  */
 
 export const SIGNUP_PAUSED_MESSAGE =
@@ -151,9 +154,40 @@ export type ConfirmationMailDeps = {
   randomPassword: () => string;
   /** Base of the confirmation link. */
   appUrl: string;
-  /** Defaults to console.error. Injected so tests stay quiet. */
-  log?: (line: string) => void;
+  /** Defaults to defaultMailLog. Injected so tests stay quiet. */
+  log?: MailLog;
 };
+
+export type MailLogLevel = "info" | "warn" | "error";
+
+export type MailLog = (line: string, level: MailLogLevel) => void;
+
+/**
+ * info: the run did what it should, or there is evidence nothing was owed
+ * (a held claim means a recent send to that user).
+ */
+const INFO_OUTCOMES = ["sent", "held", "nothing_to_send", "auth_confirmed", "no_auth_user"];
+
+/**
+ * warn: nothing failed, but the address got no email and nothing shows that
+ * it had one: the address is held elsewhere (exists_on_create), or the user
+ * predates the first-password mark (legacy_unmarked).
+ */
+const WARN_OUTCOMES = ["exists_on_create", "legacy_unmarked"];
+
+/** The level of an outcome's line. An outcome in neither list is an error. */
+export function mailLogLevel(outcome: string): MailLogLevel {
+  if (INFO_OUTCOMES.indexOf(outcome) !== -1) return "info";
+  if (WARN_OUTCOMES.indexOf(outcome) !== -1) return "warn";
+  return "error";
+}
+
+/** Writes the line through the console method of its level. */
+export function defaultMailLog(line: string, level: MailLogLevel): void {
+  if (level === "info") console.info(line);
+  else if (level === "warn") console.warn(line);
+  else console.error(line);
+}
 
 export type CreateMarkedUserArgs = {
   email: string;
@@ -287,16 +321,16 @@ async function sendAccountExists(
   return trySend(() => deps.sendAccountExistsEmail(email));
 }
 
-/** Writes one line. */
+/** Writes one line, at the level of its outcome. */
 export function emitMailLine(
   prefix: string,
   branch: string,
   result: MailOutcome,
-  log: (line: string) => void
+  log: MailLog
 ): void {
   let line = prefix + " branch=" + branch + " outcome=" + result.outcome;
   if (result.code !== undefined) line += " code=" + result.code;
-  log(line);
+  log(line, mailLogLevel(result.outcome));
 }
 
 /**
@@ -304,7 +338,7 @@ export function emitMailLine(
  * answer has gone, where a throw would reach no one.
  */
 export async function runSignupStepOne(email: string, deps: SignupMailDeps): Promise<void> {
-  const log = deps.log ?? ((line: string) => console.error(line));
+  const log = deps.log ?? defaultMailLog;
   let branch = "unknown";
   let result: MailOutcome;
   try {

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   checkSignupRequest,
+  mailLogLevel,
   runSignupStepOne,
   SIGNUP_ACCEPTED_MESSAGE,
   SIGNUP_PAUSED_MESSAGE,
@@ -40,6 +41,10 @@ import { validatePassword } from "../validation";
  *   an Auth read error read as "no user"                      -> RS13
  *   the Auth email's trim / lower-casing removed              -> RS17
  *   an address or name in a log line                         -> L1
+ *   an outcome moved to another log level                    -> LV1
+ *   an outcome missing from the level lists read as info     -> LV2
+ *   the default logger ignoring the level                    -> LV3
+ *   the level written into the line's text                   -> LV4
  *   a throw escaping after the answer                         -> TH1
  */
 
@@ -532,6 +537,76 @@ describe("log lines", () => {
         expect(line).not.toContain("Stored");
       }
     }
+  });
+
+  it("LV1 each outcome has its level: info when done or nothing was owed, warn when the address got nothing, error otherwise", () => {
+    const expected: Array<[string, string]> = [
+      ["sent", "info"],
+      ["held", "info"],
+      ["nothing_to_send", "info"],
+      ["auth_confirmed", "info"],
+      ["no_auth_user", "info"],
+      ["exists_on_create", "warn"],
+      ["legacy_unmarked", "warn"],
+      ["lookup_error", "error"],
+      ["claim_error", "error"],
+      ["auth_read_error", "error"],
+      ["create_error", "error"],
+      ["link_error", "error"],
+      ["link_id_mismatch", "error"],
+      ["email_mismatch", "error"],
+      ["send_failed", "error"],
+      ["threw", "error"],
+    ];
+    expect(expected.map(([outcome]) => [outcome, mailLogLevel(outcome)])).toEqual(expected);
+  });
+
+  it("LV2 an outcome in neither list is an error", () => {
+    for (const outcome of ["", "something_new", "SENT", "sent "]) {
+      expect(mailLogLevel(outcome)).toBe("error");
+    }
+  });
+
+  it("LV3 without an injected logger, each line goes to the console method of its level only", async () => {
+    const methods = ["info", "warn", "error", "log"] as const;
+    const cases: Array<[Partial<SignupMailDeps>, "info" | "warn" | "error", string]> = [
+      [{}, "info", "[signup-step1] branch=none outcome=sent"],
+      [
+        { createMarkedUser: vi.fn(async () => ({ userId: null, error: { code: "email_exists" } })) },
+        "warn",
+        "[signup-step1] branch=none outcome=exists_on_create",
+      ],
+      [
+        { lookup: vi.fn(async () => ({ kind: "error" as const })) },
+        "error",
+        "[signup-step1] branch=unknown outcome=lookup_error",
+      ],
+    ];
+    for (const [overrides, level, line] of cases) {
+      const spies = methods.map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+      try {
+        const d = deps(overrides);
+        delete (d as Partial<SignupMailDeps>).log;
+        await runSignupStepOne(NORMALIZED, d);
+        methods.forEach((m, i) => {
+          expect(spies[i].mock.calls, m).toEqual(m === level ? [[line]] : []);
+        });
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+      }
+    }
+  });
+
+  it("LV4 an injected logger gets the unchanged line and the level as a separate argument", async () => {
+    const sent = deps();
+    await runSignupStepOne(NORMALIZED, sent);
+    expect(sent.log.mock.calls).toEqual([["[signup-step1] branch=none outcome=sent", "info"]]);
+
+    const failed = deps({ lookup: vi.fn(async () => ({ kind: "error" as const })) });
+    await runSignupStepOne(NORMALIZED, failed);
+    expect(failed.log.mock.calls).toEqual([
+      ["[signup-step1] branch=unknown outcome=lookup_error", "error"],
+    ]);
   });
 
   it("MK1 the placeholder password the route passes meets the policy (generatePlaceholderPassword)", async () => {
