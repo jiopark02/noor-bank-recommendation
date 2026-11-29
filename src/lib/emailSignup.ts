@@ -34,9 +34,12 @@ import { hasPasswordUnsetMark } from "./passwordSet";
  *                at any point leaves no unmarked user behind. Then the send is
  *                claimed and, only when claimed, generateLink makes the token
  *                that is sent. A creation refused because the address already
- *                exists ends the run with nothing sent: another request, or
- *                another sign-in method, holds the address, and the next
- *                request for it takes the branch that applies.
+ *                exists ends the run with nothing sent. It has two causes.
+ *                Another request created the user first: the next request
+ *                for the address finds that user and takes its branch. Or a
+ *                sign-in identity of another account (an external sign-in)
+ *                holds the address: the lookup keeps answering none, so every
+ *                later request for it ends here too and nothing is ever sent.
  *   unconfirmed  sendConfirmationToUnconfirmed: a new link for an unconfirmed
  *                user that carries the mark. A user without it was created by
  *                an earlier version of this flow with a password the requester
@@ -150,7 +153,11 @@ export type ConfirmationMailDeps = {
   /** claimConfirmationSend bound to the service-role rpc. */
   claimConfirmationSend: (userId: string) => Promise<ConfirmationClaim>;
   sendConfirmationEmail: (email: string, link: string) => Promise<boolean>;
-  /** A password nobody knows, for generateLink's required argument. */
+  /**
+   * A password nobody knows, a new one on each call: generateLink's required
+   * argument, and in the first signup step also the password a new user is
+   * created with (createMarkedUser).
+   */
   randomPassword: () => string;
   /** Base of the confirmation link. */
   appUrl: string;
