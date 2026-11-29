@@ -1,12 +1,18 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { createAdminClient, isSupabaseAdminConfigured } from "@/lib/supabase";
 import { v4 as uuidv4 } from "uuid";
-import { sendSignupConfirmationEmail } from "@/lib/email";
+import { sendAccountExistsEmail, sendSignupConfirmationEmail } from "@/lib/email";
 import { claimConfirmationSend } from "@/lib/confirmationSendLimit";
 import { sanitizeNameField } from "@/lib/validation";
 import { getAuthenticatedUserIdFromRequest } from "@/lib/apiAuth";
 import { toLogSafeError } from "@/lib/logSafeError";
-import { createEmailAccount, NAME_REQUIRED_MESSAGE } from "@/lib/emailSignup";
+import {
+  checkSignupRequest,
+  NAME_REQUIRED_MESSAGE,
+  runSignupStepOne,
+} from "@/lib/emailSignup";
+import { lookupAuthUserByEmail } from "@/lib/authUserLookup";
+import { generatePlaceholderPassword } from "@/lib/resendConfirmation";
 import { decideNameUpdate } from "@/lib/surveyNameUpdate";
 import { DEFAULT_FIRST_NAME, firstNameForClient } from "@/lib/defaultFirstName";
 import { checkSurveyMoney } from "@/lib/surveyMoney";
@@ -14,8 +20,8 @@ import { INVALID_MONTHLY_AMOUNT } from "@/lib/signupCodes";
 import { readRequestJsonWithByteLimit } from "@/lib/boundedRequestJson";
 
 // Temporary signup pause (fail-open). Gates ONLY the unauthenticated
-// email/password signup path below; the authenticated OAuth
-// profile-completion path is never affected. Blocks only when SIGNUP_DISABLED
+// email signup path below; the authenticated profile-completion path is
+// never affected. Blocks only when SIGNUP_DISABLED
 // is exactly "true" — any other value, including unset, leaves signup open, so
 // forgetting to remove the variable on resume can never silently close signups.
 // This is a temporary launch-gating measure, not a permanent gate.
@@ -25,9 +31,9 @@ function isSignupDisabled(): boolean {
 
 const INVALID_BODY_MESSAGE = "Request body must be a JSON object.";
 
-// The form sends a name, an email address, a password and three short
-// answers, well under this; the margin leaves room for a long password. A
-// larger body is refused before it is parsed.
+// The signup form sends an email address only, and the signed-in form a name,
+// an address and three short answers, all well under this. A larger body is
+// refused before it is parsed.
 const SURVEY_MAX_BODY_BYTES = 8192;
 
 // The request body as a plain JSON object; "too_large" for a body over the
@@ -70,9 +76,8 @@ function isConfirmedRow(data: unknown): boolean {
   return Array.isArray(data) && data.length > 0;
 }
 
-// Shared survey_responses row mapping. Used by BOTH the unauthenticated signup
-// path and the authenticated (OAuth profile-completion) path, so the field
-// mapping lives in exactly one place and never drifts between the two.
+// The survey_responses row mapping, used by the signed-in path for a first
+// submit. The unauthenticated signup path writes no survey row.
 //
 // Only the monthly money answers and the credit-history answer are taken from
 // the body; every other body key is ignored. Columns this object does not
@@ -146,17 +151,140 @@ function buildSurveyUpdate(
   return update;
 }
 
+const AUTH_REQUIRED_MESSAGE =
+  "We couldn't verify your sign-in for this request. Please reload the page and try again.";
+
+// The first step of an email signup: an address, nothing else. Everything
+// decided before the answer is here; everything else runs after it
+// (runSignupStepOne, emailSignup.ts), so the answer is the same 200 whether
+// the address is new, unconfirmed or confirmed.
+async function signupStepOne(request: NextRequest): Promise<NextResponse> {
+  // A body over the byte limit is 413 and a body that is not a plain JSON
+  // object is 400, each with no database read or write and nothing logged.
+  const surveyData = await readJsonObjectBody(request);
+  if (surveyData === "too_large") {
+    return NextResponse.json(
+      { success: false, message: "Request is too large" },
+      { status: 413 }
+    );
+  }
+  if (!surveyData) {
+    return NextResponse.json(
+      { success: false, message: INVALID_BODY_MESSAGE },
+      { status: 400 }
+    );
+  }
+
+  // The pause gate, then the address. Only `email` is read from the body.
+  const check = checkSignupRequest(surveyData, isSignupDisabled);
+  if (check.kind === "respond") {
+    return NextResponse.json(check.result.body, { status: check.result.status });
+  }
+
+  // A deployment fault, the same for every address.
+  if (!isSupabaseAdminConfigured()) {
+    return NextResponse.json(
+      {
+        success: false,
+        message:
+          "Supabase admin is not configured. Set SUPABASE_SERVICE_ROLE_KEY to enable signup.",
+      },
+      { status: 500 }
+    );
+  }
+
+  const supabaseAdmin = createAdminClient();
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://noor.financial";
+  const email = check.email;
+
+  after(() =>
+    runSignupStepOne(email, {
+      lookup: (address) =>
+        lookupAuthUserByEmail((fn, args) => supabaseAdmin.rpc(fn, args), address),
+
+      // Read-only. A user that does not exist is "no user", not an error.
+      getAuthUser: async (userId) => {
+        const { data, error } = await supabaseAdmin.auth.admin.getUserById(userId);
+        if (error) {
+          const missing =
+            (error as { code?: unknown }).code === "user_not_found" ||
+            (error as { status?: unknown }).status === 404;
+          return missing ? { user: null, error: null } : { user: null, error };
+        }
+        const user = data?.user;
+        if (!user) return { user: null, error: null };
+        return {
+          user: {
+            email: user.email ?? null,
+            emailConfirmed: Boolean(user.email_confirmed_at),
+            appMetadata: user.app_metadata ?? {},
+            userMetadata: user.user_metadata ?? {},
+          },
+          error: null,
+        };
+      },
+
+      // Returns an existing unconfirmed user with a new token. Only the hashed
+      // token and the user id are read; the action link is not.
+      generateSignupLink: async ({ email: address, password, data }) => {
+        const { data: link, error } = await supabaseAdmin.auth.admin.generateLink({
+          type: "signup",
+          email: address,
+          password,
+          options: { data },
+        });
+        return {
+          userId: link?.user?.id ?? null,
+          hashedToken: link?.properties?.hashed_token ?? null,
+          error,
+        };
+      },
+
+      // Creates the user and its first-password mark in one call. Without
+      // email_confirm the user stays unconfirmed, and the admin API sends no
+      // email of its own. Only the id is read.
+      createMarkedUser: async ({ email: address, password }) => {
+        const { data: created, error } = await supabaseAdmin.auth.admin.createUser({
+          email: address,
+          password,
+          app_metadata: { password_unset: true },
+        });
+        return { userId: created?.user?.id ?? null, error };
+      },
+
+      claimConfirmationSend: (userId) =>
+        claimConfirmationSend((fn, args) => supabaseAdmin.rpc(fn, args), userId),
+
+      sendConfirmationEmail: sendSignupConfirmationEmail,
+      sendAccountExistsEmail: (address) => sendAccountExistsEmail(address, appUrl),
+      randomPassword: generatePlaceholderPassword,
+      appUrl,
+    })
+  );
+
+  return NextResponse.json(check.result.body, { status: check.result.status });
+}
+
 export async function POST(request: NextRequest) {
   try {
-    // A Bearer token switches this route into the authenticated
-    // profile-completion path (OAuth users, who already have an auth account).
-    // Without a token, the email/password signup path runs.
-    // Header-only read; does not consume the JSON body.
+    // A verified Bearer token: the signed-in path. No Authorization header at
+    // all: the first step of an email signup. A header that does not verify
+    // is 401; it is never answered as a signup. Without a header the check
+    // returns at once, so the signup step waits on nothing that depends on
+    // the address. Header-only read; does not consume the JSON body.
     const authUserId = await getAuthenticatedUserIdFromRequest(request);
+    if (!authUserId) {
+      if (!request.headers.get("authorization")) {
+        return await signupStepOne(request);
+      }
+      return NextResponse.json(
+        { success: false, message: AUTH_REQUIRED_MESSAGE, code: "AUTH_REQUIRED" },
+        { status: 401 }
+      );
+    }
 
-    // Before every other check, on both paths: a body over the byte limit is
-    // 413 and a body that is not a plain JSON object is 400, each with no
-    // database read or write and nothing logged.
+    // A body over the byte limit is 413 and a body that is not a plain JSON
+    // object is 400, each with no database read or write and nothing logged.
     const surveyData = await readJsonObjectBody(request);
     if (surveyData === "too_large") {
       return NextResponse.json(
@@ -171,10 +299,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // The credit-history answer is stored in a boolean column on both paths.
-    // When the key is present it must be true, false or null (null clears the
-    // stored answer on a re-submit); anything else is 400 here, before any
-    // account is created or row written. An absent key is not an error.
+    // The credit-history answer is stored in a boolean column. When the key
+    // is present it must be true, false or null (null clears the stored
+    // answer on a re-submit); anything else is 400 here, before any row is
+    // written. An absent key is not an error.
     if (
       Object.prototype.hasOwnProperty.call(surveyData, "has_us_credit_history") &&
       surveyData.has_us_credit_history !== true &&
@@ -201,120 +329,17 @@ export async function POST(request: NextRequest) {
     const supabaseAdmin = createAdminClient();
     const now = new Date().toISOString();
     const firstName = sanitizeNameField(surveyData.first_name) || null;
-    const lastName = sanitizeNameField(surveyData.last_name) || null;
 
-    if (!authUserId) {
-      // ---- UNAUTHENTICATED PATH (email/password signup) ----
-      // Every branch lives in src/lib/emailSignup.ts; this is wiring.
-      const result = await createEmailAccount(
-        {
-          email: surveyData.email,
-          password: surveyData.password,
-          firstName,
-          lastName,
-          surveyBody: surveyData,
-        },
-        {
-          isSignupDisabled,
-
-          // Creates the user unconfirmed, or returns an existing unconfirmed
-          // one with a new token. Only the hashed token and the user id are
-          // read; the action link is not.
-          generateSignupLink: async ({ email, password, data }) => {
-            const { data: link, error } =
-              await supabaseAdmin.auth.admin.generateLink({
-                type: "signup",
-                email,
-                password,
-                options: { data },
-              });
-            return {
-              userId: link?.user?.id ?? null,
-              hashedToken: link?.properties?.hashed_token ?? null,
-              error,
-            };
-          },
-
-          // Read-only. A user that does not exist is "no user", not an error;
-          // only the email and whether it is confirmed are read.
-          getAuthUser: async (userId) => {
-            const { data, error } =
-              await supabaseAdmin.auth.admin.getUserById(userId);
-            if (error) {
-              const missing =
-                (error as { code?: unknown }).code === "user_not_found" ||
-                (error as { status?: unknown }).status === 404;
-              return missing ? { user: null, error: null } : { user: null, error };
-            }
-            const user = data?.user;
-            if (!user) return { user: null, error: null };
-            return {
-              user: {
-                email: user.email ?? null,
-                emailConfirmed: Boolean(user.email_confirmed_at),
-              },
-              error: null,
-            };
-          },
-
-          // The error is returned as PostgREST gave it, so its code (23505
-          // decides a branch) reaches the decision.
-          insertProfile: async (row) => {
-            const { error } = await supabaseAdmin.from("users").insert(row);
-            return { error };
-          },
-
-          deleteAuthUser: async (userId) => {
-            const { error } = await supabaseAdmin.auth.admin.deleteUser(userId);
-            return { error };
-          },
-
-          insertSurveyResponse: async (userId) => {
-            const { error } = await supabaseAdmin
-              .from("survey_responses")
-              .insert(buildSurveyRow(userId, surveyData, now));
-            return { error };
-          },
-
-          claimConfirmationSend: (userId) =>
-            claimConfirmationSend((fn, args) => supabaseAdmin.rpc(fn, args), userId),
-
-          sendConfirmationEmail: sendSignupConfirmationEmail,
-
-          appUrl: process.env.NEXT_PUBLIC_APP_URL || "https://noor.financial",
-
-          findProfileByEmail: async (email) => {
-            const { data, error } = await supabaseAdmin
-              .from("users")
-              .select("id, first_name, last_name")
-              .eq("email", email)
-              .maybeSingle();
-            return {
-              row: data
-                ? {
-                    id: String(data.id),
-                    first_name: data.first_name ?? null,
-                    last_name: data.last_name ?? null,
-                  }
-                : null,
-              error,
-            };
-          },
-
-          now: () => now,
-        }
-      );
-
-      return NextResponse.json(result.body, { status: result.status });
-    }
-
-    // ---- AUTHENTICATED PATH (OAuth profile completion) ----
-    // Identity comes ONLY from the verified token. Any body id/email/password
-    // is ignored. No auth user is created and no password is required.
+    // ---- AUTHENTICATED PATH (profile completion) ----
+    // Reached after an OAuth sign-in and after an email signup's
+    // confirmation. Identity comes ONLY from the verified token. Any body
+    // id/email/password is ignored. No auth user is created and no password
+    // is read; an email signup's first password goes to
+    // /api/auth/set-password.
     const userId = authUserId;
 
     // A first name that is empty after sanitizing is refused before anything
-    // is read or written, with the same answer the signup path gives.
+    // is read or written.
     if (!firstName) {
       return NextResponse.json(
         { success: false, message: NAME_REQUIRED_MESSAGE },

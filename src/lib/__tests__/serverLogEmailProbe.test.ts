@@ -250,9 +250,9 @@ const CONSOLE_CALL_COUNTS: Record<keyof typeof FILES, number> = {
   waitlist: 3,
   syncProfile: 2,
   email: 4,
-  emailSignup: 1,
+  emailSignup: 3,
   resendRoute: 0,
-  resendConfirmation: 1,
+  resendConfirmation: 0,
   emailConfirmation: 0,
   confirmationSendLimit: 0,
 };
@@ -419,7 +419,7 @@ const ALLOWED_BY_FILE: Record<keyof typeof FILES, string[]> = {
   syncProfile: [],
   emailSignup: ["line"],
   resendRoute: [],
-  resendConfirmation: ["line"],
+  resendConfirmation: [],
   emailConfirmation: [],
   confirmationSendLimit: [],
 };

@@ -330,9 +330,9 @@ export function storedNamesFromRow(row: unknown): DisplayNames | null {
 /**
  * The names the local profile gets after an email confirmation: the names the
  * profile sync reported writing, else the stored users row, else empty.
- * user_metadata is deliberately not an input: a second signup request for the
- * same unconfirmed email overwrites it with whatever names that request sent,
- * while the users row keeps the first signup's names.
+ * user_metadata is deliberately not an input: an email signup writes no names
+ * there, and an account made by an earlier version of the signup may hold
+ * names whoever sent that request chose.
  */
 export function chooseConfirmedNames(input: {
   synced: DisplayNames | null;

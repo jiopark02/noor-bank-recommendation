@@ -13,6 +13,7 @@ import {
 } from "@/lib/validation";
 import { supabase, removeSupabaseAuthCookies } from "@/lib/supabase-browser";
 import { runPasswordReset } from "@/lib/sessionFlow";
+import { clearPasswordMarker } from "@/lib/passwordMarkerClear";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { AUTH_COPY, authErrorCode, copyForAuthError } from "@/lib/authErrorCopy";
 
@@ -191,10 +192,30 @@ export default function ForgotPasswordPage() {
       // clears local auth state. The user then signs in with the new password.
       // Once the password has changed the reset counts as done even if the
       // sign-out fails; see runPasswordReset.
+      //
+      // An account an email signup created carries a first-password mark
+      // until a password is chosen. Choosing it here counts too, so once the
+      // update succeeds, and before the global sign-out ends the recovery
+      // session, the mark is removed with that session's token. The call
+      // never throws and never changes the outcome: the password has already
+      // changed, and a mark left behind only means the next survey visit
+      // asks for a password once more (see passwordMarkerClear.ts).
+      let recoveryAccessToken: string | null = null;
       const outcome = await runPasswordReset({
-        verify: () =>
-          client.auth.verifyOtp({ type: "recovery", token_hash: tokenHash }),
-        update: () => client.auth.updateUser({ password: newPassword }),
+        verify: async () => {
+          const verified = await client.auth.verifyOtp({ type: "recovery", token_hash: tokenHash });
+          recoveryAccessToken = verified.data?.session?.access_token ?? null;
+          return verified;
+        },
+        update: async () => {
+          const updated = await client.auth.updateUser({ password: newPassword });
+          if (!updated.error) {
+            await clearPasswordMarker(recoveryAccessToken, {
+              fetch: (url, init) => fetch(url, init),
+            });
+          }
+          return updated;
+        },
         signOut: (scope) => client.auth.signOut({ scope }),
         removeAuthCookies: removeSupabaseAuthCookies,
       });

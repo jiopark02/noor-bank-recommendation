@@ -10,7 +10,15 @@ import { describe, it, expect } from "vitest";
  *
  * Mutations of page.tsx and the tests each one turns red:
  *   P1  a failure not shown through surveyFailureMessage            -> W1
- *   M18 the unconfirmed signup recorded or signed in locally        -> W7
+ *   M18 the signup step recording anything locally, signing in, or
+ *       sending more than the address                               -> W7, PW7
+ *   the first password sent before the survey is saved, or for an
+ *       account without the mark                                    -> W10
+ *   the password fields shown without the email provider, or on a
+ *       mark that is not exactly true                               -> W12
+ *   a written password followed by a sign-in or by the dashboard,
+ *       or 409 answered differently from 200                        -> W11
+ *   the password put back into the /api/survey body                 -> PW6
  *   M25 the stay-signed-in checkbox rendered again                  -> W8
  *   P5  the signed-in path recording something other than true      -> W4
  *   P6  the submit gate testing the unsanitized first name          -> W5
@@ -108,14 +116,12 @@ describe("survey page wiring: submit result", () => {
     );
   });
 
-  it("W7 a new signup is not signed in or recorded: only consent, the password reset and the panel", () => {
-    const signup = between(codeWithStrings, "if (!isAuthed) { if (data.agreeToTerms)", "recordSignedInUser(result.userId, true);");
-    expect(signup).toContain("if (data.agreeToTerms) acceptTerms();");
-    expect(signup).toContain(
-      'setData((prev) => ({ ...prev, password: "", confirmPassword: "" }));'
-    );
-    expect(signup).toContain("setSignupNotice(signupOutcome(result));");
-    expect(signup.trimEnd().endsWith("return; }")).toBe(true);
+  it("W7 the signup step sends the address only, records nothing and shows the panel", () => {
+    expect(code).toMatch(/^const handleSubmit = async \(\) => \{ if \(!isAuthed\) \{ await handleSignupStep\(\); return; \}/);
+    const step = pageRegion("const handleSignupStep = async", "const submitFirstPassword = async");
+    expect(step).toContain('fetch("/api/survey", {');
+    expect(step).toContain("body: JSON.stringify({ email }),");
+    expect(step).toContain("setSignupNotice(true);");
     for (const forbidden of [
       "signInWithPassword",
       "recordSignedInUser",
@@ -123,12 +129,56 @@ describe("survey page wiring: submit result", () => {
       "noor_user_id",
       "localStorage",
       "createSession",
+      "acceptTerms",
+      "Authorization",
       "router.",
     ]) {
-      expect(signup).not.toContain(forbidden);
+      expect(step).not.toContain(forbidden);
     }
     // Nowhere in the page does a password sign-in remain.
     expect(readFileSync(PAGE, "utf8")).not.toContain("signInWithPassword");
+  });
+
+  it("W10 the first password goes to set-password only after the survey is saved, and only for a marked account", () => {
+    const saved = code.indexOf("if (!result.success) {");
+    const needs = code.indexOf("if (needsPassword) {");
+    const call = code.indexOf("await submitFirstPassword(surveyHeaders);");
+    const record = code.indexOf("recordSignedInUser(result.userId, true);");
+    expect(saved).toBeGreaterThan(-1);
+    expect(needs).toBeGreaterThan(saved);
+    expect(call).toBeGreaterThan(needs);
+    expect(record).toBeGreaterThan(call);
+    const branch = between(code, "if (needsPassword) {", "recordSignedInUser(");
+    expect(branch).toMatch(/await submitFirstPassword\(surveyHeaders\); return; \}/);
+    expect(branch).not.toMatch(/localStorage|createSession|router\./);
+    const page = readFileSync(PAGE, "utf8");
+    expect(page.split('fetch("/api/auth/set-password"').length - 1).toBe(1);
+  });
+
+  it("W11 a written password, or one already set, signs this device out and shows the sign-in panel", () => {
+    const fn = pageRegion("const submitFirstPassword = async", "const handleSubmit = async");
+    expect(fn).toContain('fetch("/api/auth/set-password", { method: "POST", headers, body: JSON.stringify({ password: data.password }), });');
+    const done = between(fn, "if (response.status === 200 || response.status === 409) {", "return true;");
+    expect(done).toContain('await runSignOut("local", {');
+    expect(done).toContain("navigate: () => setPasswordSet(true),");
+    for (const forbidden of ['router.push("/dashboard")', "signInWithPassword", "recordSignedInUser", "localStorage"]) {
+      expect(fn).not.toContain(forbidden);
+    }
+    const panel = pageRegion("if (passwordSet) {", "if (signupNotice) {");
+    expect(panel).toContain("Your password is set. Sign in with it.");
+    expect(panel).toContain('onClick={() => router.push("/login")}');
+  });
+
+  it("W12 the password fields need the mark exactly true and the email provider still on the account", () => {
+    const adopt = pageRegion("const adoptSession = useCallback(", "let stored: Record<string, unknown>");
+    expect(adopt).toContain("const appMetadata = session.user.app_metadata;");
+    expect(adopt).toContain("const providers = appMetadata?.providers;");
+    expect(adopt).toContain(
+      'if ( appMetadata?.password_unset === true && Array.isArray(providers) && providers.indexOf("email") !== -1 ) { setNeedsPassword(true); }'
+    );
+    const page = readFileSync(PAGE, "utf8");
+    expect(page.split("setNeedsPassword(true)").length - 1).toBe(1);
+    expect(page.split("setNeedsPassword(").length - 1).toBe(1);
   });
 
   it("W4 the signed-in path records the user with true", () => {
@@ -176,7 +226,8 @@ describe("survey page wiring: sanitized name and email checks", () => {
     expect(gate).toContain("firstNameMissing ||");
     expect(gate).not.toContain("!data.firstName");
     expect(gate).not.toContain("!data.email");
-    expect(gate).toMatch(/\(!isAuthed && \(!emailValid \|\|/);
+    expect(gate).toMatch(/\(!isAuthed && !emailValid\)/);
+    expect(gate).toMatch(/\(isAuthed && \(!data\.agreeToTerms \|\|/);
     expect(gate.split("!emailValid").length - 1).toBe(1);
   });
 
@@ -261,17 +312,23 @@ describe("survey page wiring: monthly money inputs", () => {
 });
 
 describe("survey page wiring: the /api/survey request body", () => {
-  it("PW6 the body names exactly these keys", () => {
+  it("PW6 the signed-in body names exactly these keys, and no password", () => {
     const request = between(codeWithStrings, 'fetch("/api/survey", {', "const result =");
     const body = between(request, "body: JSON.stringify({", "}),");
     const keys = (body.slice("body: JSON.stringify({".length).match(/[A-Za-z_$][\w$]*(?=\s*:)/g) ?? []);
     expect(keys).toEqual([
       "first_name",
       "email",
-      "password",
       "monthly_income",
       "monthly_budget",
       "has_us_credit_history",
     ]);
+  });
+
+  it("PW7 the signup step's body is the address alone", () => {
+    const step = pageRegion("const handleSignupStep = async", "const submitFirstPassword = async");
+    const request = between(step, 'fetch("/api/survey", {', "const result =");
+    expect(request).toContain('headers: { "Content-Type": "application/json" },');
+    expect(between(request, "body: JSON.stringify(", "),")).toBe("body: JSON.stringify({ email }");
   });
 });
