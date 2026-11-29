@@ -85,6 +85,7 @@ function fakeAdmin() {
             error: null,
           };
         },
+        createUser: async () => ({ data: { user: { id: NEW_USER_ID } }, error: null }),
         deleteUser: async () => ({ error: null }),
         updateUserById: async () => ({ data: { user: null }, error: null }),
         getUserById: async () => ({

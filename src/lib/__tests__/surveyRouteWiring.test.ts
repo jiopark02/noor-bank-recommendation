@@ -135,7 +135,7 @@ describe("survey route wiring: email signup step", () => {
   });
 
   it("W3 the generateLink adapter passes its arguments through and reads only the token and the id", () => {
-    const block = between(step, "generateSignupLink:", "markPasswordUnset:");
+    const block = between(step, "generateSignupLink:", "createMarkedUser:");
     expect(block).toMatch(/async \( ?\{ email: address, password, data \} ?\) =>/);
     expect(block).toMatch(
       /\.auth\.admin\.generateLink\(\{ type: "signup", email: address, password, options: \{ data \}, \}\)/
@@ -144,7 +144,6 @@ describe("survey route wiring: email signup step", () => {
       /return \{ userId: link\?\.user\?\.id \?\? null, hashedToken: link\?\.properties\?\.hashed_token \?\? null, error, \}/
     );
     expect(code).not.toMatch(/\baction_link\b/);
-    expect(code).not.toMatch(/\bcreateUser\b/);
     expect(code).not.toMatch(/\bemail_confirm\b/);
     // user_metadata is only read, in the Auth read adapter, to be passed back
     // unchanged; nothing in the route builds it.
@@ -167,21 +166,19 @@ describe("survey route wiring: email signup step", () => {
     expect(block).not.toMatch(/generateLink|\.(insert|upsert|update|delete)\(/);
   });
 
-  it("W4 the delete adapter returns the admin API's error instead of catching it", () => {
-    const block = between(step, "deleteAuthUser:", "claimConfirmationSend:");
-    expect(block).toMatch(
-      /const \{ error \} = await supabaseAdmin\.auth\.admin\.deleteUser\( ?userId ?\)/
-    );
-    expect(block).toMatch(/return \{ error \}/);
-    expect(block).not.toMatch(/\.catch\(/);
-    expect(code).not.toMatch(/deleteUser\([^)]*\)\s*\.catch\(/);
+  it("W4 the route creates Auth users in one place, unconfirmed, and never updates or deletes one", () => {
+    expect(code.split("createUser(").length - 1).toBe(1);
+    expect(code).not.toMatch(/\bupdateUserById\b/);
+    expect(code).not.toMatch(/\bdeleteUser\b/);
+    expect(code).not.toMatch(/\bemail_confirm\b/);
   });
 
-  it("W5 the step writes no table; its one Auth write is the mark, with that key only", () => {
+  it("W5 the step writes no table; its one Auth write is the creation, carrying the mark with that key only", () => {
     expect(step).not.toMatch(/\.from\(/);
-    const block = between(step, "markPasswordUnset:", "deleteAuthUser:");
+    const block = between(step, "createMarkedUser:", "claimConfirmationSend:");
+    expect(block).toMatch(/async \( ?\{ email: address, password \} ?\) =>/);
     expect(block).toMatch(
-      /const \{ error \} = await supabaseAdmin\.auth\.admin\.updateUserById\(userId, \{ app_metadata: \{ password_unset: true \}, \}\); return \{ error \};/
+      /const \{ data: created, error \} = await supabaseAdmin\.auth\.admin\.createUser\(\{ email: address, password, app_metadata: \{ password_unset: true \}, \}\); return \{ userId: created\?\.user\?\.id \?\? null, error \};/
     );
   });
 

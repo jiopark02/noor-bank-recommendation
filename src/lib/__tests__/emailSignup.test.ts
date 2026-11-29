@@ -1,9 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
 import {
-  AuthApiError,
-  AuthRetryableFetchError,
-} from "@supabase/supabase-js";
-import {
   checkSignupRequest,
   runSignupStepOne,
   SIGNUP_ACCEPTED_MESSAGE,
@@ -13,9 +9,7 @@ import {
 import { validatePassword } from "../validation";
 
 /**
- * The first step of an email signup, executed with injected fakes. Auth
- * errors are real auth-js error instances, so the retryable check sees what
- * the admin API would return.
+ * The first step of an email signup, executed with injected fakes.
  *
  * checkSignupRequest decides the answer before any lookup. runSignupStepOne
  * is what the route runs after the answer has gone.
@@ -27,14 +21,17 @@ import { validatePassword } from "../validation";
  * Mutations and the tests each one turns red:
  *   the pause gate after the address check, or removed       -> G2, V1
  *   the answer depending on anything but the format          -> A1
- *   the request's password or names passed to generateLink   -> C1
+ *   the request's password or names passed to the creation
+ *   or to generateLink                                        -> C1
  *   a profile or survey row written                           -> S1 (no such dependency exists)
- *   the pre-claim (first) token sent                          -> S1
- *   the mark skipped, or written after the token that is sent -> S1
- *   (the mark's key and value are the route adapter's: surveyRouteResignup RR4)
- *   a failed mark not rolled back, or still mailed            -> F1, F1b
- *   the rollback's retry removed / unbounded                  -> R2, R3, R4
- *   user_not_found / 404 not treated as already gone          -> R6, R7
+ *   a token made before the claim                             -> S1, S3
+ *   (the mark travels in the creation call itself; its key and value are
+ *   the route adapter's: surveyRouteResignup RR4)
+ *   a refused creation still claimed, linked or mailed        -> CE1, CE2
+ *   "email_exists" retried through another lookup             -> CE1
+ *   a creation answer without an id carried on                -> CE3
+ *   a throwing creation escaping the run                      -> CE4
+ *   the id check on the token removed                         -> T2, RS7
  *   a held or failed claim still making a token               -> S3, RS2, RS3
  *   a failed lookup read as "none"                            -> RS4
  *   the confirmed check removed (confirmed account re-linked) -> RS11
@@ -88,8 +85,7 @@ type Spied = SignupMailDeps & {
   lookup: ReturnType<typeof vi.fn>;
   getAuthUser: ReturnType<typeof vi.fn>;
   generateSignupLink: ReturnType<typeof vi.fn>;
-  markPasswordUnset: ReturnType<typeof vi.fn>;
-  deleteAuthUser: ReturnType<typeof vi.fn>;
+  createMarkedUser: ReturnType<typeof vi.fn>;
   claimConfirmationSend: ReturnType<typeof vi.fn>;
   sendConfirmationEmail: ReturnType<typeof vi.fn>;
   sendAccountExistsEmail: ReturnType<typeof vi.fn>;
@@ -105,8 +101,7 @@ function deps(overrides: Partial<SignupMailDeps> = {}): Spied {
     lookup: vi.fn(async () => ({ kind: "none" })),
     getAuthUser: vi.fn(async () => authUser()),
     generateSignupLink: rotatingLinks(),
-    markPasswordUnset: vi.fn(async () => ({ error: null })),
-    deleteAuthUser: vi.fn(async () => ({ error: null })),
+    createMarkedUser: vi.fn(async () => ({ userId: USER_ID, error: null })),
     claimConfirmationSend: vi.fn(async () => "claimed" as const),
     sendConfirmationEmail: vi.fn(async () => true),
     sendAccountExistsEmail: vi.fn(async () => true),
@@ -212,28 +207,31 @@ describe("the answer, before any lookup", () => {
 });
 
 describe("a new address", () => {
-  it("S1 creates the user with empty metadata, marks it, claims, makes a new token and sends it", async () => {
+  it("S1 creates the marked user once, then claims, makes one token and sends it", async () => {
     const d = deps();
     await runSignupStepOne(NORMALIZED, d);
 
     expect(d.lookup).toHaveBeenCalledWith(NORMALIZED);
-    expect(d.generateSignupLink).toHaveBeenCalledTimes(2);
-    expect(d.markPasswordUnset.mock.calls).toEqual([[USER_ID]]);
-    expect(d.markPasswordUnset.mock.invocationCallOrder[0]).toBeGreaterThan(
-      d.generateSignupLink.mock.invocationCallOrder[0]
-    );
+    expect(d.createMarkedUser).toHaveBeenCalledTimes(1);
+    expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
+    expect(d.claimConfirmationSend.mock.calls).toEqual([[USER_ID]]);
     expect(d.claimConfirmationSend.mock.invocationCallOrder[0]).toBeGreaterThan(
-      d.markPasswordUnset.mock.invocationCallOrder[0]
+      d.createMarkedUser.mock.invocationCallOrder[0]
     );
     expectSentLatestAfterClaim(d);
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
+    expect(d.getAuthUser).not.toHaveBeenCalled();
     expect(d.sendAccountExistsEmail).not.toHaveBeenCalled();
     expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=sent"]);
   });
 
-  it("C1 generateLink gets the address, a random password and empty metadata on both calls", async () => {
+  it("C1 the creation gets the address and a random password only; the token gets empty metadata", async () => {
     const d = deps();
     await runSignupStepOne(NORMALIZED, d);
+    expect(d.createMarkedUser.mock.calls).toHaveLength(1);
+    const [created] = d.createMarkedUser.mock.calls[0];
+    expect(Object.keys(created).sort()).toEqual(["email", "password"]);
+    expect(created.email).toBe(NORMALIZED);
+    expect(created.password).toMatch(/^Rand#0m\d+$/);
     for (const [args] of d.generateSignupLink.mock.calls) {
       expect(Object.keys(args).sort()).toEqual(["data", "email", "password"]);
       expect(args.email).toBe(NORMALIZED);
@@ -243,36 +241,59 @@ describe("a new address", () => {
     expect(d.randomPassword).toHaveBeenCalledTimes(2);
   });
 
-  it("C1b a refused creation is logged by code; nothing is marked, claimed or sent", async () => {
+  it("CE1 a creation refused with email_exists ends the run: one lookup, nothing read, claimed, linked or sent", async () => {
     const d = deps({
-      generateSignupLink: vi.fn(async () => ({
-        userId: null,
-        hashedToken: null,
-        error: { code: "email_exists" },
-      })),
+      createMarkedUser: vi.fn(async () => ({ userId: null, error: { code: "email_exists" } })),
     });
     await runSignupStepOne(NORMALIZED, d);
-    expect(d.markPasswordUnset).not.toHaveBeenCalled();
+    expect(d.lookup).toHaveBeenCalledTimes(1);
+    expect(d.getAuthUser).not.toHaveBeenCalled();
     expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
     expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=link_error code=email_exists"]);
+    expect(d.sendAccountExistsEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=exists_on_create"]);
   });
 
-  it("C1c an empty creation answer is a link error without a code", async () => {
+  it("CE2 any other refused creation is create_error with its code; nothing is claimed or sent", async () => {
     const d = deps({
-      generateSignupLink: vi.fn(async () => ({ userId: null, hashedToken: null, error: null })),
+      createMarkedUser: vi.fn(async () => ({ userId: null, error: { code: "unexpected_failure" } })),
     });
     await runSignupStepOne(NORMALIZED, d);
-    expect(d.markPasswordUnset).not.toHaveBeenCalled();
-    expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=link_error"]);
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual([
+      "[signup-step1] branch=none outcome=create_error code=unexpected_failure",
+    ]);
+  });
+
+  it("CE3 a creation answer without an id is create_error without a code", async () => {
+    const d = deps({ createMarkedUser: vi.fn(async () => ({ userId: null, error: null })) });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=create_error"]);
+  });
+
+  it("CE4 a creation that throws ends the run without escaping; nothing is sent", async () => {
+    const d = deps({
+      createMarkedUser: vi.fn(async () => {
+        throw new Error("network " + NORMALIZED);
+      }),
+    });
+    await expect(runSignupStepOne(NORMALIZED, d)).resolves.toBeUndefined();
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=threw code=none"]);
   });
 
   it.each(["held", "error"] as const)(
-    "S3 a claim that is %s makes no second token and sends nothing",
+    "S3 a claim that is %s makes no token and sends nothing",
     async (claim) => {
       const d = deps({ claimConfirmationSend: vi.fn(async () => claim) });
       await runSignupStepOne(NORMALIZED, d);
-      expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
+      expect(d.generateSignupLink).not.toHaveBeenCalled();
       expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
       expect(logLines(d)).toEqual([
         "[signup-step1] branch=none outcome=" + (claim === "held" ? "held" : "claim_error"),
@@ -280,33 +301,25 @@ describe("a new address", () => {
     }
   );
 
-  it("T1 the token after the claim refused: no send, no delete", async () => {
-    let n = 0;
+  it("T1 the token refused after the claim: no send", async () => {
     const d = deps({
-      generateSignupLink: vi.fn(async () => {
-        n += 1;
-        return n === 1
-          ? { userId: USER_ID, hashedToken: "tok_1", error: null }
-          : { userId: null, hashedToken: null, error: { code: "unexpected_failure" } };
-      }),
+      generateSignupLink: vi.fn(async () => ({
+        userId: null,
+        hashedToken: null,
+        error: { code: "unexpected_failure" },
+      })),
     });
     await runSignupStepOne(NORMALIZED, d);
     expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
     expect(logLines(d)).toEqual([
       "[signup-step1] branch=none outcome=link_error code=unexpected_failure",
     ]);
   });
 
-  it("T2 the token after the claim belongs to another user: no send", async () => {
-    let n = 0;
-    const d = deps({
-      generateSignupLink: vi.fn(async () => {
-        n += 1;
-        return { userId: n === 1 ? USER_ID : OTHER_ID, hashedToken: "tok_" + n, error: null };
-      }),
-    });
+  it("T2 the token belongs to a user other than the one created: no send", async () => {
+    const d = deps({ generateSignupLink: rotatingLinks(OTHER_ID) });
     await runSignupStepOne(NORMALIZED, d);
+    expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
     expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
     expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=link_id_mismatch"]);
   });
@@ -326,99 +339,6 @@ describe("a new address", () => {
   });
 });
 
-describe("a failed mark and the rollback", () => {
-  it("F1 a mark refused: the user is deleted once, nothing is claimed or sent", async () => {
-    const d = deps({ markPasswordUnset: vi.fn(async () => ({ error: { code: "unexpected_failure" } })) });
-    await runSignupStepOne(NORMALIZED, d);
-    expect(d.deleteAuthUser.mock.calls).toEqual([[USER_ID]]);
-    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
-    expect(logLines(d)).toEqual([
-      "[signup-step1] branch=none outcome=marker_failed code=unexpected_failure",
-    ]);
-  });
-
-  it("F1b a mark that throws is handled the same way", async () => {
-    const d = deps({
-      markPasswordUnset: vi.fn(async () => {
-        throw new Error("network");
-      }),
-    });
-    await runSignupStepOne(NORMALIZED, d);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(1);
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=marker_failed code=none"]);
-  });
-
-  function markFails(deleteAuthUser: SignupMailDeps["deleteAuthUser"]): Spied {
-    return deps({
-      markPasswordUnset: vi.fn(async () => ({ error: { code: "unexpected_failure" } })),
-      deleteAuthUser: vi.fn(deleteAuthUser),
-    });
-  }
-
-  it("R1 a delete that returns an error is rollback_failed, with the user id for a person to act on", async () => {
-    const d = markFails(async () => ({
-      error: new AuthApiError("boom", 500, "unexpected_failure"),
-    }));
-    await runSignupStepOne(NORMALIZED, d);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(1);
-    expect(logLines(d)).toEqual([
-      "[signup-step1] branch=none outcome=rollback_failed code=unexpected_failure user_id=" + USER_ID,
-    ]);
-  });
-
-  it("R2 a retryable error is retried once, and a successful retry is marker_failed", async () => {
-    let n = 0;
-    const d = markFails(async () => {
-      n += 1;
-      return n === 1
-        ? { error: new AuthRetryableFetchError("gateway", 503) }
-        : { error: null };
-    });
-    await runSignupStepOne(NORMALIZED, d);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(2);
-    expect(logLines(d)[0]).toContain("outcome=marker_failed");
-  });
-
-  it("R3 a second retryable error is not retried again", async () => {
-    const d = markFails(async () => ({ error: new AuthRetryableFetchError("gateway", 503) }));
-    await runSignupStepOne(NORMALIZED, d);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(2);
-    expect(logLines(d)[0]).toContain("outcome=rollback_failed");
-  });
-
-  it("R4 a non-retryable error is not retried", async () => {
-    const d = markFails(async () => ({ error: new AuthApiError("no", 400, "bad_request") }));
-    await runSignupStepOne(NORMALIZED, d);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(1);
-  });
-
-  it("R5 a thrown delete is handled like a returned error", async () => {
-    const d = markFails(async () => {
-      throw new Error("network");
-    });
-    await runSignupStepOne(NORMALIZED, d);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(1);
-    expect(logLines(d)).toEqual([
-      "[signup-step1] branch=none outcome=rollback_failed code=none user_id=" + USER_ID,
-    ]);
-  });
-
-  it("R6 user_not_found means the user is already gone", async () => {
-    const d = markFails(async () => ({ error: new AuthApiError("gone", 404, "user_not_found") }));
-    await runSignupStepOne(NORMALIZED, d);
-    expect(logLines(d)[0]).toContain("outcome=marker_failed");
-  });
-
-  it("R7 a 404 without a code is also already gone", async () => {
-    const d = markFails(async () => ({ error: { status: 404 } }));
-    await runSignupStepOne(NORMALIZED, d);
-    expect(logLines(d)[0]).toContain("outcome=marker_failed");
-  });
-});
-
 describe("an unconfirmed address", () => {
   it("RS1 a marked user: Auth read, claim, one token with the user's own metadata, send", async () => {
     const d = unconfirmedDeps();
@@ -430,8 +350,7 @@ describe("an unconfirmed address", () => {
     expect(d.getAuthUser.mock.invocationCallOrder[0]).toBeLessThan(
       d.claimConfirmationSend.mock.invocationCallOrder[0]
     );
-    expect(d.markPasswordUnset).not.toHaveBeenCalled();
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
+    expect(d.createMarkedUser).not.toHaveBeenCalled();
     expect(logLines(d)).toEqual(["[signup-step1] branch=unconfirmed outcome=sent"]);
   });
 
@@ -545,7 +464,7 @@ describe("a confirmed address", () => {
       d.claimConfirmationSend.mock.invocationCallOrder[0]
     );
     expect(d.generateSignupLink).not.toHaveBeenCalled();
-    expect(d.markPasswordUnset).not.toHaveBeenCalled();
+    expect(d.createMarkedUser).not.toHaveBeenCalled();
     expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
     expect(logLines(d)).toEqual(["[signup-step1] branch=confirmed outcome=sent"]);
   });
@@ -567,6 +486,7 @@ describe("a failed lookup and a throw", () => {
   it("RS4 a failed lookup sends nothing and is not read as 'none'", async () => {
     const d = deps({ lookup: vi.fn(async () => ({ kind: "error" })) });
     await runSignupStepOne(NORMALIZED, d);
+    expect(d.createMarkedUser).not.toHaveBeenCalled();
     expect(d.generateSignupLink).not.toHaveBeenCalled();
     expect(d.claimConfirmationSend).not.toHaveBeenCalled();
     expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
@@ -596,7 +516,8 @@ describe("log lines", () => {
   it("L1 one line per run, and none carries the address or a name", async () => {
     const runs: Spied[] = [
       deps(),
-      deps({ markPasswordUnset: vi.fn(async () => ({ error: { code: "x" } })) }),
+      deps({ createMarkedUser: vi.fn(async () => ({ userId: null, error: { code: "email_exists" } })) }),
+      deps({ createMarkedUser: vi.fn(async () => ({ userId: null, error: { code: "x" } })) }),
       unconfirmedDeps(),
       unconfirmedDeps({ getAuthUser: vi.fn(async () => authUser({ appMetadata: {} })) }),
       confirmedDeps(),
@@ -617,8 +538,13 @@ describe("log lines", () => {
     const { generatePlaceholderPassword } = await import("../resendConfirmation");
     const d = deps({ randomPassword: generatePlaceholderPassword });
     await runSignupStepOne(NORMALIZED, d);
-    for (const [args] of d.generateSignupLink.mock.calls) {
-      expect(validatePassword(args.password).isValid).toBe(true);
+    const passwords = [
+      ...d.createMarkedUser.mock.calls.map(([args]) => args.password),
+      ...d.generateSignupLink.mock.calls.map(([args]) => args.password),
+    ];
+    expect(passwords).toHaveLength(2);
+    for (const password of passwords) {
+      expect(validatePassword(password).isValid).toBe(true);
     }
   });
 });

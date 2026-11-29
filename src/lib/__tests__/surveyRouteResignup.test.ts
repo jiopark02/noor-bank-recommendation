@@ -3,8 +3,9 @@ import type { NextRequest } from "next/server";
 
 /**
  * POST /api/survey without an Authorization header: the first signup step,
- * through the route's own adapters (lookup rpc, getUserById, generateLink,
- * updateUserById, deleteUser, claim rpc, the two senders).
+ * through the route's own adapters (lookup rpc, getUserById, createUser,
+ * generateLink, claim rpc, the two senders). updateUserById and deleteUser
+ * are faked too, only to prove the step never calls them.
  *
  * HOW
  * The admin client and the email senders are faked; next/server's `after` is
@@ -19,7 +20,11 @@ import type { NextRequest } from "next/server";
  *   the adapter not passing the user's own metadata           -> RR1
  *   the not-found mapping of getUserById removed              -> RR2
  *   every getUserById error mapped to "no user"               -> RR3
- *   the mark written with another key or with the password    -> RR4
+ *   the creation without the mark, with another key, or
+ *   confirmed (email_confirm)                                 -> RR4
+ *   the mark written in a separate call, or a delete restored -> RR4
+ *   any key added to generateLink's metadata                  -> RR4
+ *   the creation's email_exists answer swallowed by the adapter -> RR10
  *   the request's password or names reaching any admin call   -> RR4, RR9
  *   the account-exists email sent without a claim             -> RR5
  *   a branch answering a different body                       -> RR6
@@ -45,6 +50,7 @@ const state = {
     id: string
   ) => Promise<{ data: { user: unknown }; error: unknown }>,
   linkUserId: NEW_ID,
+  createError: null as unknown,
   tokens: 0,
 };
 
@@ -64,6 +70,12 @@ function fakeAdmin() {
         getUserById: async (id: string) => {
           record("getUserById", id);
           return state.getUserById(id);
+        },
+        createUser: async (attributes: unknown) => {
+          record("createUser", attributes);
+          return state.createError
+            ? { data: { user: null }, error: state.createError }
+            : { data: { user: { id: NEW_ID } }, error: null };
         },
         generateLink: async (params: unknown) => {
           record("generateLink", params);
@@ -183,6 +195,7 @@ beforeEach(() => {
   state.afterTasks = [];
   state.lookup = { data: [], error: null };
   state.linkUserId = NEW_ID;
+  state.createError = null;
   state.tokens = 0;
   state.getUserById = async () => ({ data: { user: null }, error: null });
   delete process.env.SIGNUP_DISABLED;
@@ -239,6 +252,7 @@ describe("the signup step through the route", () => {
     expect(links[0].order).toBeLessThan(sends[0].order);
 
     expect(callsTo("from")).toEqual([]);
+    expect(callsTo("createUser")).toEqual([]);
     expect(callsTo("deleteUser")).toEqual([]);
     expect(callsTo("updateUserById")).toEqual([]);
   });
@@ -274,30 +288,59 @@ describe("the signup step through the route", () => {
     );
   });
 
-  it("RR4 a new address: user created with empty metadata, marked with the one key, then claim, token, send", async () => {
+  it("RR4 a new address: one creation carrying the mark, then claim, one token with empty metadata, send", async () => {
     await post(SIGNUP);
     await runAfter();
 
-    const links = callsTo("generateLink");
-    expect(links).toHaveLength(2);
-    for (const link of links) {
-      const params = link.args[0] as { password: string; options: { data: unknown } };
-      expect(params).toMatchObject({ type: "signup", email: EMAIL, options: { data: {} } });
-      expect(params.password).not.toBe(BODY_PASSWORD);
-    }
-    const marks = callsTo("updateUserById");
-    expect(marks.map((c) => c.args)).toEqual([
-      [NEW_ID, { app_metadata: { password_unset: true } }],
-    ]);
-    const claims = callsTo("rpc:email_confirmation_claim");
-    expect(marks[0].order).toBeGreaterThan(links[0].order);
-    expect(claims[0].order).toBeGreaterThan(marks[0].order);
-    expect(links[1].order).toBeGreaterThan(claims[0].order);
+    const creations = callsTo("createUser");
+    expect(creations).toHaveLength(1);
+    const created = creations[0].args[0] as { password: string };
+    expect(created).toEqual({
+      email: EMAIL,
+      password: created.password,
+      app_metadata: { password_unset: true },
+    });
+    expect(typeof created.password).toBe("string");
+    expect(created.password).not.toBe(BODY_PASSWORD);
 
+    const links = callsTo("generateLink");
+    expect(links).toHaveLength(1);
+    const params = links[0].args[0] as { password: string };
+    expect(params).toEqual({
+      type: "signup",
+      email: EMAIL,
+      password: params.password,
+      options: { data: {} },
+    });
+    expect(params.password).not.toBe(BODY_PASSWORD);
+
+    const claims = callsTo("rpc:email_confirmation_claim");
+    expect(claims.map((c) => c.args)).toEqual([[{ p_user_id: NEW_ID }]]);
     const sends = callsTo("sendConfirmation");
     expect(sends).toHaveLength(1);
-    expect(String(sends[0].args[1])).toContain("#token_hash=tok_2&type=signup");
+    expect(String(sends[0].args[1])).toContain("#token_hash=tok_1&type=signup");
+
+    expect(creations[0].order).toBeLessThan(claims[0].order);
+    expect(claims[0].order).toBeLessThan(links[0].order);
+    expect(links[0].order).toBeLessThan(sends[0].order);
+
+    expect(callsTo("updateUserById")).toEqual([]);
+    expect(callsTo("deleteUser")).toEqual([]);
+    expect(callsTo("getUserById")).toEqual([]);
     expect(callsTo("from")).toEqual([]);
+  });
+
+  it("RR10 a creation refused with email_exists: nothing claimed, linked or sent, the same answer", async () => {
+    state.createError = { code: "email_exists", status: 422 };
+    const res = await post(SIGNUP);
+    await runAfter();
+    expect(res.status).toBe(200);
+    expect(callsTo("createUser")).toHaveLength(1);
+    expect(callsTo("rpc:email_confirmation_claim")).toEqual([]);
+    expect(callsTo("generateLink")).toEqual([]);
+    expect(callsTo("sendConfirmation")).toEqual([]);
+    expect(callsTo("rpc:auth_user_lookup_by_email")).toHaveLength(1);
+    expect(consoleLines()).toContain("[signup-step1] branch=none outcome=exists_on_create");
   });
 
   it("RR5 a confirmed address: claim, then the account-exists email; no token", async () => {
@@ -314,8 +357,10 @@ describe("the signup step through the route", () => {
     expect(callsTo("getUserById")).toEqual([]);
   });
 
-  it("RR6 new, unconfirmed, confirmed and a failed lookup all answer the same bytes", async () => {
+  it("RR6 new, taken on creation, unconfirmed, confirmed and a failed lookup all answer the same bytes", async () => {
     const texts: string[] = [];
+    texts.push((await post(SIGNUP)).text);
+    state.createError = { code: "email_exists", status: 422 };
     texts.push((await post(SIGNUP)).text);
     unconfirmedMarked();
     texts.push((await post(SIGNUP)).text);

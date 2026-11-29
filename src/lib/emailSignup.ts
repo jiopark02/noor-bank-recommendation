@@ -1,4 +1,3 @@
-import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { validateEmail } from "./validation";
 import { buildConfirmationLink } from "./emailConfirmation";
 import type { ConfirmationClaim } from "./confirmationSendLimit";
@@ -28,13 +27,16 @@ import { hasPasswordUnsetMark } from "./passwordSet";
  * AFTER THE RESPONSE (runSignupStepOne). The address is looked up among Auth
  * users (lookupAuthUserByEmail); no public.users or survey_responses row is
  * read or written here.
- *   none         generateLink signup with a random password and empty
- *                metadata creates an unconfirmed user. Its app_metadata then
- *                gets password_unset: true, which marks it as an account whose
- *                password the owner has not chosen; if that write fails, the
- *                user is deleted again (ROLLBACK) and nothing is sent. Then
- *                the send is claimed and, only when claimed, generateLink is
- *                called again and that token is sent.
+ *   none         One admin call creates the user unconfirmed, with a random
+ *                password and app_metadata password_unset: true, the mark of
+ *                an account whose password the owner has not chosen. The user
+ *                and its mark exist together or not at all, so a run cut off
+ *                at any point leaves no unmarked user behind. Then the send is
+ *                claimed and, only when claimed, generateLink makes the token
+ *                that is sent. A creation refused because the address already
+ *                exists ends the run with nothing sent: another request, or
+ *                another sign-in method, holds the address, and the next
+ *                request for it takes the branch that applies.
  *   unconfirmed  sendConfirmationToUnconfirmed: a new link for an unconfirmed
  *                user that carries the mark. A user without it was created by
  *                an earlier version of this flow with a password the requester
@@ -49,21 +51,14 @@ import { hasPasswordUnsetMark } from "./passwordSet";
  * passed. Every generateLink call replaces an unconfirmed user's token, so a
  * call made before the claim, by a request the claim then holds, would kill
  * the link the user already has and send nothing in its place. A held or
- * failed claim therefore makes no token at all. Two concurrent requests for a
- * new address can still interleave: the later one's first generateLink can
- * replace the token the earlier one sent.
- *
- * ROLLBACK
- * The admin API returns an Auth error as a value rather than throwing it, so
- * the delete's result is read, not caught. A retryable error (a network
- * failure or a 502/503/504) is retried once, immediately. "user_not_found" or
- * a 404 means the user is already gone, which is the state the rollback wants.
+ * failed claim therefore makes no token at all. Creating a user makes no
+ * token either, so a request that runs alongside another for the same new
+ * address cannot replace the link the other one sent.
  *
  * LOGGING
  * One line per request after the response: `[signup-step1] branch=<branch>
- * outcome=<outcome>`, plus `code=<code>` when an error carried one. The line
- * carries a user id only for rollback_failed, when someone has to delete that
- * user by hand. Never the address, a name or a password.
+ * outcome=<outcome>`, plus `code=<code>` when an error carried one. Never the
+ * address, a name, a password or a user id.
  */
 
 export const SIGNUP_PAUSED_MESSAGE =
@@ -160,12 +155,21 @@ export type ConfirmationMailDeps = {
   log?: (line: string) => void;
 };
 
+export type CreateMarkedUserArgs = {
+  email: string;
+  password: string;
+};
+
 /** What the first step needs on top: creating a user and the account-exists email. */
 export type SignupMailDeps = ConfirmationMailDeps & {
-  /** Writes app_metadata { password_unset: true } on the user, nothing else. */
-  markPasswordUnset: (userId: string) => Promise<{ error: unknown }>;
-  /** May also throw; a throw is handled like a returned error. */
-  deleteAuthUser: (userId: string) => Promise<{ error: unknown }>;
+  /**
+   * The admin user creation: an unconfirmed user with this password and
+   * app_metadata { password_unset: true }, in one call, sending no email.
+   * userId null with error null still counts as a failure.
+   */
+  createMarkedUser: (
+    args: CreateMarkedUserArgs
+  ) => Promise<{ userId: string | null; error: unknown }>;
   sendAccountExistsEmail: (email: string) => Promise<boolean>;
 };
 
@@ -173,9 +177,10 @@ export type MailOutcome = {
   outcome: string;
   /** Set only when an error carried a code. */
   code?: string;
-  /** Set only for rollback_failed. */
-  userId?: string;
 };
+
+/** The admin API's answer when the address already belongs to a user. */
+const EMAIL_EXISTS_CODE = "email_exists";
 
 export function codeOf(error: unknown): string {
   if (typeof error === "object" && error !== null) {
@@ -183,35 +188,6 @@ export function codeOf(error: unknown): string {
     if (typeof code === "string" && /^[\w.-]{1,64}$/.test(code)) return code;
   }
   return "none";
-}
-
-function errorField(error: unknown, field: "code" | "status"): unknown {
-  if (typeof error !== "object" || error === null) return undefined;
-  return (error as Record<string, unknown>)[field];
-}
-
-/** A delete that found no such user has reached the state the rollback wants. */
-function isAlreadyGone(error: unknown): boolean {
-  return errorField(error, "code") === "user_not_found" || errorField(error, "status") === 404;
-}
-
-async function attemptDelete(userId: string, deps: SignupMailDeps): Promise<unknown> {
-  try {
-    const { error } = await deps.deleteAuthUser(userId);
-    return error ?? null;
-  } catch (thrown) {
-    return thrown;
-  }
-}
-
-/** Deletes the user; returns the final error, or null when it is gone. */
-async function rollbackAuthUser(userId: string, deps: SignupMailDeps): Promise<unknown> {
-  let error = await attemptDelete(userId, deps);
-  if (error && isAuthRetryableFetchError(error)) {
-    error = await attemptDelete(userId, deps);
-  }
-  if (error && !isAlreadyGone(error)) return error;
-  return null;
 }
 
 /** Sends one email through `send`; a throw counts as not sent. */
@@ -287,32 +263,18 @@ export async function sendConfirmationToUnconfirmed(
 }
 
 async function createAndSend(email: string, deps: SignupMailDeps): Promise<MailOutcome> {
-  // This first token is never sent: it was made before any claim.
-  const created = await deps.generateSignupLink({
+  // The user is created with its mark; no token is made here.
+  const created = await deps.createMarkedUser({
     email,
     password: deps.randomPassword(),
-    data: {},
   });
-  if (created.error || !created.userId) {
-    return created.error
-      ? { outcome: "link_error", code: codeOf(created.error) }
-      : { outcome: "link_error" };
+  if (created.error) {
+    if (codeOf(created.error) === EMAIL_EXISTS_CODE) return { outcome: "exists_on_create" };
+    return { outcome: "create_error", code: codeOf(created.error) };
   }
-  const userId = created.userId;
+  if (!created.userId) return { outcome: "create_error" };
 
-  let marked: unknown;
-  try {
-    marked = (await deps.markPasswordUnset(userId)).error;
-  } catch (thrown) {
-    marked = thrown;
-  }
-  if (marked) {
-    const left = await rollbackAuthUser(userId, deps);
-    if (left) return { outcome: "rollback_failed", code: codeOf(left), userId };
-    return { outcome: "marker_failed", code: codeOf(marked) };
-  }
-
-  return claimLinkAndSend(email, userId, {}, deps);
+  return claimLinkAndSend(email, created.userId, {}, deps);
 }
 
 async function sendAccountExists(
@@ -325,7 +287,7 @@ async function sendAccountExists(
   return trySend(() => deps.sendAccountExistsEmail(email));
 }
 
-/** Writes one line; the user id only when the outcome carries one. */
+/** Writes one line. */
 export function emitMailLine(
   prefix: string,
   branch: string,
@@ -334,7 +296,6 @@ export function emitMailLine(
 ): void {
   let line = prefix + " branch=" + branch + " outcome=" + result.outcome;
   if (result.code !== undefined) line += " code=" + result.code;
-  if (result.userId !== undefined) line += " user_id=" + result.userId;
   log(line);
 }
 

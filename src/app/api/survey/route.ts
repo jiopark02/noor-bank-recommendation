@@ -224,9 +224,8 @@ async function signupStepOne(request: NextRequest): Promise<NextResponse> {
         };
       },
 
-      // Creates the user unconfirmed, or returns an existing unconfirmed one
-      // with a new token. Only the hashed token and the user id are read; the
-      // action link is not.
+      // Returns an existing unconfirmed user with a new token. Only the hashed
+      // token and the user id are read; the action link is not.
       generateSignupLink: async ({ email: address, password, data }) => {
         const { data: link, error } = await supabaseAdmin.auth.admin.generateLink({
           type: "signup",
@@ -241,18 +240,16 @@ async function signupStepOne(request: NextRequest): Promise<NextResponse> {
         };
       },
 
-      // The first-password mark. Only this key is sent: the Auth server
-      // merges app_metadata key by key.
-      markPasswordUnset: async (userId) => {
-        const { error } = await supabaseAdmin.auth.admin.updateUserById(userId, {
+      // Creates the user and its first-password mark in one call. Without
+      // email_confirm the user stays unconfirmed, and the admin API sends no
+      // email of its own. Only the id is read.
+      createMarkedUser: async ({ email: address, password }) => {
+        const { data: created, error } = await supabaseAdmin.auth.admin.createUser({
+          email: address,
+          password,
           app_metadata: { password_unset: true },
         });
-        return { error };
-      },
-
-      deleteAuthUser: async (userId) => {
-        const { error } = await supabaseAdmin.auth.admin.deleteUser(userId);
-        return { error };
+        return { userId: created?.user?.id ?? null, error };
       },
 
       claimConfirmationSend: (userId) =>
