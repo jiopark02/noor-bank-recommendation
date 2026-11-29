@@ -2249,9 +2249,17 @@ function emergencyFundOf(raw: unknown): SectionRead<InsightEmergencyFund> {
   return present({ currentCents, monthsCoveredTimes100: null, monthsMissing });
 }
 
-function cardInterestOf(raw: unknown): SectionRead<InsightCardInterest[]> {
+/**
+ * The interest on each card the engine was given. With no card at all it is
+ * not applicable, rather than an empty list; but when a connection was not
+ * read, a card may sit on it, so no card is then a data problem.
+ */
+function cardInterestOf(raw: unknown, read: BankRead): SectionRead<InsightCardInterest[]> {
   const inputs = recordOf(raw);
   if (inputs === null || !Array.isArray(inputs.cardInterest)) return UNREADABLE;
+  if (inputs.cardInterest.length === 0) {
+    return absent(everyConnectionRead(read.connections) ? "not_applicable" : "data_problem");
+  }
   const cards: InsightCardInterest[] = [];
   for (let i = 0; i < inputs.cardInterest.length; i++) {
     const c = recordOf(inputs.cardInterest[i]);
@@ -2359,7 +2367,7 @@ export function insightsOf(answer: unknown, read: BankRead): RouteInsights | nul
       ),
     },
     emergencyFund: sectionOf("emergencyFund", emergencyFundOf(root.emergencyFund)),
-    cardInterest: sectionOf("cardInterest", cardInterestOf(root.adviceInputs)),
+    cardInterest: sectionOf("cardInterest", cardInterestOf(root.adviceInputs, read)),
     recurringDeposits: sectionOf(
       "recurringDeposits",
       recurringDepositsOf(read, collapsedAccountIds(answer))

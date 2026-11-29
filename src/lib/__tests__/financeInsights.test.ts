@@ -177,6 +177,9 @@ describe("parseSummaryInsights", () => {
  *     or the category table drifting from the package's        -> "the engine's rule"
  *   - the months a balance covers given a reason the engine did
  *     not give for them                                        -> "months covered"
+ *   - no card sent as an empty list, or as not applicable while
+ *     a bank was not read                                      -> "no card"
+ *   - a card whose interest is not known yet sent as no card   -> "too little history"
  */
 
 const TODAY = "2026-11-11";
@@ -405,6 +408,53 @@ describe("insights built from the engine's answer", () => {
       value: null,
       missing: "data_problem",
     });
+  });
+
+  it("no card is not applicable when every bank was read, and a data problem when one was not", async () => {
+    const read = await readOf([{ accounts: [account("chk")], transactions: twoDays("chk") }]);
+    const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Obj;
+    expect(answer.adviceInputs.cardInterest).toEqual([]);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    expect(insights!.cardInterest).toEqual({ value: null, missing: "not_applicable" });
+    // The screens' parser takes the section in that shape.
+    expect(parseSummaryInsights(body(JSON.parse(JSON.stringify(insights))))!.cardInterest).toEqual({
+      value: null,
+      missing: "not_applicable",
+    });
+
+    // A bank that was not read may hold a card.
+    const partly: BankRead = {
+      ...read,
+      connections: [...read.connections, { itemId: "item-9", institutionName: "Bank", status: "failed" }],
+    };
+    expect(runCashFlowEngineWithInsights(partly, DATES).insights!.cardInterest).toEqual({
+      value: null,
+      missing: "data_problem",
+    });
+  });
+
+  it("a card with too little history is listed with its interest not known yet, not as no card", async () => {
+    const read = await readOf([
+      {
+        accounts: [
+          account("chk"),
+          account("card", { name: "Card", mask: "9999", type: "credit", subtype: "credit card" }, { available: null, limit: 2000 }),
+        ],
+        transactions: twoDays("chk"),
+      },
+    ]);
+    const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Obj;
+    expect(answer.adviceInputs.cardInterest[0].reason).toBe("card_interest_history_short");
+    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    expect(insights!.cardInterest.missing).toBeNull();
+    expect(insights!.cardInterest.value).toEqual([
+      {
+        accountId: "card",
+        interestCents: null,
+        missing: "not_enough_history",
+        months: answer.adviceInputs.cardInterest[0].months,
+      },
+    ]);
   });
 
   // T9
