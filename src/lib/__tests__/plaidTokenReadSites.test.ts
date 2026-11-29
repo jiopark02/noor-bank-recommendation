@@ -110,6 +110,8 @@ const NON_CONSUMING_SITES: Record<string, string> = {
   "lib/supabase-browser.ts": "Supabase session access_token, not Plaid",
   "app/auth/callback/page.tsx": "Supabase session access_token, not Plaid",
   "app/survey/page.tsx": "Supabase session access_token, not Plaid",
+  "app/forgot-password/page.tsx":
+    "Supabase recovery session access_token from verifyOtp, not Plaid",
   "lib/plaidConnectFlow.ts": "Supabase session access_token, not Plaid",
   "lib/householdClient.ts": "Supabase session access_token, not Plaid",
 };
