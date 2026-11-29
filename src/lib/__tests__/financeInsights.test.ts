@@ -1,5 +1,26 @@
-import { describe, it, expect } from "vitest";
-import { parseSummaryInsights } from "../bankSummaryView";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { analyzeCashFlow } from "@sungwon0162/cf-engine";
+// The engine's own category table. The package does not export it, so it is
+// read from the installed files by path, here only.
+import { PFC_V2 } from "../../../node_modules/@sungwon0162/cf-engine/dist/pfc.js";
+import { parseSummaryInsights, SUMMARY_INSIGHTS_FIELDS, fitsFields } from "../bankSummaryView";
+import {
+  ENGINE_REASON_FOLD,
+  UNNAMED_STREAM_LABEL,
+  bankWindow,
+  enginePfcPairs,
+  foldEngineReason,
+  insightsOf,
+  mapStream,
+  readBankData,
+  runCashFlowEngine,
+  runCashFlowEngineWithInsights,
+  toPackageInput,
+  type BankRead,
+  type EngineInputDates,
+  type PlaidReadCalls,
+  type RouteInsights,
+} from "../plaidEngineAdapter";
 
 /**
  * The summary's insights: the parser the screens will read them through.
@@ -137,5 +158,380 @@ describe("parseSummaryInsights", () => {
     const parsed = parseSummaryInsights(body(insights));
     expect(parsed).toEqual(validInsights());
     expect(JSON.stringify(parsed)).not.toMatch(/extra|reason|streamId|chk-1|excluded/);
+  });
+});
+
+/*
+ * The insights the adapter builds from one engine answer, executed with the
+ * real package over a fake Plaid client.
+ *
+ * Mutations that turn this block red:
+ *   - a section given a value of 0 where the engine had none   -> "two days of history"
+ *   - an unnamed deposit sent under the adapter's default label,
+ *     or that label written apart from the constant            -> "no name"
+ *   - a row of the reason table changed, or a reason looked up
+ *     through an inherited key                                 -> "folds"
+ *   - a deposit's amount sent with its sign, or in a currency
+ *     other than US dollars                                    -> "amount"
+ *   - the deposits filtered by a rule other than the engine's,
+ *     or the category table drifting from the package's        -> "the engine's rule"
+ *   - the months a balance covers given a reason the engine did
+ *     not give for them                                        -> "months covered"
+ */
+
+const TODAY = "2026-11-11";
+const YESTERDAY = "2026-11-10";
+const DATES: EngineInputDates = {
+  nowIso: "2026-11-11T12:00:00.000Z",
+  today: TODAY,
+  dateBasis: "user_time_zone",
+  readWindow: bankWindow(TODAY, 397),
+  period: bankWindow(TODAY, 90),
+};
+const FRESH = "2026-11-11T10:00:00Z";
+
+type Obj = Record<string, any>;
+type Bank = { accounts: Obj[]; transactions?: Obj[]; inflow?: Obj[]; outflow?: Obj[] };
+
+function account(id: string, over: Obj = {}, balances: Obj = {}): Obj {
+  return {
+    account_id: id,
+    name: "Checking",
+    official_name: null,
+    mask: "1111",
+    type: "depository",
+    subtype: "checking",
+    balances: {
+      current: 1000,
+      available: 950,
+      limit: null,
+      iso_currency_code: "USD",
+      unofficial_currency_code: null,
+      last_updated_datetime: null,
+      ...balances,
+    },
+    ...over,
+  };
+}
+
+function txn(id: string, accountId: string, amount: number, date: string, pfc: [string, string]): Obj {
+  return {
+    transaction_id: id,
+    account_id: accountId,
+    amount,
+    iso_currency_code: "USD",
+    date,
+    pending: false,
+    name: id,
+    merchant_name: null,
+    logo_url: null,
+    category: [],
+    personal_finance_category: { primary: pfc[0], detailed: pfc[1], version: "v2" },
+  };
+}
+
+/** Two days of history on one account: a paycheck and a grocery run. */
+function twoDays(accountId: string): Obj[] {
+  return [
+    txn(`pay-${accountId}`, accountId, -2500, TODAY, ["INCOME", "INCOME_SALARY"]),
+    txn(`food-${accountId}`, accountId, 40, YESTERDAY, ["FOOD_AND_DRINK", "FOOD_AND_DRINK_GROCERIES"]),
+  ];
+}
+
+function deposit(id: string, accountId: string, amount: number, over: Obj = {}): Obj {
+  return {
+    stream_id: id,
+    account_id: accountId,
+    description: `Payroll ${id}`,
+    merchant_name: `Employer ${id}`,
+    last_date: "2026-10-28",
+    predicted_next_date: "2026-11-28",
+    frequency: "MONTHLY",
+    transaction_ids: [],
+    average_amount: { amount, iso_currency_code: "USD", unofficial_currency_code: null },
+    last_amount: { amount, iso_currency_code: "USD", unofficial_currency_code: null },
+    is_active: true,
+    status: "MATURE",
+    personal_finance_category: { primary: "INCOME", detailed: "INCOME_SALARY" },
+    ...over,
+  };
+}
+
+function fakePlaid(banks: Bank[]): PlaidReadCalls {
+  const of = (token: string) => banks[Number(token.slice("TOKEN_".length))];
+  return {
+    itemGet: async () =>
+      ({
+        data: { item: {}, status: { transactions: { last_successful_update: FRESH } }, request_id: "r" },
+      }) as never,
+    accountsGet: async (req) =>
+      ({ data: { accounts: of(req.access_token).accounts, item: {}, request_id: "r" } }) as never,
+    transactionsGet: async (req) => {
+      const list = of(req.access_token).transactions ?? [];
+      return {
+        data: { accounts: [], transactions: list, total_transactions: list.length, item: {}, request_id: "r" },
+      } as never;
+    },
+    transactionsRecurringGet: async (req) =>
+      ({
+        data: {
+          outflow_streams: of(req.access_token).outflow ?? [],
+          inflow_streams: of(req.access_token).inflow ?? [],
+          updated_datetime: FRESH,
+          request_id: "r",
+        },
+      }) as never,
+  };
+}
+
+async function readOf(banks: Bank[]): Promise<BankRead> {
+  return readBankData(
+    "user-1",
+    banks.map((_, i) => ({ access_token: `CIPHER_${i}`, item_id: `item-${i}`, institution_name: "Bank" })),
+    { accounts: true, transactions: true, recurring: true },
+    DATES.readWindow,
+    { plaid: fakePlaid(banks), decrypt: (s) => s.replace("CIPHER_", "TOKEN_") }
+  );
+}
+
+function sections(i: RouteInsights): Array<{ value: unknown; missing: unknown }> {
+  return [
+    i.monthlyFlow.months,
+    i.monthlyFlow.average,
+    i.monthlyFlow.regularIncome,
+    i.monthlyFlow.irregularIncome,
+    i.emergencyFund,
+    i.cardInterest,
+    i.recurringDeposits,
+    i.leftOut,
+  ];
+}
+
+const EMPTY_READ: BankRead = {
+  connections: [],
+  engineConnections: [],
+  accounts: [],
+  transactions: [],
+  streams: [],
+  incomeStreams: [],
+};
+
+describe("insights built from the engine's answer", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  // T3
+  it("with two days of history the monthly rows are not enough history, and every section has exactly one of value and missing", async () => {
+    const read = await readOf([{ accounts: [account("chk")], transactions: twoDays("chk") }]);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    expect(insights).not.toBeNull();
+    expect(insights!.monthlyFlow.months).toEqual({ value: null, missing: "not_enough_history" });
+    expect(insights!.monthlyFlow.average).toEqual({ value: null, missing: "not_enough_history" });
+    expect(insights!.monthlyFlow.irregularIncome).toEqual({ value: null, missing: "not_enough_history" });
+    for (const s of sections(insights!)) {
+      expect((s.value === null) !== (s.missing === null), JSON.stringify(s)).toBe(true);
+    }
+    const fund = insights!.emergencyFund.value;
+    if (fund !== null) {
+      expect((fund.monthsCoveredTimes100 === null) !== (fund.monthsMissing === null)).toBe(true);
+    }
+    for (const card of insights!.cardInterest.value ?? []) {
+      expect((card.interestCents === null) !== (card.missing === null)).toBe(true);
+    }
+    expect(fitsFields(SUMMARY_INSIGHTS_FIELDS, insights)).toBe(true);
+  });
+
+  it("the summary is the one runCashFlowEngine returns for the same read", async () => {
+    const read = await readOf([
+      { accounts: [account("chk")], transactions: twoDays("chk"), inflow: [deposit("s1", "chk", -2500)] },
+    ]);
+    expect(runCashFlowEngineWithInsights(read, DATES).summary).toEqual(runCashFlowEngine(read, DATES));
+  });
+
+  // T5
+  it("a deposit with no name is sent with a null name, never the label for an unnamed charge", async () => {
+    const read = await readOf([
+      {
+        accounts: [account("chk")],
+        transactions: twoDays("chk"),
+        inflow: [deposit("s1", "chk", -2500, { merchant_name: null, description: null })],
+      },
+    ]);
+    // The adapter gave the stream its default label, which is the constant
+    // the insights compare against.
+    expect(read.incomeStreams.map((s) => s.label)).toEqual([UNNAMED_STREAM_LABEL]);
+    expect(
+      mapStream(deposit("s2", "chk", -1, { merchant_name: "", description: "" }) as never, new Map()).label
+    ).toBe(UNNAMED_STREAM_LABEL);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    expect(insights!.recurringDeposits).toEqual({
+      value: [{ name: null, frequency: "MONTHLY", amountCents: 250000 }],
+      missing: null,
+    });
+    expect(JSON.stringify(insights)).not.toContain(UNNAMED_STREAM_LABEL);
+  });
+
+  it("a named deposit keeps the name Plaid gave it, and no stream or account id", async () => {
+    const read = await readOf([
+      { accounts: [account("chk")], transactions: twoDays("chk"), inflow: [deposit("s1", "chk", -2500)] },
+    ]);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    expect(insights!.recurringDeposits.value).toEqual([
+      { name: "Employer s1", frequency: "MONTHLY", amountCents: 250000 },
+    ]);
+    expect(Object.keys(insights!.recurringDeposits.value![0]).sort()).toEqual([
+      "amountCents",
+      "frequency",
+      "name",
+    ]);
+    expect(JSON.stringify(insights!.recurringDeposits)).not.toMatch(/streamId|accountId|chk/);
+  });
+
+  it("no recurring deposit is not applicable; a recurring read that failed is a data problem", async () => {
+    const none = await readOf([{ accounts: [account("chk")], transactions: twoDays("chk") }]);
+    expect(runCashFlowEngineWithInsights(none, DATES).insights!.recurringDeposits).toEqual({
+      value: null,
+      missing: "not_applicable",
+    });
+    const failed: BankRead = {
+      ...none,
+      engineConnections: none.engineConnections.map((c) => ({ ...c, recurringRead: "failed" as const })),
+      incomeStreams: [],
+      streams: [],
+    };
+    expect(runCashFlowEngineWithInsights(failed, DATES).insights!.recurringDeposits).toEqual({
+      value: null,
+      missing: "data_problem",
+    });
+  });
+
+  // T9
+  it("a deposit's amount is positive, the average before the last, and null outside US dollars", async () => {
+    const usd = (amount: number | null) => ({ amount, iso_currency_code: "USD", unofficial_currency_code: null });
+    const cad = (amount: number) => ({ amount, iso_currency_code: "CAD", unofficial_currency_code: null });
+    const read = await readOf([
+      {
+        accounts: [account("chk")],
+        transactions: twoDays("chk"),
+        inflow: [
+          deposit("a", "chk", -2500, { average_amount: usd(-2500), last_amount: usd(-2400) }),
+          deposit("b", "chk", -75, { average_amount: null, last_amount: usd(-75) }),
+          deposit("c", "chk", -100, { average_amount: cad(-100), last_amount: cad(-100) }),
+          deposit("d", "chk", -100, { average_amount: usd(null), last_amount: usd(null) }),
+        ],
+      },
+    ]);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    expect(insights!.recurringDeposits.value!.map((d) => d.amountCents)).toEqual([250000, 7500, null, null]);
+  });
+
+  // The engine's rule (index.js, incomeLike) leaves a deposit out only for a
+  // known category under another primary than INCOME, or a known account that
+  // is not depository. The engine says whether it counted the one deposit
+  // given through its regular income; the insights must list exactly those.
+  it("lists exactly the deposits the engine's rule counts as income", async () => {
+    const banks = (pfc: Obj | null, accountId: string): Bank[] => [
+      {
+        accounts: [
+          account("chk"),
+          account("card", { name: "Card", mask: "9999", type: "credit", subtype: "credit card" }, { available: null, limit: 2000 }),
+          account("inv", { name: "Invest", mask: "3333", type: "investment", subtype: "brokerage" }),
+        ],
+        transactions: twoDays("chk"),
+        inflow: [deposit("s1", accountId, -2500, { personal_finance_category: pfc })],
+      },
+    ];
+    const cases: Array<[string, Bank[], boolean]> = [
+      ["salary on checking", banks({ primary: "INCOME", detailed: "INCOME_SALARY" }, "chk"), true],
+      ["a detailed category the table does not hold", banks({ primary: "INCOME", detailed: "INCOME_WAGES" }, "chk"), true],
+      ["a transfer in", banks({ primary: "TRANSFER_IN", detailed: "TRANSFER_IN_DEPOSIT" }, "chk"), false],
+      ["an unknown detailed category under another primary", banks({ primary: "TRANSFER_IN", detailed: "TRANSFER_IN_BRAND_NEW" }, "chk"), true],
+      ["a detailed category named like an inherited key", banks({ primary: "TRANSFER_IN", detailed: "constructor" }, "chk"), true],
+      ["the primary says income, the table says transfer", banks({ primary: "INCOME", detailed: "TRANSFER_IN_DEPOSIT" }, "chk"), false],
+      ["no category", banks(null, "chk"), true],
+      ["only the detailed category", banks({ primary: null, detailed: "TRANSFER_IN_DEPOSIT" }, "chk"), true],
+      ["on a card", banks({ primary: "INCOME", detailed: "INCOME_SALARY" }, "card"), false],
+      ["on an investment account", banks({ primary: "INCOME", detailed: "INCOME_SALARY" }, "inv"), false],
+      ["on an account the engine was not given", banks({ primary: "INCOME", detailed: "INCOME_SALARY" }, "ghost"), true],
+      [
+        "on the copy of an account the engine left out",
+        [
+          { accounts: [account("chk-a")], transactions: twoDays("chk-a") },
+          { accounts: [account("chk-b")], inflow: [deposit("s1", "chk-b", -2500)] },
+        ],
+        false,
+      ],
+    ];
+    for (const [name, script, counted] of cases) {
+      const read = await readOf(script);
+      const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Obj;
+      const engineCounted = answer.incomeMonthlyRegular.status === "available";
+      const listed = (runCashFlowEngineWithInsights(read, DATES).insights!.recurringDeposits.value ?? []).length === 1;
+      expect(engineCounted, `${name}: engine`).toBe(counted);
+      expect(listed, `${name}: insights`).toBe(engineCounted);
+    }
+  });
+
+  it("the category table is the installed engine's, entry for entry", () => {
+    expect(enginePfcPairs()).toEqual(PFC_V2);
+  });
+
+  // T6
+  it("folds each engine reason as the table says, and anything else into data_problem", () => {
+    const expected: Record<string, string> = {
+      insufficient_history: "not_enough_history",
+      card_interest_history_short: "not_enough_history",
+      history_incomplete: "data_problem",
+      income_streams_unavailable: "data_problem",
+      income_amount_unknown: "data_problem",
+      null_balance: "data_problem",
+      non_usd_account: "data_problem",
+      no_regular_income_stream: "not_applicable",
+      no_income: "not_applicable",
+      no_essential_spending: "not_applicable",
+      no_savings_account: "not_applicable",
+    };
+    for (const reason of Object.keys(expected)) {
+      expect(foldEngineReason(reason), reason).toBe(expected[reason]);
+    }
+    for (const reason of Object.keys(ENGINE_REASON_FOLD)) {
+      if (Object.prototype.hasOwnProperty.call(expected, reason)) continue;
+      expect(foldEngineReason(reason), reason).toBe("data_problem");
+    }
+    for (const odd of ["brand_new_reason", "constructor", "__proto__", "toString", "", 42, null, undefined, {}]) {
+      expect(foldEngineReason(odd), String(odd)).toBe("data_problem");
+    }
+  });
+
+  it("the months a savings balance covers take their reason from the engine's reasons for them only", () => {
+    const fundWith = (issues: Obj[]) =>
+      insightsOf(
+        {
+          dataIssues: [],
+          emergencyFund: {
+            status: "available",
+            value: { currentCents: 5000, monthsTimes100: null, targetPercent: null },
+            assumptions: [],
+            dataIssues: issues,
+          },
+        },
+        EMPTY_READ
+      )!.emergencyFund;
+    const months = (missing: string) => ({
+      value: { currentCents: 5000, monthsCoveredTimes100: null, monthsMissing: missing },
+      missing: null,
+    });
+    expect(fundWith([{ reason: "insufficient_history" }, { reason: "no_target" }])).toEqual(months("not_enough_history"));
+    expect(fundWith([{ reason: "no_essential_spending" }, { reason: "no_target" }])).toEqual(months("not_applicable"));
+    expect(fundWith([{ reason: "history_incomplete" }])).toEqual(months("data_problem"));
+    // The target is not part of the insights; its reason says nothing about the months.
+    expect(fundWith([{ reason: "no_target" }])).toEqual(months("data_problem"));
+    // No savings account: not a balance of 0.
+    expect(fundWith([{ reason: "no_savings_account" }, { reason: "no_target" }])).toEqual({
+      value: null,
+      missing: "not_applicable",
+    });
   });
 });

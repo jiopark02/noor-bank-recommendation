@@ -6,6 +6,7 @@ import {
   bankWindow,
   readBankData,
   runCashFlowEngine,
+  runCashFlowEngineWithInsights,
   toPackageInput,
   type EngineInputDates,
   type PlaidReadCalls,
@@ -18,6 +19,7 @@ import {
   recurringDateLine,
   safeToSpendHiddenReason,
   SCREEN_SUMMARY_FIELDS,
+  SUMMARY_INSIGHTS_FIELDS,
   SUMMARY_NEXT_ACTION_FIELDS,
   spendableCashTile,
   type BankView,
@@ -271,6 +273,99 @@ describe("adapter -> engine package -> summary", () => {
     expect(summary.safeToSpend.status).toBe(engineSafe.status);
     expect(summary.safeToSpend.amountCents).toBe(engineSafe.amountCents);
     expect(summary.cashFlow.incomeCents).toBe((answer.cashFlow as Record<string, unknown>).incomeCents);
+  });
+
+  // T10 "insights". Red if: a field of the insights is read from another
+  // field of the engine's answer than the one it names, or the insights carry
+  // a field their list does not name.
+  it("each field of the insights is the engine's own value for it", async () => {
+    // oneBank's paychecks carry a detailed category the engine's table does
+    // not hold, so the engine counts no income over them and gives no monthly
+    // averages: the insights say there is nothing to average.
+    const plain = await readWith(oneBank());
+    const plainAnswer = analyzeCashFlow(toPackageInput(plain, DATES), {}) as unknown as Record<string, any>;
+    expect(plainAnswer.monthlyFinances).toMatchObject({ status: "unavailable", reason: "no_income" });
+    expect(runCashFlowEngineWithInsights(plain, DATES).insights!.monthlyFlow.average).toEqual({
+      value: null,
+      missing: "not_applicable",
+    });
+
+    // The same bank with paychecks the table holds, so every section has a value to compare.
+    const salaried = oneBank().map((s) => ({
+      ...s,
+      transactions: (s.transactions ?? []).map((t) =>
+        (t.personal_finance_category as { detailed: string }).detailed === "INCOME_WAGES"
+          ? { ...t, personal_finance_category: { primary: "INCOME", detailed: "INCOME_SALARY", version: "v2" } }
+          : t
+      ),
+    }));
+    const read = await readWith(salaried);
+    const { summary, insights } = runCashFlowEngineWithInsights(read, DATES);
+    const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Record<string, any>;
+    expect(summary).toEqual(runCashFlowEngine(read, DATES));
+    expect(insights).not.toBeNull();
+    expect(unlistedPaths(SUMMARY_INSIGHTS_FIELDS, insights, "insights")).toEqual([]);
+    const i = insights!;
+
+    expect(answer.spendingMonthly.status).toBe("available");
+    expect(i.monthlyFlow.months.value).toHaveLength(answer.spendingMonthly.value.length);
+    i.monthlyFlow.months.value!.forEach((row, n) => {
+      const engine = answer.spendingMonthly.value[n];
+      expect(row.month).toBe(engine.month);
+      expect(row.essentialCents).toBe(engine.essential);
+      expect(row.lumpyCents).toBe(engine.lumpy);
+      expect(row.discretionaryCents).toBe(engine.discretionary);
+      expect(row.debtPaymentsCents).toBe(engine.debtPayments);
+    });
+
+    expect(answer.monthlyFinances.status).toBe("available");
+    const average = i.monthlyFlow.average.value!;
+    const mf = answer.monthlyFinances.value;
+    expect(average.incomeCents).toBe(mf.incomeCents);
+    expect(average.spendingCents).toBe(mf.spendingCents);
+    expect(average.surplusCents).toBe(mf.surplusCents);
+    expect(average.savingsRateBp).toBe(mf.savingsRateBp);
+    expect(average.housingRatioBp).toBe(mf.housingRatioBp);
+    expect(average.debtPaymentRatioBp).toBe(mf.debtPaymentRatioBp);
+    expect(average.fixedCostRatioBp).toBe(mf.fixedCostRatioBp);
+    expect(average.months).toEqual(mf.months);
+
+    if (answer.incomeMonthlyRegular.status === "available") {
+      expect(i.monthlyFlow.regularIncome.value).toEqual({ monthlyCents: answer.incomeMonthlyRegular.value });
+    } else {
+      expect(i.monthlyFlow.regularIncome.value).toBeNull();
+    }
+
+    if (answer.incomeIrregular.status === "available") {
+      const irregular = i.monthlyFlow.irregularIncome.value!;
+      expect(irregular.lowCents).toBe(answer.incomeIrregular.value.p25);
+      expect(irregular.midCents).toBe(answer.incomeIrregular.value.median);
+      expect(irregular.highCents).toBe(answer.incomeIrregular.value.p75);
+      expect(irregular.months).toEqual(answer.incomeIrregular.value.months);
+    } else {
+      expect(i.monthlyFlow.irregularIncome.value).toBeNull();
+    }
+
+    expect(i.cardInterest.value!.map((c) => c.accountId)).toEqual(
+      answer.adviceInputs.cardInterest.map((c: { accountId: string }) => c.accountId)
+    );
+    i.cardInterest.value!.forEach((card, n) => {
+      const engine = answer.adviceInputs.cardInterest[n];
+      expect(card.interestCents).toBe(engine.interestCents);
+      expect(card.months).toEqual(engine.months);
+    });
+
+    // This read has no savings account: the engine says so, and the fund is
+    // not applicable rather than a balance of 0.
+    expect(
+      answer.emergencyFund.dataIssues.map((d: { reason: string }) => d.reason)
+    ).toContain("no_savings_account");
+    expect(i.emergencyFund).toEqual({ value: null, missing: "not_applicable" });
+
+    const leftOut = i.leftOut.value!;
+    expect(leftOut.transfers).toEqual(answer.cashFlow.excluded.betweenAccounts);
+    expect(leftOut.cardPayments).toEqual(answer.cashFlow.excluded.cardPayments);
+    expect(leftOut.refundsCents).toBe(answer.cashFlow.refundsCents);
   });
 
   // "installed". Red if: node_modules holds another version than package.json

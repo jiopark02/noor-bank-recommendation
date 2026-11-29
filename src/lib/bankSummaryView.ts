@@ -37,6 +37,7 @@ import type {
   BankConnectionStatus,
   DisplayTransaction,
   FinanceSummaryResponse,
+  RouteInsights,
 } from "./plaidEngineAdapter";
 import { relinkNoticeMessage, type RelinkNotice } from "./relinkNotice";
 
@@ -768,6 +769,14 @@ export type RouteNextActionSatisfiesScreenFields = Holds<
     ? true
     : false
 >;
+
+/** Compile-time only: the insights the route builds fit their field list. */
+export type RouteInsightsSatisfyScreenFields = Holds<
+  [RouteInsights] extends [ScreenInsights] ? true : false
+>;
+
+/** Compile-time only: no part of the insights the route builds is `any`. */
+export type RouteInsightsHaveNoAny = Holds<NoAnyDeep<RouteInsights>>;
 
 /** True only for `any`. */
 export type IsAny<T> = 0 extends 1 & T ? true : false;
