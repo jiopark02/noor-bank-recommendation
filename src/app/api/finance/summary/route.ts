@@ -17,7 +17,7 @@ import {
   liveAdapterDeps,
   readBankData,
   resolveToday,
-  runCashFlowEngine,
+  runCashFlowEngineWithInsights,
   toDisplayAccount,
   type FinanceSummaryResponse,
 } from "@/lib/plaidEngineAdapter";
@@ -29,8 +29,9 @@ const SUMMARY_NOT_COMPUTED = "We couldn't compute your summary right now.";
  * POST /api/finance/summary
  *
  * The money figures the dashboard and the money screen show: the signed-in
- * user's accounts, the finance engine's summary over them, the transactions
- * of the display window, and each bank connection's status. Every amount on
+ * user's accounts, the finance engine's summary over them, the insights read
+ * from the same engine answer, the transactions of the display window, and
+ * each bank connection's status. Every amount on
  * those screens comes from here; the screens only format it.
  *
  * The user is the verified token's user. Two body fields are read:
@@ -109,19 +110,22 @@ export async function POST(request: NextRequest) {
     // input would show real-looking zeros. The statuses still go back, so the
     // screens can say which bank needs attention.
     const anyRead = read.connections.some((c) => c.status === "ok");
+    // One engine run gives both the figures and the insights.
+    const computed = anyRead
+      ? runCashFlowEngineWithInsights(read, {
+          nowIso: now.toISOString(),
+          today,
+          dateBasis,
+          readWindow,
+          period,
+        })
+      : null;
     const body: FinanceSummaryResponse = {
       success: true,
       connections: read.connections,
       accounts: anyRead ? read.accounts.map(toDisplayAccount) : [],
-      summary: anyRead
-        ? runCashFlowEngine(read, {
-            nowIso: now.toISOString(),
-            today,
-            dateBasis,
-            readWindow,
-            period,
-          })
-        : null,
+      summary: computed ? computed.summary : null,
+      insights: computed ? computed.insights : null,
     };
     // The list the money screen shows, from this same read and window: the
     // screen makes no second read of the transactions. Only a request that

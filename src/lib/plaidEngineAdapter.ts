@@ -265,6 +265,12 @@ export interface FinanceSummaryResponse {
    * (SUMMARY_NEXT_ACTION_FIELDS); nothing else the engine returns is sent.
    */
   summary: RouteSummary | null;
+  /**
+   * null when `summary` is null, or when the insights could not be built at
+   * all. Otherwise exactly the fields of SUMMARY_INSIGHTS_FIELDS, read from
+   * the same engine answer as the summary.
+   */
+  insights: RouteInsights | null;
 }
 
 // ---- dependencies -------------------------------------------------------------
