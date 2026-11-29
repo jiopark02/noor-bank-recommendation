@@ -231,9 +231,11 @@ async function completeSignIn(mode: SignInMode, ctx: SignInContext) {
     if (isCancelled()) return;
 
     if (mode === "confirm") {
-      // After an email confirmation, user_metadata is not a source: an email
-      // signup writes no names there, and an account made by an earlier
-      // version of the signup may hold names whoever sent that request chose.
+      // After an email confirmation, user_metadata is not a source of the
+      // names this screen keeps: an email signup writes no names there, and
+      // an account made by an earlier version of the signup may hold names
+      // whoever sent that request chose. (The sync request above still sends
+      // whatever user_metadata held; the server decides what it stores.)
       // The synced names, else the stored row, else empty; the survey that
       // follows asks for the first name.
       const stored = syncedNames ? null : await readStoredNames(client, user.id);

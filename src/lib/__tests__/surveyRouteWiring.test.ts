@@ -3,19 +3,21 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
 /**
- * Source probe of POST /api/survey's wiring for the email/password signup
- * path: the route hands the decision to createEmailAccount, passes the real
- * pause gate, and its adapters pass values through without deciding anything.
- * emailSignup.test.ts executes the decision itself; this file does not execute
- * the route.
+ * Source probe of POST /api/survey's wiring for the email signup step: the
+ * route hands the work to checkSignupRequest and runSignupStepOne, passes the
+ * real pause gate, and its adapters pass values through without deciding
+ * anything. emailSignup.test.ts executes the decision itself; this file does
+ * not execute the route.
  *
  * Mutations of route.ts and the tests each one turns red:
  *   R1  the gate passed as a constant (() => false)            -> W2
  *   R2  the gate function's body changed to return a constant  -> W2
- *   R3  createUser attributes rebuilt in the adapter           -> W3
- *   R4  .catch restored on the delete, result discarded        -> W4
- *   R5  the delete adapter returns error: null                 -> W4
- *   R6  createEmailAccount bypassed                            -> W1
+ *   R3  generateLink arguments rebuilt in the adapter          -> W3
+ *   R4  an Auth user updated or deleted, or created twice or
+ *       confirmed (email_confirm)                              -> W4
+ *   R5  the creation adapter rebuilding its arguments, or the
+ *       mark dropped from it                                   -> W5
+ *   R6  runSignupStepOne not run through after()               -> W1
  *   R7  the result status replaced with a constant             -> W1
  *   R8  users or survey_responses insert retargeted            -> W5
  *   R9  the duplicate-email lookup retargeted or its error lost -> W6
