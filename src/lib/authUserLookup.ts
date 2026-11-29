@@ -3,8 +3,9 @@
  * Auth user, and whether that user has confirmed it, through
  * auth_user_lookup_by_email (migration
  * 20261129120000_auth_user_lookup_by_email.sql). The function runs as its
- * owner because service_role cannot read auth.users; it matches one live,
- * non-SSO user by lower-cased address and returns at most one row.
+ * owner because service_role cannot read auth.users; it matches live,
+ * non-SSO users by lower-cased address and returns at most two rows, so that
+ * more than one match reaches the error branch below.
  *
  *   none   the function answered with no row.
  *   found  one row with a uuid id and a boolean confirmed flag.

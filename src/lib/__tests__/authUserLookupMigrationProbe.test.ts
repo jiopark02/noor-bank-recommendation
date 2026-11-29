@@ -17,7 +17,8 @@ import path from "path";
  *   the set search_path line removed                    -> A2
  *   either lower( removed (case-sensitive match)        -> A3
  *   the deleted_at or is_sso_user condition removed     -> A3
- *   limit 1 removed                                     -> A3
+ *   limit 2 removed or lowered to 1 (a second match
+ *   would no longer reach the caller's failure branch)  -> A3
  *   a third returned column added                       -> A4
  *   the revoke from anon / authenticated removed        -> A5
  *   the service_role grant removed                      -> A5
@@ -67,7 +68,7 @@ describe("auth user lookup migration", () => {
     expect(occurrences("set search_path = ''")).toBe(1);
   });
 
-  it("A3 matches one live, non-SSO user by lower-cased address, at most one row", () => {
+  it("A3 matches live, non-SSO users by lower-cased address, at most two rows", () => {
     const body = functionBody();
     expect(body.split("lower(").length - 1).toBe(2);
     expect(body).toContain(
@@ -75,7 +76,7 @@ describe("auth user lookup migration", () => {
     );
     expect(body).toContain("and u.deleted_at is null");
     expect(body).toContain("and u.is_sso_user = false");
-    expect(body).toMatch(/limit 1;\s*$/);
+    expect(body).toMatch(/limit 2;\s*$/);
     expect(body).toContain("from auth.users u");
   });
 

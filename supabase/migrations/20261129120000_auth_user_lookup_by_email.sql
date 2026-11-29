@@ -7,10 +7,11 @@
 -- service_role holds no SELECT on auth.users, so the read runs as this
 -- function's owner.
 --
--- What it answers: at most one row, the user's id and whether the address is
--- confirmed. The address is matched exactly after lower-casing both sides;
--- deleted users and SSO users are not matched. Nothing else about the user is
--- returned.
+-- What it answers: the user's id and whether the address is confirmed,
+-- nothing else about the user. The address is matched exactly after
+-- lower-casing both sides; deleted users and SSO users are not matched. At
+-- most two rows come back: a second row only says that more than one user
+-- matched, and the caller reads that as a failure and sends nothing.
 --
 -- How it differs from the functions migration 20260923120000_... dropped:
 -- this one only reads, is not a trigger, and only service_role may execute it.
@@ -52,7 +53,7 @@ as $$
    where pg_catalog.lower(u.email) = pg_catalog.lower(p_email)
      and u.deleted_at is null
      and u.is_sso_user = false
-   limit 1;
+   limit 2;
 $$;
 
 revoke all on function public.auth_user_lookup_by_email(text)
