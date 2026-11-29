@@ -11,6 +11,7 @@ import { ClientLayout } from '@/components/layout/ClientLayout';
 // Both files are upright Latin subsets of variable fonts, kept in the repository
 // so the build fetches nothing. Each is declared as one face over the weight
 // range its file carries; DESIGN.md says which weights screens use.
+// Preload stays off until a screen uses the face; turn it on in that change.
 //
 // Newsreader: newsreader-latin-opsz-normal.woff2 from
 // @fontsource-variable/newsreader 5.3.0, with the wght (200-800) and opsz (6-72)
@@ -19,6 +20,7 @@ import { ClientLayout } from '@/components/layout/ClientLayout';
 const displayFont = localFont({
   src: [{ path: '../fonts/newsreader-latin.woff2', weight: '200 800', style: 'normal' }],
   display: 'swap',
+  preload: false,
   adjustFontFallback: 'Times New Roman',
   variable: '--font-display',
 });
@@ -29,6 +31,7 @@ const displayFont = localFont({
 const uiFont = localFont({
   src: [{ path: '../fonts/schibsted-grotesk-latin.woff2', weight: '400 900', style: 'normal' }],
   display: 'swap',
+  preload: false,
   variable: '--font-ui',
 });
 
