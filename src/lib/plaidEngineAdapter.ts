@@ -76,6 +76,8 @@ import {
   banksNotRead,
   pickFields,
   type FieldsOf,
+  type IsAny,
+  type NoAnyDeep,
   type ScreenNextAction,
   type ScreenSummary,
 } from "@/lib/bankSummaryView";
@@ -1677,6 +1679,34 @@ export type EngineAdviceSatisfiesNextAction = Holds<
   ]
     ? true
     : false
+>;
+
+/**
+ * Compile-time only: the package's declared result is not `any`. Every check
+ * above holds trivially against `any`, so a result type that degrades to it
+ * (a broken declaration file, say) would pass them all; it fails here.
+ */
+export type EngineResultIsNotAny = Holds<IsAny<CfResult> extends true ? false : true>;
+
+/**
+ * Compile-time only: no part of the result fields the insights are read from
+ * is `any`, at any depth. The insights are read from the answer as unknown
+ * and checked at run time either way; this keeps the declared shapes they are
+ * written against meaningful.
+ */
+export type EngineInsightSourcesHaveNoAny = Holds<
+  NoAnyDeep<
+    Pick<
+      CfResult,
+      | "spendingMonthly"
+      | "monthlyFinances"
+      | "incomeMonthlyRegular"
+      | "incomeIrregular"
+      | "emergencyFund"
+      | "adviceInputs"
+      | "cashFlow"
+    >
+  >
 >;
 
 /** The one place the engine is called. Its answer is unknown until checked. */
