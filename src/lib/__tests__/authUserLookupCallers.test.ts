@@ -25,10 +25,17 @@ const MIGRATION = path.resolve(
 );
 
 const FUNCTION_NAME = ["auth", "user", "lookup", "by", "email"].join("_");
-const IMPORT_PATTERN = /from\s+["'](?:@\/lib\/|\.\/|\.\.\/lib\/)authUserLookup["']/;
+// A value import; `import type` brings in no code and is not counted.
+const IMPORT_PATTERN =
+  /^import\s+(?!type\s)[^;]*?from\s+["'](?:@\/lib\/|\.\/|\.\.\/lib\/)authUserLookup["']/m;
 
 /** Files that import the lookup, each with the reason it may. */
-const IMPORTERS: Record<string, string> = {};
+const IMPORTERS: Record<string, string> = {
+  "app/api/survey/route.ts":
+    "the first signup step; looks up after the response, which is the same 200 for every address",
+  "app/api/auth/resend-confirmation/route.ts":
+    "looks up after the response, which is the same 200 for every address",
+};
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {

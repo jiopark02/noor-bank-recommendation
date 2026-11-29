@@ -1,20 +1,26 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  checkResendRequest,
   generatePlaceholderPassword,
-  resendConfirmation,
+  runResendConfirmation,
   RESEND_ACCEPTED_MESSAGE,
-  type ResendDeps,
 } from "../resendConfirmation";
+import type { ConfirmationMailDeps } from "../emailSignup";
 import { validatePassword } from "../validation";
 
 /**
- * The resend-confirmation decision, executed with injected fakes.
+ * The resend-confirmation decision, executed with injected fakes. The answer
+ * is decided before any lookup (checkResendRequest); the work runs after it
+ * (runResendConfirmation).
  *
  * Mutations and the test each one turns red:
- *   M10 a confirmed account answered differently       -> X1
- *   M11 the claim removed                              -> X2
- *   M12 a claim error treated as claimed               -> X3
- *   M13 generateLink data replaced by {}               -> X4
+ *   M10 a confirmed account mailed                          -> X7
+ *   M11 the claim removed                                   -> X2
+ *   M12 a claim error treated as claimed                    -> X3
+ *   M13 generateLink data replaced by {}                    -> X4
+ *   a user without the first-password mark mailed           -> X10
+ *   an account created for an address with none             -> X11
+ *   the answer depending on anything but the address format -> X1b
  */
 
 const EMAIL = "Person.Name@Example.com";
@@ -24,29 +30,36 @@ const APP = "https://noor.example";
 const METADATA = { first_name: "Ann", last_name: "Lee", extra: { k: 1 } };
 const BODY_PASSWORD = "Body#Pass1";
 
-type Spied = ResendDeps & {
-  findUserIdByEmail: ReturnType<typeof vi.fn>;
+type Spied = ConfirmationMailDeps & {
+  lookup: ReturnType<typeof vi.fn>;
   getAuthUser: ReturnType<typeof vi.fn>;
-  claim: ReturnType<typeof vi.fn>;
+  claimConfirmationSend: ReturnType<typeof vi.fn>;
   generateSignupLink: ReturnType<typeof vi.fn>;
   sendConfirmationEmail: ReturnType<typeof vi.fn>;
   log: ReturnType<typeof vi.fn>;
 };
 
-function deps(overrides: Partial<ResendDeps> = {}): Spied {
+function authUser(overrides: Record<string, unknown> = {}) {
   return {
-    findUserIdByEmail: vi.fn(async () => ({ userId: USER_ID, error: null })),
-    getAuthUser: vi.fn(async () => ({
-      user: { email: NORMALIZED, emailConfirmed: false, userMetadata: METADATA },
-      error: null,
-    })),
-    claim: vi.fn(async () => "claimed" as const),
-    generateSignupLink: vi.fn(async () => ({
-      userId: USER_ID,
-      hashedToken: "tok_1",
-      error: null,
-    })),
+    user: {
+      email: NORMALIZED,
+      emailConfirmed: false,
+      appMetadata: { provider: "email", password_unset: true },
+      userMetadata: METADATA,
+      ...overrides,
+    },
+    error: null,
+  };
+}
+
+function deps(overrides: Partial<ConfirmationMailDeps> = {}): Spied {
+  return {
+    lookup: vi.fn(async () => ({ kind: "found", userId: USER_ID, confirmed: false })),
+    getAuthUser: vi.fn(async () => authUser()),
+    claimConfirmationSend: vi.fn(async () => "claimed" as const),
+    generateSignupLink: vi.fn(async () => ({ userId: USER_ID, hashedToken: "tok_1", error: null })),
     sendConfirmationEmail: vi.fn(async () => true),
+    randomPassword: generatePlaceholderPassword,
     appUrl: APP,
     log: vi.fn(),
     ...overrides,
@@ -60,85 +73,110 @@ function lines(d: Spied): string[] {
   return d.log.mock.calls.map((c) => String(c[0]));
 }
 
-/** Every branch past the format check, with the deps that produce it. */
-const BRANCHES: Array<[string, Partial<ResendDeps>]> = [
-  ["sent", {}],
-  ["no-row", { findUserIdByEmail: vi.fn(async () => ({ userId: null, error: null })) }],
-  ["lookup-error", { findUserIdByEmail: vi.fn(async () => ({ userId: null, error: { code: "PGRST000" } })) }],
-  ["no-auth-user", { getAuthUser: vi.fn(async () => ({ user: null, error: null })) }],
-  ["auth-read-error", { getAuthUser: vi.fn(async () => ({ user: null, error: { code: "unexpected_failure" } })) }],
+/** Every branch after the answer, the deps that produce it, and its log line. */
+const BRANCHES: Array<[string, Partial<ConfirmationMailDeps>]> = [
+  ["branch=unconfirmed outcome=sent", {}],
+  ["branch=none outcome=nothing_to_send", { lookup: vi.fn(async () => ({ kind: "none" as const })) }],
   [
-    "confirmed",
+    "branch=confirmed outcome=nothing_to_send",
+    { lookup: vi.fn(async () => ({ kind: "found" as const, userId: USER_ID, confirmed: true })) },
+  ],
+  ["branch=unknown outcome=lookup_error", { lookup: vi.fn(async () => ({ kind: "error" as const })) }],
+  ["branch=unconfirmed outcome=no_auth_user", { getAuthUser: vi.fn(async () => ({ user: null, error: null })) }],
+  [
+    "branch=unconfirmed outcome=auth_read_error code=unexpected_failure",
+    { getAuthUser: vi.fn(async () => ({ user: null, error: { code: "unexpected_failure" } })) },
+  ],
+  [
+    "branch=unconfirmed outcome=auth_confirmed",
+    { getAuthUser: vi.fn(async () => authUser({ emailConfirmed: true })) },
+  ],
+  [
+    "branch=unconfirmed outcome=email_mismatch",
+    { getAuthUser: vi.fn(async () => authUser({ email: "other@example.com" })) },
+  ],
+  [
+    "branch=unconfirmed outcome=legacy_unmarked",
+    { getAuthUser: vi.fn(async () => authUser({ appMetadata: { provider: "email" } })) },
+  ],
+  ["branch=unconfirmed outcome=held", { claimConfirmationSend: vi.fn(async () => "held" as const) }],
+  ["branch=unconfirmed outcome=claim_error", { claimConfirmationSend: vi.fn(async () => "error" as const) }],
+  [
+    "branch=unconfirmed outcome=link_error code=unexpected_failure",
     {
-      getAuthUser: vi.fn(async () => ({
-        user: { email: NORMALIZED, emailConfirmed: true, userMetadata: METADATA },
-        error: null,
+      generateSignupLink: vi.fn(async () => ({
+        userId: null,
+        hashedToken: null,
+        error: { code: "unexpected_failure" },
       })),
     },
   ],
   [
-    "email-mismatch",
+    "branch=unconfirmed outcome=link_id_mismatch",
+    { generateSignupLink: vi.fn(async () => ({ userId: "other-id", hashedToken: "t", error: null })) },
+  ],
+  ["branch=unconfirmed outcome=send_failed", { sendConfirmationEmail: vi.fn(async () => false) }],
+  [
+    "branch=unknown outcome=threw code=none",
     {
-      getAuthUser: vi.fn(async () => ({
-        user: { email: "other@example.com", emailConfirmed: false, userMetadata: METADATA },
-        error: null,
-      })),
+      lookup: vi.fn(async () => {
+        throw new Error("boom " + NORMALIZED);
+      }),
     },
   ],
-  ["held", { claim: vi.fn(async () => "held" as const) }],
-  ["claim-error", { claim: vi.fn(async () => "error" as const) }],
-  ["link-error", { generateSignupLink: vi.fn(async () => ({ userId: null, hashedToken: null, error: { code: "unexpected_failure" } })) }],
-  ["link-id-mismatch", { generateSignupLink: vi.fn(async () => ({ userId: "other-id", hashedToken: "t", error: null })) }],
-  ["send-failed", { sendConfirmationEmail: vi.fn(async () => false) }],
-  ["threw", { findUserIdByEmail: vi.fn(async () => { throw new Error("boom " + NORMALIZED); }) }],
 ];
 
-describe("one answer for every branch", () => {
-  it.each(BRANCHES)("X1 %s answers the same 200 body and logs that branch", async (branch, o) => {
-    const d = deps(o);
-    expect(await resendConfirmation(REQUEST, d)).toEqual(ACCEPTED);
-    expect(lines(d)).toHaveLength(1);
-    expect(lines(d)[0]).toContain("[resend-confirmation] branch=" + branch);
+describe("the answer", () => {
+  it("X1 any well-formed address gets the same 200 body, decided before any lookup", () => {
+    for (const body of [REQUEST, { email: "x@example.com" }, { email: NORMALIZED, other: 1 }]) {
+      const check = checkResendRequest(body);
+      expect(check.kind).toBe("proceed");
+      expect(check.result).toEqual(ACCEPTED);
+    }
+    expect(checkResendRequest(REQUEST)).toMatchObject({ email: NORMALIZED });
   });
 
-  it("X1b a malformed or missing email is the only other answer, 400", async () => {
+  it("X1b a malformed or missing email is the only other answer, 400", () => {
     for (const body of [{}, { email: "a@b" }, { email: 42 }, null, "x"]) {
-      const d = deps();
-      const r = await resendConfirmation(body, d);
-      expect(r.status).toBe(400);
-      expect(d.findUserIdByEmail).not.toHaveBeenCalled();
+      expect(checkResendRequest(body).result.status).toBe(400);
     }
   });
 });
 
-describe("what is done on each branch", () => {
+describe("the work after the answer", () => {
+  it.each(BRANCHES)("X1c %s: one log line for the branch", async (line, o) => {
+    const d = deps(o);
+    await expect(runResendConfirmation(NORMALIZED, d)).resolves.toBeUndefined();
+    expect(lines(d)).toEqual(["[resend-confirmation] " + line]);
+  });
+
   it("X2 held: no link and no email", async () => {
-    const d = deps({ claim: vi.fn(async () => "held" as const) });
-    await resendConfirmation(REQUEST, d);
-    expect(d.claim).toHaveBeenCalledWith(USER_ID);
+    const d = deps({ claimConfirmationSend: vi.fn(async () => "held" as const) });
+    await runResendConfirmation(NORMALIZED, d);
+    expect(d.claimConfirmationSend).toHaveBeenCalledWith(USER_ID);
     expect(d.generateSignupLink).not.toHaveBeenCalled();
     expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
   });
 
   it("X3 claim error: no link and no email", async () => {
-    const d = deps({ claim: vi.fn(async () => "error" as const) });
-    await resendConfirmation(REQUEST, d);
+    const d = deps({ claimConfirmationSend: vi.fn(async () => "error" as const) });
+    await runResendConfirmation(NORMALIZED, d);
     expect(d.generateSignupLink).not.toHaveBeenCalled();
     expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
   });
 
   it("X4 generateLink gets the Auth user's own metadata object, unchanged", async () => {
     const d = deps();
-    await resendConfirmation(REQUEST, d);
+    await runResendConfirmation(NORMALIZED, d);
     const args = d.generateSignupLink.mock.calls[0][0];
     expect(args.data).toBe(METADATA);
     expect(args.data).toEqual({ first_name: "Ann", last_name: "Lee", extra: { k: 1 } });
     expect(args.email).toBe(NORMALIZED);
   });
 
-  it("X5 the password is not the request's and passes the signup policy", async () => {
+  it("X5 the password is a random one that passes the signup policy", async () => {
     const d = deps();
-    await resendConfirmation(REQUEST, d);
+    await runResendConfirmation(NORMALIZED, d);
     const { password } = d.generateSignupLink.mock.calls[0][0];
     expect(password).not.toBe(BODY_PASSWORD);
     expect(validatePassword(password).isValid).toBe(true);
@@ -148,37 +186,58 @@ describe("what is done on each branch", () => {
     expect(generatePlaceholderPassword()).not.toBe(generatePlaceholderPassword());
   });
 
-  it("X6 sends the fragment link built from the token, to the normalized email", async () => {
+  it("X6 sends the fragment link built from the token, to the address", async () => {
     const d = deps();
-    await resendConfirmation(REQUEST, d);
+    await runResendConfirmation(NORMALIZED, d);
     expect(d.sendConfirmationEmail).toHaveBeenCalledWith(
       NORMALIZED,
       APP + "/auth/callback#token_hash=tok_1&type=signup"
     );
   });
 
-  it.each(["no-row", "confirmed", "email-mismatch", "no-auth-user"])(
-    "X7 %s: no claim, no link, no email",
-    async (branch) => {
-      const d = deps(BRANCHES.find(([b]) => b === branch)![1]);
-      await resendConfirmation(REQUEST, d);
-      expect(d.claim).not.toHaveBeenCalled();
+  it.each([
+    "branch=none outcome=nothing_to_send",
+    "branch=confirmed outcome=nothing_to_send",
+    "branch=unconfirmed outcome=email_mismatch",
+    "branch=unconfirmed outcome=no_auth_user",
+    "branch=unconfirmed outcome=auth_confirmed",
+    "branch=unknown outcome=lookup_error",
+  ])("X7 %s: no claim, no link, no email", async (line) => {
+    const d = deps(BRANCHES.find(([l]) => l === line)![1]);
+    await runResendConfirmation(NORMALIZED, d);
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+  });
+
+  it("X8 a link for another user id is not sent", async () => {
+    const d = deps(BRANCHES.find(([l]) => l === "branch=unconfirmed outcome=link_id_mismatch")![1]);
+    await runResendConfirmation(NORMALIZED, d);
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+  });
+
+  it("X10 a user without the first-password mark is never mailed", async () => {
+    for (const appMetadata of [{}, { password_unset: "true" }, { password_unset: false }]) {
+      const d = deps({ getAuthUser: vi.fn(async () => authUser({ appMetadata })) });
+      await runResendConfirmation(NORMALIZED, d);
+      expect(d.claimConfirmationSend).not.toHaveBeenCalled();
       expect(d.generateSignupLink).not.toHaveBeenCalled();
       expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
     }
-  );
+  });
 
-  it("X8 a link for another user id is not sent", async () => {
-    const d = deps(BRANCHES.find(([b]) => b === "link-id-mismatch")![1]);
-    await resendConfirmation(REQUEST, d);
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+  it("X11 an address with no account gets no generateLink: this route creates nothing", async () => {
+    const d = deps({ lookup: vi.fn(async () => ({ kind: "none" as const })) });
+    await runResendConfirmation(NORMALIZED, d);
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(d.getAuthUser).not.toHaveBeenCalled();
   });
 });
 
 describe("log lines", () => {
-  it.each(BRANCHES)("X9 %s: no email address in the log", async (_b, o) => {
+  it.each(BRANCHES)("X9 %s: no email address in the log", async (_l, o) => {
     const d = deps(o);
-    await resendConfirmation(REQUEST, d);
+    await runResendConfirmation(NORMALIZED, d);
     for (const line of lines(d)) {
       expect(line.toLowerCase()).not.toContain(NORMALIZED);
       expect(line.toLowerCase()).not.toContain("@");

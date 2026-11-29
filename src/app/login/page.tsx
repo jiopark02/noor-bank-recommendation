@@ -265,8 +265,9 @@ export default function LoginPage() {
     ]);
 
     // Names come only from what the sync reports writing. user_metadata is
-    // not used: a later signup request for the same email can overwrite it
-    // with other names. Without a sync answer the names stay empty, and no
+    // not used: an email signup writes no names there, and an account made by
+    // an earlier version of the signup may hold names whoever sent that
+    // request chose. Without a sync answer the names stay empty, and no
     // screen greets the user by a name the database does not hold.
     const names = synced ?? { firstName: "", lastName: "" };
     const profile: Record<string, unknown> = {

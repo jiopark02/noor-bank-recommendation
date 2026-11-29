@@ -98,28 +98,47 @@ function between(text: string, start: string, end: string): string {
   return text.slice(from, to);
 }
 
-describe("survey route wiring: email/password signup", () => {
-  it("W1 the unauthenticated path returns createEmailAccount's result as is", () => {
-    const block = between(code, "if (!authUserId) {", "const userId = authUserId;");
-    expect(block).toMatch(/const result = await createEmailAccount\(/);
-    expect(block).toMatch(
-      /return NextResponse\.json\( ?result\.body, ?\{ ?status: ?result\.status ?\} ?\)/
+/** The signup step's function, comments blanked, strings kept. */
+const step = codeWithStrings.slice(
+  codeWithStrings.indexOf("async function signupStepOne("),
+  codeWithStrings.indexOf("export async function POST(")
+);
+
+describe("survey route wiring: email signup step", () => {
+  it("W0 the signup step's function is present ahead of POST", () => {
+    expect(codeWithStrings.indexOf("async function signupStepOne(")).toBeGreaterThan(-1);
+    expect(step.length).toBeGreaterThan(0);
+  });
+
+  it("W1 without a verified id and without a header the step runs; its answer is checkSignupRequest's, and the work goes to after()", () => {
+    const branch = between(code, "if (!authUserId) {", "const surveyData = await readJsonObjectBody");
+    expect(branch).toMatch(
+      /if \(!request\.headers\.get\( ?" *" ?\)\) \{ return await signupStepOne\(request\); \}/
     );
+    expect(branch).toMatch(/return NextResponse\.json\(/);
+    expect(step).toContain("const check = checkSignupRequest(surveyData, isSignupDisabled);");
+    expect(step).toMatch(/after\(\(\) => runSignupStepOne\(email, \{/);
+    expect(step).toMatch(
+      /return NextResponse\.json\(check\.result\.body, \{ status: check\.result\.status \}\);\s*\}\s*$/
+    );
+    // Nothing is awaited between the check and the answer but the body read.
+    const beforeAfter = step.slice(0, step.indexOf("after(() =>"));
+    expect(beforeAfter.split("await ").length - 1).toBe(1);
   });
 
   it("W2 passes the real SIGNUP_DISABLED gate", () => {
-    const block = between(code, "createEmailAccount(", "generateSignupLink:");
-    expect(block).toMatch(/\{ ?isSignupDisabled, ?$|isSignupDisabled: isSignupDisabled,/);
+    expect(step).toContain("checkSignupRequest(surveyData, isSignupDisabled)");
+    expect(step).not.toMatch(/checkSignupRequest\([^)]*\(\) =>/);
     expect(codeWithStrings).toMatch(
       /function isSignupDisabled\(\): boolean \{ return process\.env\.SIGNUP_DISABLED === "true"; \}/
     );
   });
 
   it("W3 the generateLink adapter passes its arguments through and reads only the token and the id", () => {
-    const block = between(codeWithStrings, "generateSignupLink:", "insertProfile:");
-    expect(block).toMatch(/async \( ?\{ email, password, data \} ?\) =>/);
+    const block = between(step, "generateSignupLink:", "markPasswordUnset:");
+    expect(block).toMatch(/async \( ?\{ email: address, password, data \} ?\) =>/);
     expect(block).toMatch(
-      /\.auth\.admin\.generateLink\(\{ type: "signup", email, password, options: \{ data \}, \}\)/
+      /\.auth\.admin\.generateLink\(\{ type: "signup", email: address, password, options: \{ data \}, \}\)/
     );
     expect(block).toMatch(
       /return \{ userId: link\?\.user\?\.id \?\? null, hashedToken: link\?\.properties\?\.hashed_token \?\? null, error, \}/
@@ -127,11 +146,14 @@ describe("survey route wiring: email/password signup", () => {
     expect(code).not.toMatch(/\baction_link\b/);
     expect(code).not.toMatch(/\bcreateUser\b/);
     expect(code).not.toMatch(/\bemail_confirm\b/);
-    expect(code).not.toMatch(/\buser_metadata\b/);
+    // user_metadata is only read, in the Auth read adapter, to be passed back
+    // unchanged; nothing in the route builds it.
+    expect(code.split("user_metadata").length - 1).toBe(1);
+    expect(codeWithStrings).toContain("userMetadata: user.user_metadata ?? {},");
   });
 
-  it("W12 the Auth read adapter is getUserById, reads the email and confirmation only, and turns not-found into no user", () => {
-    const block = between(codeWithStrings, "getAuthUser:", "insertProfile:");
+  it("W12 the Auth read adapter is getUserById, reads four fields, and turns not-found into no user", () => {
+    const block = between(step, "getAuthUser:", "generateSignupLink:");
     expect(block).toMatch(/async \( ?userId ?\) =>/);
     expect(block).toMatch(
       /const \{ data, error \} = await supabaseAdmin\.auth\.admin\.getUserById\( ?userId ?\);/
@@ -140,13 +162,13 @@ describe("survey route wiring: email/password signup", () => {
     expect(block).toContain("(error as { status?: unknown }).status === 404");
     expect(block).toMatch(/return missing \? \{ user: null, error: null \} : \{ user: null, error \};/);
     expect(block).toMatch(
-      /user: \{ email: user\.email \?\? null, emailConfirmed: Boolean\(user\.email_confirmed_at\), \}, error: null,/
+      /user: \{ email: user\.email \?\? null, emailConfirmed: Boolean\(user\.email_confirmed_at\), appMetadata: user\.app_metadata \?\? \{\}, userMetadata: user\.user_metadata \?\? \{\}, \}, error: null,/
     );
-    expect(block).not.toMatch(/user_metadata|generateLink|\.(insert|upsert|update|delete)\(/);
+    expect(block).not.toMatch(/generateLink|\.(insert|upsert|update|delete)\(/);
   });
 
   it("W4 the delete adapter returns the admin API's error instead of catching it", () => {
-    const block = between(code, "deleteAuthUser:", "insertSurveyResponse:");
+    const block = between(step, "deleteAuthUser:", "claimConfirmationSend:");
     expect(block).toMatch(
       /const \{ error \} = await supabaseAdmin\.auth\.admin\.deleteUser\( ?userId ?\)/
     );
@@ -155,34 +177,35 @@ describe("survey route wiring: email/password signup", () => {
     expect(code).not.toMatch(/deleteUser\([^)]*\)\s*\.catch\(/);
   });
 
-  it("W5 the insert adapters target users and survey_responses and return the error as given", () => {
-    const profile = between(codeWithStrings, "insertProfile:", "deleteAuthUser:");
-    expect(profile).toMatch(
-      /const \{ error \} = await supabaseAdmin\.from\("users"\) ?\.insert\( ?row ?\); return \{ error \};/
+  it("W5 the step writes no table; its one Auth write is the mark, with that key only", () => {
+    expect(step).not.toMatch(/\.from\(/);
+    const block = between(step, "markPasswordUnset:", "deleteAuthUser:");
+    expect(block).toMatch(
+      /const \{ error \} = await supabaseAdmin\.auth\.admin\.updateUserById\(userId, \{ app_metadata: \{ password_unset: true \}, \}\); return \{ error \};/
     );
-    const survey = between(codeWithStrings, "insertSurveyResponse:", "claimConfirmationSend:");
-    expect(survey).toMatch(/\.from\("survey_responses"\) ?\.insert\( ?buildSurveyRow\( ?userId, ?surveyData, ?now ?\) ?\)/);
   });
 
-  it("W6 the email lookup reads users by the email it is given and returns the row and its error", () => {
-    const block = between(codeWithStrings, "findProfileByEmail:", "now:");
-    expect(block).toMatch(/async \( ?email ?\) =>/);
-    expect(block).toMatch(
-      /\.from\("users"\) ?\.select\("id, first_name, last_name"\) ?\.eq\("email", ?email ?\) ?\.maybeSingle\(\)/
+  it("W6 the address lookup is the lookup module over the service-role rpc; users is never read by email", () => {
+    const block = between(step, "lookup:", "getAuthUser:");
+    expect(block).toContain(
+      "lookupAuthUserByEmail((fn, args) => supabaseAdmin.rpc(fn, args), address)"
     );
-    expect(block).toMatch(
-      /row: data \? \{ id: String\(data\.id\), first_name: data\.first_name \?\? null, last_name: data\.last_name \?\? null, \} : null, error,/
-    );
-    expect(block).not.toMatch(/\.(insert|upsert|update|delete)\(/);
+    expect(codeWithStrings).not.toMatch(/\.eq\("email"/);
   });
 
-  it("W11 the claim and the send are the shared helpers; the link base is NEXT_PUBLIC_APP_URL", () => {
-    const block = between(codeWithStrings, "claimConfirmationSend:", "findProfileByEmail:");
+  it("W11 the claim and the senders are the shared helpers; the link base is NEXT_PUBLIC_APP_URL", () => {
+    const block = between(step, "claimConfirmationSend:", "appUrl,");
     expect(block).toContain(
       "claimConfirmationSend((fn, args) => supabaseAdmin.rpc(fn, args), userId)"
     );
     expect(block).toContain("sendConfirmationEmail: sendSignupConfirmationEmail,");
-    expect(block).toContain("appUrl: process.env.NEXT_PUBLIC_APP_URL");
+    expect(block).toContain(
+      "sendAccountExistsEmail: (address) => sendAccountExistsEmail(address, appUrl),"
+    );
+    expect(block).toContain("randomPassword: generatePlaceholderPassword,");
+    expect(step).toContain(
+      'const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://noor.financial";'
+    );
     expect(codeWithStrings).not.toContain("sendWelcomeEmail");
   });
 });
@@ -243,19 +266,19 @@ describe("survey route wiring: signed-in names", () => {
       /return NextResponse\.json\( ?\{ success: false, message: NAME_REQUIRED_MESSAGE \}, ?\{ status: 400 \} ?\);/
     );
     expect(codeWithStrings).toMatch(
-      /import \{ createEmailAccount, NAME_REQUIRED_MESSAGE \} from "@\/lib\/emailSignup";/
+      /import \{[^}]*\bNAME_REQUIRED_MESSAGE\b[^}]*\} from "@\/lib\/emailSignup";/
     );
   });
 
-  it("W10 both body names are sanitized before the path is chosen", () => {
+  it("W10 the signed-in path sanitizes the first name before any read, and reads no last name", () => {
     const sanitized = codeWithStrings.indexOf(
       "const firstName = sanitizeNameField(surveyData.first_name) || null;"
     );
-    const branch = codeWithStrings.indexOf("if (!authUserId) {");
+    const firstRead = codeWithStrings.indexOf("const { data: existingSurvey");
     expect(sanitized).toBeGreaterThan(-1);
-    expect(branch).toBeGreaterThan(sanitized);
-    expect(codeWithStrings).toContain(
-      "const lastName = sanitizeNameField(surveyData.last_name) || null;"
-    );
+    expect(firstRead).toBeGreaterThan(sanitized);
+    expect(code).not.toMatch(/surveyData\.last_name/);
+    // The signup step reads no name at all.
+    expect(step).not.toMatch(/first_name|last_name|sanitizeNameField/);
   });
 });

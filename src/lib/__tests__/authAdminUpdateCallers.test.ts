@@ -24,7 +24,10 @@ const WRITERS: Record<string, string> = {
   "app/api/auth/set-password/route.ts":
     "writes the first password and removes the mark in one call, for the verified user",
   "app/api/auth/clear-password-marker/route.ts":
-    "removes the mark only, for the verified user, after a password reset",};
+    "removes the mark only, for the verified user, after a password reset",
+  "app/api/survey/route.ts":
+    "writes the mark only, on the Auth user the signup's own generateLink just created",
+};
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {

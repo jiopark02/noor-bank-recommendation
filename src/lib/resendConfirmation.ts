@@ -1,43 +1,41 @@
 import { randomBytes } from "crypto";
-import { validateEmail, PASSWORD_SYMBOLS } from "./validation";
-import { buildConfirmationLink } from "./emailConfirmation";
-import type { ConfirmationClaim } from "./confirmationSendLimit";
+import { PASSWORD_SYMBOLS } from "./validation";
+import {
+  codeOf,
+  emitMailLine,
+  normalizeSignupEmail,
+  sendConfirmationToUnconfirmed,
+  type ConfirmationMailDeps,
+  type MailOutcome,
+} from "./emailSignup";
 
 /**
  * POST /api/auth/resend-confirmation — every branch, none of the IO. The
- * route reads the body under a byte limit, gates on the admin client being
- * configured, builds the real dependencies and serializes the result.
+ * route gates on SIGNUP_DISABLED before it reads anything, reads the body
+ * under a byte limit, gates on the admin client being configured, answers,
+ * and runs runResendConfirmation after the response (next/server `after`).
  * resendConfirmation.test.ts runs each branch with injected fakes.
  *
- * The request carries an email and nothing else that is read. It is
+ * The request carries an address and nothing else that is read. It is
  * unauthenticated by design: the callers are the sign-in page (an unconfirmed
- * account), the callback's expired-link screen and the survey's send-failed
- * panel, none of which has a session.
+ * account), the callback's expired-link screen and the survey's check-your-
+ * email panel, none of which has a session.
  *
- * ORDER
- *   1. Email format: 400 on a missing or malformed email. This and the
- *      route's 413 / 503 are the only answers that differ.
- *   2. users row by normalized email -> id. No row: nothing to do.
- *   3. auth.admin.getUserById(id). No user, a different email on the Auth
- *      user, or an email already confirmed: nothing to do.
- *   4. claimConfirmationSend(id). Only "claimed" goes on; "held" and "error"
- *      stop here (error is fail-closed).
- *   5. generateLink signup for that email. The metadata passed is the Auth
- *      user's own user_metadata, as read in step 3, because generateLink
- *      overwrites user_metadata with whatever `data` it is given. The
- *      password is random: generateLink requires one and ignores it for a
- *      user who already exists. A link whose user id is not the id from
- *      step 2 is not sent.
- *   6. Send the email (awaited; a failure is logged).
+ * BEFORE THE RESPONSE (checkResendRequest): a missing or malformed address is
+ * 400; anything else is the same 200 body, so neither the body, the status
+ * nor the time says whether an account exists, is confirmed, or was mailed.
  *
- * Every branch after step 1 answers the same 200 body, so the response does
- * not say whether an account exists, is confirmed, or was mailed. The time a
- * branch takes still differs; that is reduced by nothing here.
+ * AFTER THE RESPONSE (runResendConfirmation): the address is looked up among
+ * Auth users. No user, or a confirmed one: nothing is done; this route never
+ * creates an account and never sends the account-exists email. An unconfirmed
+ * one: sendConfirmationToUnconfirmed (emailSignup.ts), which sends only to a
+ * user that carries the first-password mark, and only when the send claim
+ * passes. A failed lookup sends nothing.
  *
  * LOGGING
- * One line per request through deps.log (console.error by default):
- * `[resend-confirmation] branch=<name>` plus `user_id=<id>` when one is known
- * and an error code when there is one. Never the email address.
+ * One line per request after the response: `[resend-confirmation]
+ * branch=<branch> outcome=<outcome>`, plus `code=<code>` when an error
+ * carried one. Never the address.
  */
 
 export const RESEND_MAX_BODY_BYTES = 4096;
@@ -46,50 +44,62 @@ export const RESEND_ACCEPTED_MESSAGE =
   "If this email belongs to an account that still needs confirming, we've sent a new confirmation link. Please check your inbox.";
 const EMAIL_INVALID_MESSAGE = "Please enter a valid email address";
 
-export type ResendAuthUser = {
-  email: string | null;
-  emailConfirmed: boolean;
-  userMetadata: Record<string, unknown>;
-};
-
-export type ResendDeps = {
-  findUserIdByEmail: (
-    email: string
-  ) => Promise<{ userId: string | null; error: unknown }>;
-  getAuthUser: (
-    userId: string
-  ) => Promise<{ user: ResendAuthUser | null; error: unknown }>;
-  claim: (userId: string) => Promise<ConfirmationClaim>;
-  generateSignupLink: (args: {
-    email: string;
-    password: string;
-    data: Record<string, unknown>;
-  }) => Promise<{ userId: string | null; hashedToken: string | null; error: unknown }>;
-  sendConfirmationEmail: (email: string, link: string) => Promise<boolean>;
-  appUrl: string;
-  /** Defaults to generatePlaceholderPassword. */
-  randomPassword?: () => string;
-  /** Defaults to console.error. */
-  log?: (line: string) => void;
-};
-
 export type ResendResult = { status: number; body: Record<string, unknown> };
 
-const ACCEPTED: ResendResult = {
-  status: 200,
-  body: { success: true, message: RESEND_ACCEPTED_MESSAGE },
-};
+export type ResendRequestCheck =
+  | { kind: "respond"; result: ResendResult }
+  | { kind: "proceed"; email: string; result: ResendResult };
 
-function accepted(): ResendResult {
-  return { status: ACCEPTED.status, body: { ...ACCEPTED.body } };
+export function resendAccepted(): ResendResult {
+  return { status: 200, body: { success: true, message: RESEND_ACCEPTED_MESSAGE } };
 }
 
-function codeOf(error: unknown): string {
-  if (typeof error === "object" && error !== null) {
-    const code = (error as Record<string, unknown>).code;
-    if (typeof code === "string" && /^[\w.-]{1,64}$/.test(code)) return code;
+export function checkResendRequest(body: unknown): ResendRequestCheck {
+  const raw =
+    typeof body === "object" && body !== null
+      ? (body as Record<string, unknown>).email
+      : undefined;
+  const email = normalizeSignupEmail(raw);
+  if (!email) {
+    return {
+      kind: "respond",
+      result: { status: 400, body: { success: false, message: EMAIL_INVALID_MESSAGE } },
+    };
   }
-  return "none";
+  return { kind: "proceed", email, result: resendAccepted() };
+}
+
+/** Everything after the response. Never throws. */
+export async function runResendConfirmation(
+  email: string,
+  deps: ConfirmationMailDeps
+): Promise<void> {
+  const log = deps.log ?? ((line: string) => console.error(line));
+  let branch = "unknown";
+  let result: MailOutcome;
+  try {
+    const found = await deps.lookup(email);
+    if (found.kind === "error") {
+      result = { outcome: "lookup_error" };
+    } else if (found.kind === "none") {
+      branch = "none";
+      result = { outcome: "nothing_to_send" };
+    } else if (found.confirmed) {
+      branch = "confirmed";
+      result = { outcome: "nothing_to_send" };
+    } else {
+      branch = "unconfirmed";
+      result = await sendConfirmationToUnconfirmed(email, found.userId, deps);
+    }
+  } catch (error) {
+    result = { outcome: "threw", code: codeOf(error) };
+  }
+  try {
+    emitMailLine("[resend-confirmation]", branch, result, log);
+  } catch {
+    // A failing logger must not turn into an unhandled rejection after the
+    // response.
+  }
 }
 
 const LOWER = "abcdefghijklmnopqrstuvwxyz";
@@ -105,7 +115,8 @@ function pick(alphabet: string, byte: number): string {
  * signup policy (validatePassword) by construction, with one character from
  * each class, so a strength check on it cannot refuse the call. 48 random
  * base64url characters carry the entropy; the modulo bias of the four class
- * characters does not matter beside them.
+ * characters does not matter beside them. The signup route uses it for a new
+ * user too: the owner chooses the real password after confirming.
  */
 export function generatePlaceholderPassword(): string {
   const bytes = randomBytes(40);
@@ -116,90 +127,4 @@ export function generatePlaceholderPassword(): string {
     pick(PASSWORD_SYMBOLS, bytes[3]) +
     bytes.subarray(4).toString("base64").replace(/[^A-Za-z0-9]/g, "x")
   );
-}
-
-export async function resendConfirmation(
-  body: unknown,
-  deps: ResendDeps
-): Promise<ResendResult> {
-  const log = deps.log ?? ((line: string) => console.error(line));
-  const emit = (branch: string, userId?: string, error?: unknown): void => {
-    let line = "[resend-confirmation] branch=" + branch;
-    if (userId) line += " user_id=" + userId;
-    if (error !== undefined) line += " code=" + codeOf(error);
-    log(line);
-  };
-
-  const raw =
-    typeof body === "object" && body !== null
-      ? (body as Record<string, unknown>).email
-      : undefined;
-  const email = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (!email || !validateEmail(email).isValid) {
-    return { status: 400, body: { success: false, message: EMAIL_INVALID_MESSAGE } };
-  }
-
-  try {
-    const found = await deps.findUserIdByEmail(email);
-    if (found.error) {
-      emit("lookup-error", undefined, found.error);
-      return accepted();
-    }
-    const userId = found.userId;
-    if (!userId) {
-      emit("no-row");
-      return accepted();
-    }
-
-    const auth = await deps.getAuthUser(userId);
-    if (auth.error) {
-      emit("auth-read-error", userId, auth.error);
-      return accepted();
-    }
-    if (!auth.user) {
-      emit("no-auth-user", userId);
-      return accepted();
-    }
-    // generateLink is keyed by email. If the Auth user's email is not the one
-    // asked about, the call could reach (or create) a different Auth user.
-    if ((auth.user.email ?? "").trim().toLowerCase() !== email) {
-      emit("email-mismatch", userId);
-      return accepted();
-    }
-    if (auth.user.emailConfirmed) {
-      emit("confirmed", userId);
-      return accepted();
-    }
-
-    const claim = await deps.claim(userId);
-    if (claim !== "claimed") {
-      emit(claim === "held" ? "held" : "claim-error", userId);
-      return accepted();
-    }
-
-    const password = (deps.randomPassword ?? generatePlaceholderPassword)();
-    const link = await deps.generateSignupLink({
-      email,
-      password,
-      data: auth.user.userMetadata,
-    });
-    if (link.error || !link.hashedToken || !link.userId) {
-      emit("link-error", userId, link.error ?? null);
-      return accepted();
-    }
-    if (link.userId !== userId) {
-      emit("link-id-mismatch", userId);
-      return accepted();
-    }
-
-    const sent = await deps.sendConfirmationEmail(
-      email,
-      buildConfirmationLink(deps.appUrl, link.hashedToken)
-    );
-    emit(sent ? "sent" : "send-failed", userId);
-    return accepted();
-  } catch (error) {
-    emit("threw", undefined, error);
-    return accepted();
-  }
 }

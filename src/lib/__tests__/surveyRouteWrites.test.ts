@@ -34,8 +34,13 @@ import type { NextRequest } from "next/server";
  *                                                           -> SW13
  *   the signed-in success message saying an account was created
  *                                                           -> SW15
- *   the signup's profile row recording a destination country from the
- *   body                                                    -> SW16
+ *   the signup step writing a users or survey_responses row, before or
+ *   after its answer                                        -> SW1, SW16
+ *   the signup step reading the credit-history answer       -> SW14a
+ *
+ * The signup step schedules its work with next/server's `after`, which is
+ * replaced here by one that records the task; a test that needs the work
+ * runs it with runAfter().
  */
 
 const SIGNED_IN_ID = "00000000-0000-4000-8000-000000000001";
@@ -60,7 +65,13 @@ const state = {
   calls: [] as Call[],
   generateLinkCalls: 0,
   adminClients: 0,
+  afterTasks: [] as Array<() => unknown>,
 };
+
+async function runAfter(): Promise<void> {
+  const tasks = state.afterTasks.splice(0);
+  for (const task of tasks) await task();
+}
 
 function fakeAdmin() {
   state.adminClients += 1;
@@ -75,13 +86,19 @@ function fakeAdmin() {
           };
         },
         deleteUser: async () => ({ error: null }),
+        updateUserById: async () => ({ data: { user: null }, error: null }),
         getUserById: async () => ({
           data: { user: { id: NEW_USER_ID, email: null, email_confirmed_at: null } },
           error: null,
         }),
       },
     },
-    rpc: async () => ({ data: true, error: null }),
+    // The signup step's lookup finds no account, so it takes the new-address
+    // branch; the claim passes.
+    rpc: async (fn: string) =>
+      fn === "auth_user_lookup_by_email"
+        ? { data: [], error: null }
+        : { data: true, error: null },
     from: (table: string) => ({
       select: () => {
         const call: Call = { table, op: "select", filters: [] };
@@ -132,6 +149,16 @@ function fakeAdmin() {
   };
 }
 
+vi.mock("next/server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("next/server")>();
+  return {
+    ...actual,
+    after: (task: () => unknown) => {
+      state.afterTasks.push(task);
+    },
+  };
+});
+
 vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: async () => state.authUserId,
 }));
@@ -144,6 +171,7 @@ vi.mock("@/lib/supabase", () => ({
 
 vi.mock("@/lib/email", () => ({
   sendSignupConfirmationEmail: async () => true,
+  sendAccountExistsEmail: async () => true,
 }));
 
 async function postRaw(
@@ -178,6 +206,7 @@ beforeEach(() => {
   state.calls = [];
   state.generateLinkCalls = 0;
   state.adminClients = 0;
+  state.afterTasks = [];
   consoleSpies = consoleMethods.map((m) =>
     vi.spyOn(console, m).mockImplementation(() => {})
   );
@@ -234,10 +263,11 @@ describe("SW9 a body that is not a JSON object", () => {
     }
   );
 
-  it("SW9c an empty object still reaches the existing checks (401 with no password)", async () => {
+  it("SW9c signed out, an empty object reaches the address check: 400, nothing scheduled", async () => {
     const result = await postRaw("{}");
-    expect(result.status).toBe(401);
-    expect(result.json.code).toBe("AUTH_REQUIRED");
+    expect(result.status).toBe(400);
+    expect(result.json).toEqual({ success: false, message: "Please enter a valid email address" });
+    expect(state.afterTasks).toEqual([]);
   });
 });
 
@@ -252,12 +282,12 @@ function objectBodyOfLength(length: number): string {
 }
 
 describe("SW10 the body is read under a byte limit", () => {
-  it("SW10a a body of exactly the limit reaches the existing checks (401 with no password)", async () => {
+  it("SW10a a body of exactly the limit is read and reaches the address check (400, not 413)", async () => {
     const raw = objectBodyOfLength(SURVEY_LIMIT);
     expect(raw.length).toBe(SURVEY_LIMIT);
     const result = await postRaw(raw);
-    expect(result.status).toBe(401);
-    expect(result.json.code).toBe("AUTH_REQUIRED");
+    expect(result.status).toBe(400);
+    expect(result.json).toEqual({ success: false, message: "Please enter a valid email address" });
   });
 
   it("SW10b signed out — one byte over is 413, nothing read, written or logged", async () => {
@@ -382,13 +412,14 @@ const OTHER_KEYS = {
 };
 
 describe("SW1-SW4 only the money and credit-history columns are written", () => {
-  it("SW1 the signup insert names exactly the fixed columns and the four answer columns", async () => {
+  it("SW1 the signup step writes no row, before its answer or after it", async () => {
     const result = await post({ ...SIGNUP, ...OTHER_KEYS });
     expect(result.status).toBe(200);
-    const row = onlySurveyPayload("insert");
-    expect(Object.keys(row).sort()).toEqual(ROW_KEYS);
-    expect(row.user_id).toBe(NEW_USER_ID);
-    expect(row.onboarding_completed).toBe(true);
+    expect(state.calls).toEqual([]);
+    expect(state.afterTasks).toHaveLength(1);
+    await runAfter();
+    expect(state.generateLinkCalls).toBeGreaterThan(0);
+    expect(state.calls).toEqual([]);
   });
 
   it("SW2 the signed-in insert names exactly the fixed columns and the four answer columns", async () => {
@@ -429,11 +460,7 @@ describe("SW1-SW4 only the money and credit-history columns are written", () => 
   it.each([
     ["sent", { preferred_language: "ko" }],
     ["not sent", {}],
-  ])("SW4 preferred_language %s: neither insert carries the key", async (_label, extra) => {
-    await post({ ...SIGNUP, ...extra });
-    expect(onlySurveyPayload("insert")).not.toHaveProperty("preferred_language");
-
-    state.calls = [];
+  ])("SW4 preferred_language %s: the signed-in insert does not carry the key", async (_label, extra) => {
     state.authUserId = SIGNED_IN_ID;
     state.existingSurvey = false;
     await post({ ...SIGNED_IN, ...extra });
@@ -442,29 +469,7 @@ describe("SW1-SW4 only the money and credit-history columns are written", () => 
 });
 
 describe("SW11 the money and credit-history values are stored as before", () => {
-  it("SW11a signup: the amounts as sent, spending from monthly_budget, false kept as false", async () => {
-    await post({ ...SIGNUP, monthly_income: 3210, monthly_budget: 1234, has_us_credit_history: false });
-    expect(onlySurveyPayload("insert")).toMatchObject({
-      monthly_income: 3210,
-      monthly_budget: 1234,
-      expected_monthly_spending: 1234,
-      has_us_credit_history: false,
-    });
-  });
-
-  it("SW11b signup: expected_monthly_spending sent wins over monthly_budget", async () => {
-    await post({ ...SIGNUP, monthly_budget: 1234, expected_monthly_spending: 999 });
-    const row = onlySurveyPayload("insert");
-    expect(row.expected_monthly_spending).toBe(999);
-    expect(row.monthly_budget).toBe(1234);
-  });
-
-  it("SW11c an insert without the credit-history key stores null", async () => {
-    await post(SIGNUP);
-    const signupRow = onlySurveyPayload("insert");
-    expect(signupRow).toHaveProperty("has_us_credit_history", null);
-
-    state.calls = [];
+  it("SW11c a signed-in insert without the credit-history key stores null", async () => {
     state.authUserId = SIGNED_IN_ID;
     await post(SIGNED_IN);
     expect(onlySurveyPayload("insert")).toHaveProperty("has_us_credit_history", null);
@@ -514,12 +519,12 @@ describe("SW14 a credit-history answer that is not true, false or null", () => {
   };
 
   it.each([["the string true", "true"], ["the number 1", 1], ["an object", {}]])(
-    "SW14a signed out, %s: 400, no Auth user created, nothing written",
+    "SW14a signed out, %s: the signup step does not read the key; the same 200, nothing written",
     async (_label, value) => {
       const result = await post({ ...SIGNUP, has_us_credit_history: value });
-      expect(result.status).toBe(400);
-      expect(result.json).toEqual(INVALID_CREDIT_HISTORY);
-      expect(state.generateLinkCalls).toBe(0);
+      expect(result.status).toBe(200);
+      expect(result.json).not.toEqual(INVALID_CREDIT_HISTORY);
+      await runAfter();
       expect(writes()).toEqual([]);
     }
   );
@@ -702,16 +707,14 @@ describe("SW15 the signed-in success answer", () => {
   });
 });
 
-describe("SW16 the signup's profile row takes no destination country from the body", () => {
+describe("SW16 the signup step creates no profile row", () => {
   it.each([["a country code", "US"], ["an object", { code: "US" }]])(
-    "SW16 destination_country sent as %s: the users insert records null",
+    "SW16 destination_country sent as %s: no users insert, before or after the answer",
     async (_label, value) => {
       const result = await post({ ...SIGNUP, destination_country: value });
       expect(result.status).toBe(200);
-      const inserts = writes().filter((c) => c.table === "users" && c.op === "insert");
-      expect(inserts).toHaveLength(1);
-      const row = inserts[0].payload as { raw_user_meta_data: Record<string, unknown> };
-      expect(row.raw_user_meta_data).toHaveProperty("destination_country", null);
+      await runAfter();
+      expect(writes().filter((c) => c.table === "users")).toEqual([]);
     }
   );
 });
