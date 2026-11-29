@@ -70,7 +70,7 @@ export type PasswordSetDeps = {
   getAuthUser: (
     userId: string
   ) => Promise<{ user: PasswordSetAuthUser | null; error: unknown }>;
-  /** auth.admin.updateUserById. */
+  /** The admin update of the user, injected by the route. */
   updateUser: (userId: string, attributes: PasswordSetUpdate) => Promise<{ error: unknown }>;
   /** Defaults to console.warn. */
   log?: (line: string) => void;
