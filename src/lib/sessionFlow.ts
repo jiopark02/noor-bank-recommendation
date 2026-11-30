@@ -125,8 +125,8 @@ export function shouldRetrySessionRead(read: SessionReadResult): boolean {
 export type ProtectedMountAction = "proceed" | "sign-out" | "show-delayed";
 
 /**
- * The mount decision for a signed-in page (/dashboard, /money, /chat). Only a
- * clean "none" signs out. "unavailable" — a timeout, an error, or a client that
+ * The decision made when a protected page mounts, from its session read. Only
+ * a clean "none" signs out. "unavailable" — a timeout, an error, or a client that
  * is not configured — can come from a valid session, so it shows the delayed
  * screen and leaves local state alone.
  */

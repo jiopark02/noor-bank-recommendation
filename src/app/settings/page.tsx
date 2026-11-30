@@ -59,6 +59,23 @@ type ModalType = 'delete' | 'export' | 'signOutOthers' | null;
 
 type ReauthPurpose = 'delete_account' | 'export_data';
 
+/**
+ * The cached profile, or null when nothing is stored, the stored text is not
+ * JSON, or it is not a plain object (null and arrays included). Never throws,
+ * and never writes or removes the stored value.
+ */
+function parseCachedProfile(raw: string | null): UserProfile | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  return parsed as UserProfile;
+}
+
 function getInitials(firstName?: string, lastName?: string): string {
   const f = firstName?.trim()?.[0]?.toUpperCase() ?? '';
   const l = lastName?.trim()?.[0]?.toUpperCase() ?? '';
@@ -327,9 +344,9 @@ export default function SettingsPage() {
   const [sessionDelayed, setSessionDelayed] = useState(false);
 
   useEffect(() => {
-    const profile = localStorage.getItem('noor_user_profile');
+    const profile = parseCachedProfile(localStorage.getItem('noor_user_profile'));
     if (profile) {
-      setUserProfile(JSON.parse(profile));
+      setUserProfile(profile);
     }
   }, []);
 
