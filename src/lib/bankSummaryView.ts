@@ -606,10 +606,12 @@ export type ScreenNextAction = FieldsOf<typeof SUMMARY_NEXT_ACTION_FIELDS>;
  * Why a section of the summary's insights has no value:
  *   not_enough_history - the banks have not sent enough history yet;
  *   data_problem       - what the banks sent could not be used as it is
- *                        (a bank not read, an incomplete read, or an answer
- *                        that could not be read);
- *   not_applicable     - there is nothing to show (no savings account, no
- *                        income in the months counted, no recurring deposit).
+ *                        (an incomplete read, or an answer that could not be
+ *                        read). When a bank was not read, every section is a
+ *                        data problem, so no section carries the figures of
+ *                        the remaining banks as if they were the whole;
+ *   not_applicable     - every bank was read, and the section has nothing of
+ *                        its own kind to show.
  */
 export const INSIGHT_MISSING = ["not_enough_history", "data_problem", "not_applicable"] as const;
 export type InsightMissing = (typeof INSIGHT_MISSING)[number];
@@ -631,7 +633,8 @@ const COUNT_CENTS = { count: "number", cents: "number" } as const;
 /**
  * The `insights` field of a summary body: figures read from the same engine
  * answer as the summary, grouped by section. Every section has the same shape, `{ value, missing }`,
- * and exactly one of the two is null. Amounts are integer cents (USD), ratios
+ * and exactly one of the two is null; when a bank was not read, every section
+ * has no value (InsightMissing). Amounts are integer cents (USD), ratios
  * basis points written `…Bp`, months "YYYY-MM". Checked apart from
  * SUMMARY_RESPONSE_FIELDS, like the transaction list: a bad section must not
  * fail the figures.

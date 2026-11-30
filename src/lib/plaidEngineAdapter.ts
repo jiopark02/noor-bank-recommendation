@@ -2224,29 +2224,15 @@ const MONTHS_COVERED_REASONS: ReadonlyArray<string> = [
 const NO_SAVINGS_ACCOUNT = "no_savings_account";
 
 /**
- * Why something the engine found none of is missing: not applicable when
- * every connection of the read was read (everyConnectionRead), and a data
- * problem when one was not, since a connection that was not read adds no
- * account to the engine's input and may hold what was not found.
- */
-function noneFoundMissing(read: BankRead): InsightMissing {
-  return everyConnectionRead(read.connections) ? "not_applicable" : "data_problem";
-}
-
-/**
  * The emergency fund. With no savings account among the banks read it is not
- * applicable rather than a balance of 0, or a data problem when a bank was
- * not read (noneFoundMissing). When the balance is known but the months it
+ * applicable rather than a balance of 0; insightsOf makes it a data problem
+ * when a bank was not read. When the balance is known but the months it
  * covers are not, the reason is read from the indicator's own issues.
  */
-function emergencyFundOf(raw: unknown, read: BankRead): SectionRead<InsightEmergencyFund> {
+function emergencyFundOf(raw: unknown): SectionRead<InsightEmergencyFund> {
   const record = recordOf(raw);
   if (record === null) return UNREADABLE;
-  if (record.status === "unavailable") {
-    return absent(
-      record.reason === NO_SAVINGS_ACCOUNT ? noneFoundMissing(read) : foldEngineReason(record.reason)
-    );
-  }
+  if (record.status === "unavailable") return absent(foldEngineReason(record.reason));
   if (record.status !== "available") return UNREADABLE;
   const issues = record.dataIssues;
   if (!Array.isArray(issues)) return UNREADABLE;
@@ -2256,7 +2242,7 @@ function emergencyFundOf(raw: unknown, read: BankRead): SectionRead<InsightEmerg
     if (issue === null || typeof issue.reason !== "string") return UNREADABLE;
     reasons.push(issue.reason);
   }
-  if (reasons.indexOf(NO_SAVINGS_ACCOUNT) >= 0) return absent(noneFoundMissing(read));
+  if (reasons.indexOf(NO_SAVINGS_ACCOUNT) >= 0) return absent("not_applicable");
   const value = recordOf(record.value);
   if (value === null) return UNREADABLE;
   const currentCents = centsOf(value.currentCents);
@@ -2278,13 +2264,13 @@ function emergencyFundOf(raw: unknown, read: BankRead): SectionRead<InsightEmerg
 
 /**
  * The interest on each card the engine was given. With no card at all it is
- * not applicable, rather than an empty list; but when a connection was not
- * read, a card may sit on it, so no card is then a data problem.
+ * not applicable, rather than an empty list; insightsOf makes it a data
+ * problem when a bank was not read, since a card may sit on that bank.
  */
-function cardInterestOf(raw: unknown, read: BankRead): SectionRead<InsightCardInterest[]> {
+function cardInterestOf(raw: unknown): SectionRead<InsightCardInterest[]> {
   const inputs = recordOf(raw);
   if (inputs === null || !Array.isArray(inputs.cardInterest)) return UNREADABLE;
-  if (inputs.cardInterest.length === 0) return absent(noneFoundMissing(read));
+  if (inputs.cardInterest.length === 0) return absent("not_applicable");
   const cards: InsightCardInterest[] = [];
   for (let i = 0; i < inputs.cardInterest.length; i++) {
     const c = recordOf(inputs.cardInterest[i]);
@@ -2369,16 +2355,24 @@ function leftOutOf(raw: unknown): SectionRead<InsightLeftOut> {
  * The insights of one engine answer over `read`, read from the answer as
  * unknown. A section that cannot be read is sent as a data problem and logged
  * as one fixed line naming the section, with no value, reason or id in it;
- * the other sections, and the figures, are not affected. null only when the
+ * the other sections, and the figures, are not affected. When a connection
+ * of the read was not read (everyConnectionRead, the test the summary's cash
+ * total is held back on), every section is sent as a data problem, value or
+ * reason alike: that connection adds nothing to the engine's input, so a
+ * value would be that of the remaining banks only, and a reason such as no
+ * savings account may not hold for the bank not read. null only when the
  * whole does not fit its field list, logged as the fixed line
  * `[finance-engine] insights=unreadable cause=shape`.
  */
 export function insightsOf(answer: unknown, read: BankRead): RouteInsights | null {
   const root = recordOf(answer) ?? {};
+  const everyRead = everyConnectionRead(read.connections);
   const sectionOf = <T>(name: string, got: SectionRead<T>): InsightSection<T> => {
-    if (got.ok) return got.section;
-    console.warn(`[finance-engine] insight=${name} unreadable`);
-    return { value: null, missing: "data_problem" };
+    if (!got.ok) {
+      console.warn(`[finance-engine] insight=${name} unreadable`);
+      return { value: null, missing: "data_problem" };
+    }
+    return everyRead ? got.section : { value: null, missing: "data_problem" };
   };
   const insights: RouteInsights = {
     monthlyFlow: {
@@ -2393,8 +2387,8 @@ export function insightsOf(answer: unknown, read: BankRead): RouteInsights | nul
         indicator(root.incomeIrregular, irregularIncomeOf)
       ),
     },
-    emergencyFund: sectionOf("emergencyFund", emergencyFundOf(root.emergencyFund, read)),
-    cardInterest: sectionOf("cardInterest", cardInterestOf(root.adviceInputs, read)),
+    emergencyFund: sectionOf("emergencyFund", emergencyFundOf(root.emergencyFund)),
+    cardInterest: sectionOf("cardInterest", cardInterestOf(root.adviceInputs)),
     recurringDeposits: sectionOf(
       "recurringDeposits",
       recurringDepositsOf(read, collapsedAccountIds(answer))
@@ -2423,8 +2417,8 @@ export function recurringAllEmpty(connections: EngineConnection[]): boolean {
 
 /**
  * Every connection of the read was read. The same test the screens use to
- * name the banks their figures leave out (banksNotRead), so a total passed on
- * under it is never one the screens also call incomplete.
+ * name the banks their figures leave out (banksNotRead), so a total or an
+ * insight passed on under it is never one the screens also call incomplete.
  */
 export function everyConnectionRead(connections: BankConnectionStatus[]): boolean {
   return banksNotRead(connections).length === 0;

@@ -173,6 +173,9 @@ describe("parseSummaryInsights", () => {
  *     line, or logged in any other shape than its code         -> "folds", "a reason the table does not hold"
  *   - no savings account sent as not applicable while a bank
  *     was not read                                             -> "no savings account"
+ *   - a section sent with the value of the banks read, or any
+ *     reason but a data problem, while a bank was not read     -> "a savings balance", "a card on a bank",
+ *                                                                 "every section is a data problem"
  *   - a deposit's amount sent with its sign, or in a currency
  *     other than US dollars                                    -> "amount"
  *   - the deposits filtered by a rule other than the engine's,
@@ -297,6 +300,31 @@ async function readOf(banks: Bank[]): Promise<BankRead> {
     DATES.readWindow,
     { plaid: fakePlaid(banks), decrypt: (s) => s.replace("CIPHER_", "TOKEN_") }
   );
+}
+
+/**
+ * As readOf, but the accounts call of bank `failAt` fails, so nothing of that
+ * bank is read: the read the adapter builds for a bank it could not read.
+ */
+async function readWithFailure(banks: Bank[], failAt: number): Promise<BankRead> {
+  const plaid = fakePlaid(banks);
+  const accountsGet = plaid.accountsGet;
+  plaid.accountsGet = async (req, ...rest) => {
+    if (req.access_token === `TOKEN_${failAt}`) throw new Error("accounts read failed");
+    return accountsGet(req, ...rest);
+  };
+  return readBankData(
+    "user-1",
+    banks.map((_, i) => ({ access_token: `CIPHER_${i}`, item_id: `item-${i}`, institution_name: "Bank" })),
+    { accounts: true, transactions: true, recurring: true },
+    DATES.readWindow,
+    { plaid, decrypt: (s) => s.replace("CIPHER_", "TOKEN_") }
+  );
+}
+
+/** A second bank with one checking account of its own, and no history. */
+function otherBank(): Bank {
+  return { accounts: [account("chk-2", { mask: "2222" })] };
 }
 
 function sections(i: RouteInsights): Array<{ value: unknown; missing: unknown }> {
@@ -607,11 +635,12 @@ describe("insights built from the engine's answer", () => {
       missing: "not_applicable",
     });
 
-    // A bank that was not read may hold a savings account.
-    const partly: BankRead = {
-      ...read,
-      connections: [...read.connections, { itemId: "item-9", institutionName: "Bank", status: "failed" }],
-    };
+    // A bank that was not read may hold a savings account. The read is the
+    // one the adapter builds when that bank's accounts call fails.
+    const partly = await readWithFailure([{ accounts: [account("chk")], transactions: twoDays("chk") }, otherBank()], 1);
+    expect(partly.connections.map((c) => c.status)).toEqual(["ok", "failed"]);
+    const partlyAnswer = analyzeCashFlow(toPackageInput(partly, DATES), {}) as unknown as Obj;
+    expect(partlyAnswer.emergencyFund.dataIssues.map((d: Obj) => d.reason)).toContain("no_savings_account");
     expect(runCashFlowEngineWithInsights(partly, DATES).insights!.emergencyFund).toEqual({
       value: null,
       missing: "data_problem",
@@ -629,6 +658,78 @@ describe("insights built from the engine's answer", () => {
         connections: [{ itemId: "item-9", institutionName: "Bank", status: "login_required" }],
       })!.emergencyFund
     ).toEqual({ value: null, missing: "data_problem" });
+  });
+
+  it("a savings balance on a bank that was read is a data problem while another bank was not read, and a value when every bank was read", async () => {
+    const withSavings: Bank = {
+      accounts: [
+        account("chk"),
+        account("sav", { name: "Savings", mask: "3333", subtype: "savings" }, { current: 3000, available: 3000 }),
+      ],
+      transactions: twoDays("chk"),
+    };
+    const whole = await readOf([withSavings, otherBank()]);
+    expect(whole.connections.map((c) => c.status)).toEqual(["ok", "ok"]);
+    const fund = runCashFlowEngineWithInsights(whole, DATES).insights!.emergencyFund;
+    expect(fund.missing).toBeNull();
+    expect(fund.value!.currentCents).toBe(300000);
+
+    const partly = await readWithFailure([withSavings, otherBank()], 1);
+    expect(partly.connections.map((c) => c.status)).toEqual(["ok", "failed"]);
+    // The engine has a balance here, of the bank that was read only.
+    const answer = analyzeCashFlow(toPackageInput(partly, DATES), {}) as unknown as Obj;
+    expect(answer.emergencyFund.status).toBe("available");
+    expect(answer.emergencyFund.value.currentCents).toBe(300000);
+    expect(runCashFlowEngineWithInsights(partly, DATES).insights!.emergencyFund).toEqual({
+      value: null,
+      missing: "data_problem",
+    });
+  });
+
+  it("a card on a bank that was read is a data problem while another bank was not read, and listed when every bank was read", async () => {
+    const withCard: Bank = {
+      accounts: [
+        account("chk"),
+        account("card", { name: "Card", mask: "9999", type: "credit", subtype: "credit card" }, { available: null, limit: 2000 }),
+      ],
+      transactions: twoDays("chk"),
+    };
+    const whole = await readOf([withCard, otherBank()]);
+    expect(whole.connections.map((c) => c.status)).toEqual(["ok", "ok"]);
+    const cards = runCashFlowEngineWithInsights(whole, DATES).insights!.cardInterest;
+    expect(cards.missing).toBeNull();
+    expect(cards.value!.map((c) => c.accountId)).toEqual(["card"]);
+
+    const partly = await readWithFailure([withCard, otherBank()], 1);
+    expect(partly.connections.map((c) => c.status)).toEqual(["ok", "failed"]);
+    // The engine lists the card of the bank that was read.
+    const answer = analyzeCashFlow(toPackageInput(partly, DATES), {}) as unknown as Obj;
+    expect(answer.adviceInputs.cardInterest.map((c: Obj) => c.accountId)).toEqual(["card"]);
+    expect(runCashFlowEngineWithInsights(partly, DATES).insights!.cardInterest).toEqual({
+      value: null,
+      missing: "data_problem",
+    });
+  });
+
+  it("while a bank was not read every section is a data problem, though the banks read give some a value", async () => {
+    const first: Bank = {
+      accounts: [account("chk")],
+      transactions: twoDays("chk"),
+      inflow: [deposit("s1", "chk", -2500)],
+    };
+    const whole = runCashFlowEngineWithInsights(await readOf([first, otherBank()]), DATES).insights!;
+    // With every bank read, the banks give these sections a value.
+    expect(whole.leftOut.missing).toBeNull();
+    expect(whole.recurringDeposits.missing).toBeNull();
+
+    const partly = await readWithFailure([first, otherBank()], 1);
+    const { summary, insights } = runCashFlowEngineWithInsights(partly, DATES);
+    for (const s of sections(insights!)) {
+      expect(s, JSON.stringify(s)).toEqual({ value: null, missing: "data_problem" });
+    }
+    expect(fitsFields(SUMMARY_INSIGHTS_FIELDS, insights)).toBe(true);
+    // The summary holds its cash total back on the same read.
+    expect(summary.cashBalanceCents).toBeNull();
   });
 
   it("the months a savings balance covers take their reason from the engine's reasons for them only", () => {

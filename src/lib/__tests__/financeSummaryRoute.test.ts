@@ -807,6 +807,7 @@ describe("POST /api/finance/summary — the engine refuses or answers oddly", ()
  *   - insights that cannot be built failing the summary, logged
  *     with one line for both causes, or with anything of the
  *     error beyond its name                                      -> "whose building throws", "do not fit"
+ *   - a section sent with a value while a bank was not read      -> "one bank was not read"
  *   - the engine run a second time for the insights              -> "one engine run"
  *   - a key added to the summary, or the insights put inside it  -> "the summary as it was"
  */
@@ -1052,6 +1053,19 @@ describe("POST /api/finance/summary — the insights", () => {
       ["an error named outside letters", Object.assign(new Error("150000"), { name: "Bad name 150000" }), "other"],
       ["a name longer than 40 letters", Object.assign(new Error("150000"), { name: "E".repeat(41) }), "other"],
       ["a string", "150000 on chk-1", "other"],
+      [
+        "an object whose name throws when read",
+        {
+          get name(): string {
+            throw new Error("150000 on chk-1");
+          },
+        },
+        "other",
+      ],
+      ["null", null, "other"],
+      // A function's own name is letters only; it is still not read.
+      ["a function", function Named() {}, "other"],
+      ["a number", 150000, "other"],
     ];
     for (const [name, error, code] of thrown) {
       const answer = await realAnswer();
@@ -1123,6 +1137,31 @@ describe("POST /api/finance/summary — the insights", () => {
       "safeToSpend",
     ]);
     expect(res.json.summary).not.toHaveProperty("insights");
+  });
+
+  it("while one bank was not read, every section is a data problem and the cash total is held back", async () => {
+    const whole = await post();
+    expect(whole.status).toBe(200);
+    expect(whole.json.insights.leftOut.missing).toBeNull();
+    state.connections = [conn(1), conn(2)];
+    state.failItems = { "item-2": "ITEM_LOGIN_REQUIRED" };
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.json.connections.map((c: { status: string }) => c.status)).toEqual(["ok", "login_required"]);
+    expect(res.json.summary.cashBalanceCents).toBeNull();
+    const insights = res.json.insights;
+    for (const section of [
+      insights.monthlyFlow.months,
+      insights.monthlyFlow.average,
+      insights.monthlyFlow.regularIncome,
+      insights.monthlyFlow.irregularIncome,
+      insights.emergencyFund,
+      insights.cardInterest,
+      insights.recurringDeposits,
+      insights.leftOut,
+    ]) {
+      expect(section).toEqual({ value: null, missing: "data_problem" });
+    }
   });
 
   it("is null when no bank was read", async () => {
