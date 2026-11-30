@@ -13,11 +13,13 @@ import {
   waitMs,
 } from "@/lib/sessionFlow";
 import { clearLocalAuthState } from "@/lib/validation";
+import PlanContent from "./PlanContent";
 
 /**
  * /plan — the overall shape of the person's money. The screen reads the
- * session the way the other signed-in pages do and shows nothing else yet; it
- * reads no data and writes nothing to browser storage.
+ * session the way the other signed-in pages do; only once it is confirmed does
+ * PlanContent mount and read the finance summary. Nothing is written to
+ * browser storage.
  */
 export default function PlanPage() {
   const router = useRouter();
@@ -95,6 +97,7 @@ export default function PlanPage() {
       <Header />
       <main className="max-w-2xl mx-auto px-[22px] py-8">
         <h1 className="font-display text-[30px] text-ui-ink">Plan</h1>
+        <PlanContent />
       </main>
       <BottomNav />
     </div>

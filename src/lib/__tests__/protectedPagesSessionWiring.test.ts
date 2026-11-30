@@ -84,11 +84,15 @@ describe("plan screen", () => {
     expect(PLAN.lastIndexOf("return (")).toBeGreaterThan(PLAN.indexOf("if (!sessionChecked) {"));
   });
 
-  it("reads no data and writes no browser storage", () => {
+  // Red if: the figures are mounted before the session is confirmed, or the
+  // page reads data or storage itself.
+  it("reads data only through PlanContent, after the session is confirmed, and writes no browser storage", () => {
     expect(PLAN).not.toMatch(/\bfetch\(/);
     expect(PLAN).not.toMatch(/localStorage|sessionStorage|document\.cookie|indexedDB/);
     expect(PLAN).not.toContain("supabase.from(");
     expect(PLAN).not.toContain("getSessionSafe");
+    expect(count(PLAN, "<PlanContent />")).toBe(1);
+    expect(PLAN.indexOf("<PlanContent />")).toBeGreaterThan(PLAN.indexOf("if (!sessionChecked) {"));
   });
 
   it("keeps the bottom nav last in its flow", () => {

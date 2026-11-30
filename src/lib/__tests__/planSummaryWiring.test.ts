@@ -1,0 +1,109 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+/**
+ * Source probe: how the plan screen reads the finance summary and draws it.
+ * The decisions are executed in planView.test.ts; a page cannot be executed
+ * here (no DOM), so these checks read source text with comments removed.
+ * Each test names the mutation that turns it red. A name passed through a
+ * variable is not seen.
+ */
+
+function code(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+function read(relative: string): string {
+  return code(readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8").replace(/\r\n/g, "\n"));
+}
+
+function slice(source: string, from: string, to: string): string {
+  const start = source.indexOf(from);
+  const end = source.indexOf(to, start + from.length);
+  if (start < 0 || end < 0) {
+    throw new Error(`could not bound \`${from}\` .. \`${to}\`; re-point these anchors.`);
+  }
+  return source.slice(start, end + to.length);
+}
+
+function count(source: string, needle: string): number {
+  return source.split(needle).length - 1;
+}
+
+const HOOK = read("../../hooks/usePlanSummary.ts");
+const CONTENT = read("../../app/plan/PlanContent.tsx");
+const CHARTS = read("../../app/plan/PlanCharts.tsx");
+const PAGE = read("../../app/plan/page.tsx");
+
+describe("the plan screen's summary read", () => {
+  // Mutation: another route is fetched from the hook or the screen.
+  it("W1: the hook makes one request, to the summary route, and the screen makes none", () => {
+    expect(count(HOOK, "fetch(")).toBe(1);
+    expect(HOOK).toMatch(/fetch\("\/api\/finance\/summary", \{\s*method: "POST",/);
+    for (const [name, source] of [["PlanContent", CONTENT], ["PlanCharts", CHARTS], ["page", PAGE]]) {
+      expect(source, name).not.toMatch(/\bfetch\(/);
+    }
+  });
+
+  // Mutation: the body asks for the transaction list, or carries anything else.
+  it("W2: the request body carries the time zone only", () => {
+    expect(HOOK).toContain("body: JSON.stringify({ timeZone: browserTimeZone() }),");
+    expect(count(HOOK, "JSON.stringify(")).toBe(1);
+    expect(HOOK).not.toContain("includeTransactions");
+    expect(HOOK).not.toMatch(/userId|user_id/);
+  });
+
+  // Mutation: withFetchTimeout is removed, the signal is not passed, or the
+  // body is read outside the timed call.
+  it("W3: the request and its body read run under the bank screens' limit", () => {
+    const timed = slice(HOOK, "withFetchTimeout(", "next = ");
+    expect(timed).toMatch(/^withFetchTimeout\(\s*BANK_SCREEN_FETCH_TIMEOUT_MS,\s*async \(signal\) =>/);
+    const request = slice(timed, '"/api/finance/summary"', "planSummaryAnswer(");
+    expect(request).toMatch(/\n\s*signal,\n/);
+    expect(request).toContain("await response.json()");
+  });
+
+  // Mutation: the request gate check before writing state is removed.
+  it("W4: only the latest request writes state, and leaving the screen drops a late answer", () => {
+    const load = slice(HOOK, "const load = useCallback(", "}, [requestGate]);");
+    expect(load.indexOf("const token = requestGate.begin();")).toBeGreaterThan(-1);
+    const gate = load.indexOf("if (!requestGate.isCurrent(token)) return;");
+    expect(gate).toBeGreaterThan(-1);
+    const writes: number[] = [];
+    for (let at = load.indexOf("setState("); at >= 0; at = load.indexOf("setState(", at + 1)) writes.push(at);
+    expect(writes.length).toBeGreaterThan(0);
+    for (const at of writes) expect(at).toBeGreaterThan(gate);
+    const effect = slice(HOOK, "useEffect(() => {", "}, [load, requestGate]);");
+    expect(effect).toMatch(/return \(\) => \{\s*requestGate\.begin\(\);\s*\};/);
+  });
+
+  // Mutation: any of the plan files writes browser storage or logs.
+  it("W5: nothing is written to browser storage or the console", () => {
+    for (const [name, source] of [["hook", HOOK], ["PlanContent", CONTENT], ["PlanCharts", CHARTS], ["page", PAGE]]) {
+      expect(source, name).not.toMatch(/localStorage|sessionStorage|document\.cookie|indexedDB/);
+      expect(source, name).not.toMatch(/\bconsole\./);
+    }
+  });
+
+  // Mutation: the accent colour, a shadow, a colour literal or a hover-only
+  // title is used in the charts or the screen.
+  it("W6: the charts and the screen use the grey tokens only, and nothing appears only on hover", () => {
+    for (const [name, source] of [["PlanContent", CONTENT], ["PlanCharts", CHARTS]]) {
+      expect(source, name).not.toMatch(/accent/i);
+      expect(source, name).not.toMatch(/shadow/);
+      expect(source, name).not.toMatch(/#[0-9a-fA-F]{3,6}\b/);
+      expect(source, name).not.toMatch(/\btitle=/);
+      expect(source, name).not.toMatch(/\bhover:/);
+    }
+  });
+
+  // Mutation: the screen reads the response body itself instead of through
+  // the parsers.
+  it("W7: the screen draws only what the parsers and planScreen return", () => {
+    expect(HOOK).toContain("planSummaryAnswer(response.ok, body)");
+    expect(CONTENT).not.toMatch(/\.json\(\)/);
+    expect(CONTENT).toContain("planScreen(state, state.readAt)");
+    expect(CHARTS).not.toMatch(/\.json\(\)|\bfetch\(/);
+  });
+});
