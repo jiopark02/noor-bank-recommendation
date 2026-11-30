@@ -12,6 +12,9 @@ import { describe, it, expect, vi } from "vitest";
  *     active only on its exact path                                  -> N2
  *   a tab active under /settings (a settings tab, or a default tab
  *     when no path matches)                                          -> N3
+ *   the pill shape or the shadow back, the current and other tabs'
+ *     colours swapped, a token's value changed, or the column count
+ *     written as a fixed number                                      -> N4
  */
 
 const nav = vi.hoisted(() => ({ pathname: "/dashboard" as string | null }));
@@ -21,6 +24,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { BottomNav } from "@/components/layout/BottomNav";
+import tailwindConfig from "../../../tailwind.config";
 
 function render(pathname: string | null): string {
   nav.pathname = pathname;
@@ -73,4 +77,55 @@ describe("bottom tabs", () => {
       expect(all.filter(([, , isCurrent]) => isCurrent)).toEqual([]);
     }
   );
+});
+
+describe("tab bar shape", () => {
+  /** The opening tag of every link, with whether it is the current tab. */
+  function linkTags(html: string): Array<[string, boolean]> {
+    return (html.match(/<a\b[^>]*>/g) ?? []).map((tag) => [
+      tag,
+      /\baria-current="page"/.test(tag),
+    ]);
+  }
+
+  it("N4 the bar and its tabs use the design tokens: 12px radius, line border, no pill, no shadow", () => {
+    const html = render("/money");
+    expect(html).not.toContain("rounded-full");
+    expect(html).not.toMatch(/shadow/);
+    const bar = /<nav\b[^>]*>\s*<div\b([^>]*)>/.exec(html)?.[1] ?? "";
+    expect(bar).toMatch(/\brounded-ui-lg\b/);
+    expect(bar).toMatch(/\bborder-ui-line\b/);
+    expect(bar).not.toMatch(/\bgrid-cols-\d/);
+    expect(bar).toContain("grid-template-columns:repeat(4, minmax(0, 1fr))");
+
+    const tags = linkTags(html);
+    expect(tags).toHaveLength(4);
+    for (const [tag, isCurrent] of tags) {
+      expect(tag).toMatch(/\brounded-ui-lg\b/);
+      expect(tag).not.toMatch(/style="[^"]*color/);
+      if (isCurrent) {
+        expect(tag).toMatch(/\btext-ui-ink\b/);
+        expect(tag).not.toMatch(/\btext-ui-muted\b/);
+      } else {
+        expect(tag).toMatch(/\btext-ui-muted\b/);
+        expect(tag).not.toMatch(/\btext-ui-ink\b/);
+      }
+    }
+    expect(tags.filter(([, isCurrent]) => isCurrent)).toHaveLength(1);
+
+    const labels = html.match(/<span\b[^>]*>(Dashboard|AI|Money|Plan)<\/span>/g) ?? [];
+    expect(labels).toHaveLength(4);
+    for (const label of labels) expect(label).toMatch(/\btext-\[11px\]/);
+  });
+
+  it("N4 the tokens hold the values the design names", () => {
+    const extend = (tailwindConfig.theme?.extend ?? {}) as {
+      colors?: { ui?: Record<string, string> };
+      borderRadius?: Record<string, string>;
+    };
+    expect(extend.colors?.ui?.ink).toBe("#000000");
+    expect(extend.colors?.ui?.muted).toBe("#555555");
+    expect(extend.colors?.ui?.line).toBe("#E6E6E8");
+    expect(extend.borderRadius?.["ui-lg"]).toBe("12px");
+  });
 });

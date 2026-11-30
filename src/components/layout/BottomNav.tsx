@@ -24,14 +24,15 @@ const BAR_GAP = "0.75rem";
 const BAR_HEIGHT = "4rem";
 export const BOTTOM_NAV_CLEARANCE = "calc(5.75rem + env(safe-area-inset-bottom))";
 
-// Brand colour for the active tab, grey for the rest. The bar is white at 85%
-// opacity over a blur. Composited over a pure black backdrop (the worst case)
-// that keeps the inactive grey at 5.35:1 and the active black at 14.88:1,
-// above the WCAG AA 4.5:1 for text; 0.78 is the lowest opacity that still
-// clears 4.5:1 for the grey. Without backdrop-filter support the bar is opaque
-// white instead.
-const ACTIVE_COLOR = "#000000";
-const INACTIVE_COLOR = "#4B5563";
+// The design tokens (tailwind.config.ts, DESIGN.md): ink for the current tab,
+// muted for the rest, the line colour for the border, the 12px radius, and no
+// shadow. The bar is white at 85% opacity over a blur. Composited over a pure
+// black backdrop (the worst case) the bar is #D9D9D9, which keeps muted
+// #555555 at 5.28:1 and ink at 14.88:1, above the WCAG AA 4.5:1 for text;
+// 0.79 is the lowest opacity that still clears 4.5:1 for muted. Without
+// backdrop-filter support the bar is opaque white instead.
+const ACTIVE_TEXT = "text-ui-ink";
+const INACTIVE_TEXT = "text-ui-muted";
 // Written out in full: Tailwind only generates classes it finds as literal text.
 const BAR_SURFACE =
   "bg-white " +
@@ -59,8 +60,12 @@ export function BottomNav() {
         style={{ bottom: `calc(${BAR_GAP} + env(safe-area-inset-bottom))` }}
       >
         <div
-          className={`pointer-events-auto w-full max-w-md grid grid-cols-4 rounded-full border border-black/[0.06] shadow-[0_8px_24px_rgba(0,0,0,0.12)] ${BAR_SURFACE}`}
-          style={{ height: BAR_HEIGHT }}
+          className={`pointer-events-auto w-full max-w-md grid rounded-ui-lg border border-ui-line ${BAR_SURFACE}`}
+          style={{
+            height: BAR_HEIGHT,
+            // One column per tab, whatever the number of tabs.
+            gridTemplateColumns: `repeat(${NAV_ITEMS.length}, minmax(0, 1fr))`,
+          }}
         >
           {NAV_ITEMS.map((item) => {
             const isActive = isPathActive(safePathname, item.href);
@@ -71,8 +76,9 @@ export function BottomNav() {
                 key={item.href}
                 href={item.href}
                 aria-current={isActive ? "page" : undefined}
-                className="flex flex-col items-center justify-center gap-1 rounded-full transition-colors duration-200"
-                style={{ color: isActive ? ACTIVE_COLOR : INACTIVE_COLOR }}
+                className={`flex flex-col items-center justify-center gap-1 rounded-ui-lg transition-colors duration-200 ${
+                  isActive ? ACTIVE_TEXT : INACTIVE_TEXT
+                }`}
               >
                 <Icon />
                 <span
