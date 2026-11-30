@@ -106,4 +106,10 @@ describe("the plan screen's summary read", () => {
     expect(CONTENT).toContain("planScreen(state, state.readAt)");
     expect(CHARTS).not.toMatch(/\.json\(\)|\bfetch\(/);
   });
+
+  // Mutation: the spending bar maps row.segments instead of row.bars.
+  it("W8: the spending bar draws only the parts planView marks as drawn", () => {
+    expect(count(CHARTS, "row.bars.map(")).toBe(1);
+    expect(CHARTS).not.toContain("row.segments");
+  });
 });

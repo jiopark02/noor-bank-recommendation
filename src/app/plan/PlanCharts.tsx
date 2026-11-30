@@ -62,7 +62,7 @@ export function SpendingBars({ rows }: { rows: SpendingRow[] }) {
           <div key={row.month} className="flex items-center gap-3 py-1.5">
             <span className="w-16 shrink-0 font-ui text-[13px] text-ui-muted">{row.label}</span>
             <div className="flex-1 h-3 flex rounded-ui-sm overflow-hidden" aria-hidden="true">
-              {row.segments.map((segment) => (
+              {row.bars.map((segment) => (
                 <div key={segment.key} className={SERIES_FILL[segment.key]} style={width(segment.percent)} />
               ))}
             </div>

@@ -5,16 +5,19 @@
 // Every sentence the screen draws is written here, so the rules below are
 // executed by tests rather than read from page source:
 //   - What the user owns and owes is added up only when every bank was read,
-//     every counted account reported a balance, and no two counted accounts
-//     look like the same account seen twice. Otherwise no total is drawn,
-//     only what is missing.
+//     every counted account reported a balance, no loan, investment or
+//     brokerage account is below zero, and no two counted accounts look like
+//     the same account seen twice. Otherwise no total is drawn, only what is
+//     missing.
 //   - Credit cards are taken from the summary's own credit entries, the same
 //     figure the dashboard shows, so a card the engine counted once is counted
 //     once here.
-//   - An account not in US dollars, or of an unknown type, is left out of the
-//     total and named on its own line.
+//   - An account not in US dollars, with no currency, or of an unknown type,
+//     is left out of the total and named on its own line.
 //   - A checking or savings account below zero is money owed to the bank, so
 //     it is listed with what the user owes, never as a negative amount owned.
+//   - A spending bar draws only the parts above zero; every part's amount is
+//     still written out for screen readers.
 //   - The parts listed under a total always add up to that total.
 //   - A missing figure is never drawn as $0.
 //   - Ratios are the engine's own, in whole percent; nothing here divides one
@@ -146,7 +149,7 @@ export function planSummaryAnswer(ok: boolean, body: unknown): PlanSummaryAnswer
 
 // ---- what the user owns and owes -------------------------------------------------
 
-export type NotCountedReason = "not_usd" | "type_unknown";
+export type NotCountedReason = "not_usd" | "currency_unknown" | "type_unknown";
 
 export interface NotCounted {
   name: string;
@@ -174,6 +177,8 @@ export type PlanNetWorth =
       accounts: string[];
       /** Counted accounts that look like the same account seen twice. */
       lookAlike: string[];
+      /** Loan, investment and brokerage accounts with a balance below zero. */
+      belowZero: string[];
       notCounted: NotCounted[];
     }
   | { kind: "empty"; notCounted: NotCounted[] }
@@ -181,6 +186,8 @@ export type PlanNetWorth =
 
 const OWNED_TYPES = ["depository", "investment", "brokerage"];
 const OWED_TYPES = ["credit", "loan"];
+/** Types whose balance has no meaning below zero here: no total is drawn then. */
+const NEVER_BELOW_ZERO_TYPES = ["loan", "investment", "brokerage"];
 
 function isCountedType(type: string): boolean {
   return OWNED_TYPES.indexOf(type) >= 0 || OWED_TYPES.indexOf(type) >= 0;
@@ -210,7 +217,8 @@ function pushOnce(list: string[], value: string): void {
 
 /**
  * What the user owns and owes, decided in this order:
- *   1. an account not in US dollars (no currency included) is not counted;
+ *   1. an account with no currency, or in another currency than US dollars,
+ *      is not counted, each named with its own reason;
  *   2. an account of any type but depository, investment, brokerage, credit
  *      or loan is not counted;
  *   3. a bank that was not read, or no summary, means no total;
@@ -218,9 +226,10 @@ function pushOnce(list: string[], value: string): void {
  *      total;
  *   5. a counted account other than a card with no balance means no total;
  *   6. two counted accounts other than cards that look alike mean no total;
- *      (4 to 6 are gathered together, so every reason is named at once)
- *   7. with nothing counted at all there is nothing to add up;
- *   8. otherwise checking and savings at or above zero are cash and below
+ *   7. a loan, investment or brokerage account below zero means no total;
+ *      (4 to 7 are gathered together, so every reason is named at once)
+ *   8. with nothing counted at all there is nothing to add up;
+ *   9. otherwise checking and savings at or above zero are cash and below
  *      zero are overdrawn, investment and brokerage are investments, loans
  *      are loans; owned is cash plus investments, owed is cards plus loans
  *      plus overdrawn, and the net is owned less owed.
@@ -237,7 +246,9 @@ export function planNetWorth(
   const counted: PlanAccount[] = [];
   for (let i = 0; i < accounts.length; i++) {
     const a = accounts[i];
-    if (a.currency !== "USD") {
+    if (a.currency === null) {
+      notCounted.push({ name: a.name, reason: "currency_unknown" });
+    } else if (a.currency !== "USD") {
       notCounted.push({ name: a.name, reason: "not_usd" });
     } else if (!isCountedType(a.type)) {
       notCounted.push({ name: a.name, reason: "type_unknown" });
@@ -248,11 +259,12 @@ export function planNetWorth(
 
   const banks = banksNotRead(connections);
   if (banks.length > 0 || summary === null) {
-    return { kind: "missing", banks, accounts: [], lookAlike: [], notCounted };
+    return { kind: "missing", banks, accounts: [], lookAlike: [], belowZero: [], notCounted };
   }
 
   const missingBalances: string[] = [];
   const lookAlike: string[] = [];
+  const belowZero: string[] = [];
 
   const creditCardsCents = creditUsedCents(summary);
   if (creditCardsCents === null) {
@@ -279,8 +291,20 @@ export function planNetWorth(
     if (key !== null && (seen.get(key) ?? 0) > 1) pushOnce(lookAlike, others[i].name);
   }
 
-  if (creditCardsCents === null || missingBalances.length > 0 || lookAlike.length > 0) {
-    return { kind: "missing", banks: [], accounts: missingBalances, lookAlike, notCounted };
+  for (let i = 0; i < others.length; i++) {
+    const cents = others[i].currentCents;
+    if (NEVER_BELOW_ZERO_TYPES.indexOf(others[i].type) >= 0 && cents !== null && cents < 0) {
+      pushOnce(belowZero, others[i].name);
+    }
+  }
+
+  if (
+    creditCardsCents === null ||
+    missingBalances.length > 0 ||
+    lookAlike.length > 0 ||
+    belowZero.length > 0
+  ) {
+    return { kind: "missing", banks: [], accounts: missingBalances, lookAlike, belowZero, notCounted };
   }
 
   if (counted.length === 0) return { kind: "empty", notCounted };
@@ -325,9 +349,9 @@ export function netWorthSentence(netCents: number): string {
 }
 
 export function notCountedLine(item: NotCounted): string {
-  return item.reason === "not_usd"
-    ? `Not counted: ${item.name} (not in US dollars)`
-    : `Not counted: ${item.name} (account type unknown)`;
+  if (item.reason === "not_usd") return `Not counted: ${item.name} (not in US dollars)`;
+  if (item.reason === "currency_unknown") return `Not counted: ${item.name} (currency unknown)`;
+  return `Not counted: ${item.name} (account type unknown)`;
 }
 
 /**
@@ -344,6 +368,11 @@ export function netWorthMissingLines(
   for (let i = 0; i < missing.lookAlike.length; i++) {
     lines.push(
       `${missing.lookAlike[i]} shows up more than once, so we can't add up your accounts yet.`
+    );
+  }
+  for (let i = 0; i < missing.belowZero.length; i++) {
+    lines.push(
+      `${missing.belowZero[i]} has a balance below zero, so we can't add up your accounts yet.`
     );
   }
   if (lines.length === 0 && missing.banks.length === 0) lines.push(NET_WORTH_UNAVAILABLE);
@@ -446,14 +475,24 @@ function flowLines(average: NonNullable<ScreenInsights["monthlyFlow"]["average"]
   ];
   // Each line is decided by the whole percent it shows, never by the ratio
   // before rounding: a rate that rounds to 0 reads as keeping 0%, and a
-  // loan-payment share that rounds to 0 is not shown.
+  // loan-payment share that rounds to 0 or below is not shown.
   const kept = percentOf(average.savingsRateBp);
   lines.push(
     kept >= 0 ? `You kept ${kept}% of it.` : `You spent ${-kept}% more than came in.`
   );
   const loans = percentOf(average.debtPaymentRatioBp);
-  if (loans !== 0) lines.push(`${loans}% of it went to loan payments.`);
+  if (loans > 0) lines.push(`${loans}% of it went to loan payments.`);
   return lines;
+}
+
+/**
+ * The savings-cushion sentence. Singular or plural follows the figure as it
+ * is shown, to one decimal, never the value before rounding.
+ */
+export function cushionSentence(monthsCoveredTimes100: number): string {
+  const shown = (monthsCoveredTimes100 / 100).toFixed(1);
+  const unit = shown === "1.0" ? "month" : "months";
+  return `Your savings would cover ${shown} ${unit} of essential spending.`;
 }
 
 /**
@@ -484,9 +523,7 @@ export function planIndicators(insights: ScreenInsights | null): PlanIndicators 
     months = fund;
   }
   if (months.kind === "value") {
-    cushion = [
-      `Your savings would cover ${(months.value / 100).toFixed(1)} months of essential spending.`,
-    ];
+    cushion = [cushionSentence(months.value)];
   } else if (months.kind === "not_enough_history") {
     cushion = [NOT_ENOUGH_HISTORY];
   } else if (months.kind === "data_problem") {
@@ -513,7 +550,14 @@ export interface SpendingRow {
   label: string;
   totalCents: number;
   total: string;
+  /** Every series of the month, zero and below included. */
   segments: SpendingSegment[];
+  /**
+   * The parts of the bar that are drawn: the segments above zero with a width
+   * above zero, in series order. A part at or below zero is not drawn at all,
+   * so no outline is left for it.
+   */
+  bars: SpendingSegment[];
   /** The month's four amounts in words, for screen readers. */
   srText: string;
 }
@@ -571,6 +615,7 @@ export function planSpendingChart(insights: ScreenInsights | null): SpendingChar
       totalCents: totals[index],
       total: formatCents(totals[index]),
       segments,
+      bars: segments.filter((s) => s.cents > 0 && s.percent > 0),
       srText: `${label}: ${segments.map((s) => `${s.label} ${formatCents(s.cents)}`).join(", ")}.`,
     };
   });

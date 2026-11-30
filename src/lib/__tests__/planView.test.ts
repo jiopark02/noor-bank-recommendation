@@ -9,6 +9,7 @@ import {
   NET_WORTH_UNAVAILABLE,
   NOT_ENOUGH_HISTORY,
   PLAN_DATA_PROBLEM_NOTE,
+  cushionSentence,
   formatAsOf,
   netWorthComposition,
   netWorthSentence,
@@ -225,8 +226,8 @@ describe("planNetWorth", () => {
   });
 
   // Mutation: the currency check is removed.
-  it("T5: an account not in US dollars, or with no currency, is left out and named", () => {
-    for (const currency of ["CAD", null]) {
+  it("T5: an account in another currency than US dollars is left out and named", () => {
+    for (const currency of ["CAD", "EUR", "usd"]) {
       const r = total(totalFor([account({ accountId: "chk", currentCents: 100000 }), account({ accountId: "Abroad", currency, currentCents: 900000 })]));
       expect(r.cashCents).toBe(100000);
       expect(r.netCents).toBe(100000);
@@ -326,6 +327,9 @@ describe("planNetWorth", () => {
     const fixtures = [
       [account({ accountId: "chk", currentCents: -5000 }), account({ accountId: "sav", subtype: "savings", currentCents: 100000 }), card("visa", 20000)],
       [account({ accountId: "chk", currentCents: -5000 })],
+      [account({ accountId: "chk", currentCents: 100000 }), account({ accountId: "car", type: "loan", subtype: "auto", currentCents: -2500 })],
+      [account({ accountId: "chk", currentCents: 100000 }), account({ accountId: "ira", type: "investment", subtype: "ira", currentCents: -7000 })],
+      [account({ accountId: "brk", type: "brokerage", subtype: "brokerage", currentCents: -300 }), card("visa", 20000)],
     ];
     for (const accounts of fixtures) {
       const screen = screenOf([ok(1)], accounts, insights());
@@ -335,6 +339,53 @@ describe("planNetWorth", () => {
     expect(netWorthSentence(alone.netCents)).toBe("You owe $50.00 more than you own.");
     const none = total(totalFor([account({ accountId: "chk", currentCents: 5000 })]));
     expect(netWorthComposition(none).owe.parts.map((p) => p.label)).not.toContain("Overdrawn accounts");
+  });
+
+  // Mutation: the below-zero check on loans, investments and brokerage is removed.
+  it("T24: a loan, investment or brokerage account below zero means no total, and names the account", () => {
+    for (const kind of [
+      { type: "loan", subtype: "auto" },
+      { type: "investment", subtype: "ira" },
+      { type: "brokerage", subtype: "brokerage" },
+    ]) {
+      const accounts = [account({ accountId: "chk", currentCents: 100000 }), account({ accountId: "Odd", ...kind, currentCents: -1 })];
+      const r = totalFor(accounts);
+      expect(r.kind, kind.type).toBe("missing");
+      expect("netCents" in r).toBe(false);
+      if (r.kind === "missing") expect(r.belowZero).toEqual(["Odd"]);
+      expect(screenOf([ok(1)], accounts, insights()).netWorth).toEqual({
+        kind: "lines",
+        lines: ["Odd has a balance below zero, so we can't add up your accounts yet."],
+        notCounted: [],
+      });
+      // Zero is a balance, not below it.
+      expect(totalFor([account({ accountId: "Odd", ...kind, currentCents: 0 })]).kind, kind.type).toBe("total");
+    }
+    // Gathered with the other reasons, so every one is named at once.
+    const both = screenOf(
+      [ok(1)],
+      [account({ accountId: "Savings", subtype: "savings", currentCents: null }), account({ accountId: "Car", type: "loan", subtype: "auto", currentCents: -500 })],
+      insights()
+    );
+    expect(both.netWorth).toMatchObject({
+      kind: "lines",
+      lines: ["No balance reported for Savings.", "Car has a balance below zero, so we can't add up your accounts yet."],
+    });
+    // A checking account below zero is still overdrawn, with a total.
+    expect(total(totalFor([account({ accountId: "chk", currentCents: -5000 })])).overdrawnCents).toBe(5000);
+  });
+
+  // Mutation: a null currency is given the not-in-US-dollars reason.
+  it("T28: an account with no currency is left out and named as currency unknown", () => {
+    const r = total(totalFor([account({ accountId: "chk", currentCents: 100000 }), account({ accountId: "Abroad", currency: null, currentCents: 900000 })]));
+    expect(r.cashCents).toBe(100000);
+    expect(r.notCounted).toEqual([{ name: "Abroad", reason: "currency_unknown" }]);
+    expect(r.notCounted.map(notCountedLine)).toEqual(["Not counted: Abroad (currency unknown)"]);
+    const both = total(totalFor([account({ accountId: "chk", currentCents: 1000 }), account({ accountId: "A", currency: null }), account({ accountId: "B", currency: "CAD" })]));
+    expect(both.notCounted.map(notCountedLine)).toEqual([
+      "Not counted: A (currency unknown)",
+      "Not counted: B (not in US dollars)",
+    ]);
   });
 });
 
@@ -458,6 +509,57 @@ describe("planIndicators and the spending chart", () => {
     const two = insights();
     two.monthlyFlow.average.value!.months = ["2026-09", "2026-10"];
     expect(planIndicators(two).flow[0]).toBe("On average, $5,000.00 a month came in over the last 2 full months.");
+  });
+
+  // Mutation: the bar draws every segment, or a segment at or below zero.
+  it("T25: a part of a month at or below zero is not drawn, and every amount is still written out", () => {
+    const i = insights();
+    i.monthlyFlow.months = {
+      value: [
+        { month: "2026-09", essentialCents: 100000, lumpyCents: 0, discretionaryCents: -2000, debtPaymentsCents: 10000 },
+        { month: "2026-10", essentialCents: 0, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
+      ],
+      missing: null,
+    };
+    const chart = planSpendingChart(i);
+    if (chart.kind !== "rows") throw new Error("expected rows");
+    expect(chart.rows[0].bars.map((b) => b.key)).toEqual(["essentialCents", "debtPaymentsCents"]);
+    expect(chart.rows[1].bars).toEqual([]);
+    for (const row of chart.rows) {
+      for (const bar of row.bars) {
+        expect(bar.cents).toBeGreaterThan(0);
+        expect(bar.percent).toBeGreaterThan(0);
+      }
+      expect(row.segments).toHaveLength(4);
+    }
+    expect(chart.rows[0].srText).toBe("Sep 2026: Essentials $1,000.00, One-off costs $0.00, Flexible -$20.00, Loan payments $100.00.");
+    expect(chart.rows[1].srText).toBe("Oct 2026: Essentials $0.00, One-off costs $0.00, Flexible $0.00, Loan payments $0.00.");
+  });
+
+  // Mutation: the loan-payment line is shown whenever its whole percent is not 0.
+  it("T26: a loan-payment ratio whose whole percent is below zero hides its line", () => {
+    const at = (bp: number) => {
+      const i = insights();
+      i.monthlyFlow.average.value!.debtPaymentRatioBp = bp;
+      return planIndicators(i).flow.filter((l) => l.indexOf("loan payments") >= 0);
+    };
+    expect(at(-49)).toEqual([]);
+    expect(at(-50)).toEqual([]);
+    expect(at(-1000)).toEqual([]);
+    expect(at(100)).toEqual(["1% of it went to loan payments."]);
+  });
+
+  // Mutation: the unit is always "months", or is chosen from the value before rounding.
+  it("T27: a cushion shown as 1.0 reads in the singular", () => {
+    expect(cushionSentence(100)).toBe("Your savings would cover 1.0 month of essential spending.");
+    expect(cushionSentence(96)).toBe("Your savings would cover 1.0 month of essential spending.");
+    expect(cushionSentence(104)).toBe("Your savings would cover 1.0 month of essential spending.");
+    expect(cushionSentence(110)).toBe("Your savings would cover 1.1 months of essential spending.");
+    expect(cushionSentence(0)).toBe("Your savings would cover 0.0 months of essential spending.");
+    expect(cushionSentence(250)).toBe("Your savings would cover 2.5 months of essential spending.");
+    const one = insights();
+    one.emergencyFund = { value: { currentCents: 300000, monthsCoveredTimes100: 100, monthsMissing: null }, missing: null };
+    expect(planIndicators(one).cushion).toEqual(["Your savings would cover 1.0 month of essential spending."]);
   });
 });
 
