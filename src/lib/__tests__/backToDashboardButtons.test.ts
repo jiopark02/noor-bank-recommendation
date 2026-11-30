@@ -3,8 +3,10 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
 /**
- * The header back button on the settings, household and chat screens goes to
- * a fixed screen, the dashboard, instead of the previous history entry.
+ * The header back button on the household and chat screens goes to a fixed
+ * screen, the dashboard, instead of the previous history entry. The settings
+ * screen's back button goes to the screen it was opened from, within a fixed
+ * list; settingsBackTarget.test.ts holds it (S2).
  *
  * With router.back() (or a push to a sibling screen) two screens can each be
  * the other's "previous" screen, and a screen opened directly has no previous
@@ -21,7 +23,6 @@ import { describe, it, expect } from "vitest";
  */
 
 const PAGES = [
-  "../../app/settings/page.tsx",
   "../../app/settings/household/page.tsx",
   "../../app/chat/page.tsx",
 ] as const;

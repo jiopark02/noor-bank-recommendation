@@ -12,6 +12,7 @@ const PROTECTED_PREFIXES = [
   "/settings",
   "/chat",
   "/admin",
+  "/plan",
 ] as const;
 
 function isProtectedPath(pathname: string): boolean {

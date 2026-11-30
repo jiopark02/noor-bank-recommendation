@@ -191,7 +191,9 @@ export type SessionReadLabel =
   | "auth-callback"
   | "plaid-connect"
   | "household-mount"
-  | "household-accept";
+  | "household-accept"
+  | "plan-mount"
+  | "settings-mount";
 
 type SessionReadLogFields = {
   label: SessionReadLabel;

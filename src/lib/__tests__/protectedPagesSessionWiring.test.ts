@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
- * Source probe: /money and /chat read the session the way the dashboard does
+ * Source probe: /money, /chat, /plan and /settings read the session the way the dashboard does
  * (sessionFlowWiring.test.ts holds the dashboard), and the dashboard replaces a
  * cached user id that names another user. The decisions are executed in
  * protectedMount.test.ts. A page cannot be executed here (no DOM), so what the
@@ -40,10 +40,14 @@ function count(source: string, needle: string): number {
 const MONEY = flat(code(read("../../app/money/page.tsx")));
 const CHAT = flat(code(read("../../app/chat/page.tsx")));
 const DASHBOARD = flat(code(read("../../app/dashboard/page.tsx")));
+const PLAN = flat(code(read("../../app/plan/page.tsx")));
+const SETTINGS = flat(code(read("../../app/settings/page.tsx")));
 
 describe.each([
   ["money", MONEY, "money-mount", "() => cancelled"],
   ["chat", CHAT, "chat-mount", "() => !isMounted"],
+  ["plan", PLAN, "plan-mount", "() => cancelled"],
+  ["settings", SETTINGS, "settings-mount", "() => cancelled"],
 ])("%s mount", (_name, page, label, cancelled) => {
   it("reads through readSession with retries, not getSessionSafe", () => {
     expect(page).not.toContain("getSessionSafe");
@@ -68,6 +72,43 @@ describe.each([
     expect(delayed).not.toContain("router.");
     expect(page).toContain("if (sessionDelayed) {");
     expect(page).toContain("onClick={() => window.location.reload()}");
+  });
+});
+
+describe("plan screen", () => {
+  it("draws the screen only after the session is confirmed", () => {
+    expect(PLAN).toContain("setSessionChecked(true);");
+    const confirmed = PLAN.indexOf("setSessionChecked(true);");
+    expect(confirmed).toBeGreaterThan(PLAN.indexOf('if (action === "show-delayed"'));
+    expect(PLAN.indexOf("if (!sessionChecked) {")).toBeGreaterThan(-1);
+    expect(PLAN.lastIndexOf("return (")).toBeGreaterThan(PLAN.indexOf("if (!sessionChecked) {"));
+  });
+
+  it("reads no data and writes no browser storage", () => {
+    expect(PLAN).not.toMatch(/\bfetch\(/);
+    expect(PLAN).not.toMatch(/localStorage|sessionStorage|document\.cookie|indexedDB/);
+    expect(PLAN).not.toContain("supabase.from(");
+    expect(PLAN).not.toContain("getSessionSafe");
+  });
+
+  it("keeps the bottom nav last in its flow", () => {
+    expect(PLAN).toMatch(/<BottomNav \/> <\/div> \); }\s*$/);
+  });
+});
+
+describe("settings screen", () => {
+  it("draws only a spinner until the session is confirmed", () => {
+    const confirmed = SETTINGS.indexOf("setSessionChecked(true);");
+    expect(confirmed).toBeGreaterThan(SETTINGS.indexOf('if (action === "show-delayed"'));
+    const gate = SETTINGS.indexOf("if (!sessionChecked) {");
+    expect(gate).toBeGreaterThan(-1);
+    const main = SETTINGS.indexOf('<div className="min-h-screen pb-28"');
+    expect(main).toBeGreaterThan(gate);
+    expect(SETTINGS.indexOf("{fullName ||")).toBeGreaterThan(gate);
+  });
+
+  it("keeps the bottom nav last in its flow", () => {
+    expect(SETTINGS).toMatch(/<BottomNav \/> <\/div> \); }\s*$/);
   });
 });
 
