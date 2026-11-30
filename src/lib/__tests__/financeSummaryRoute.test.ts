@@ -954,11 +954,44 @@ describe("POST /api/finance/summary — the insights", () => {
   // T11
   it("carries only card account ids, and only on the cards' interest", async () => {
     state.engineAnswer = await yearAnswer();
-    const res = await post();
-    expect(res.status).toBe(200);
-    const ids = entries(res.json.insights).filter(([path]) => /id$/i.test(path));
-    expect(ids).toEqual([["insights.cardInterest.value[0].accountId", "card-1"]]);
-    expect(JSON.stringify(res.json.insights)).not.toMatch(/chk-1|item-1|food-|pay-|int-|cardpay-|move-/);
+    // One recurring deposit on the checking account, for this request only, so
+    // the deposits section has a value that an id could ride along with.
+    const { plaidClient } = await import("@/lib/plaid");
+    const recurring = vi.spyOn(plaidClient, "transactionsRecurringGet").mockImplementation(
+      async () =>
+        ({
+          data: {
+            outflow_streams: [],
+            inflow_streams: [
+              {
+                stream_id: "dep-1",
+                account_id: "chk-1",
+                description: "Payroll",
+                merchant_name: "Employer",
+                last_date: "2026-10-28",
+                predicted_next_date: "2026-11-28",
+                frequency: "MONTHLY",
+                transaction_ids: [],
+                average_amount: { amount: -2500, iso_currency_code: "USD", unofficial_currency_code: null },
+                last_amount: { amount: -2500, iso_currency_code: "USD", unofficial_currency_code: null },
+                is_active: true,
+                status: "MATURE",
+                personal_finance_category: { primary: "INCOME", detailed: "INCOME_SALARY" },
+              },
+            ],
+          },
+        }) as never
+    );
+    try {
+      const res = await post();
+      expect(res.status).toBe(200);
+      expect(res.json.insights.recurringDeposits.value).toHaveLength(1);
+      const ids = entries(res.json.insights).filter(([path]) => /id$/i.test(path));
+      expect(ids).toEqual([["insights.cardInterest.value[0].accountId", "card-1"]]);
+      expect(JSON.stringify(res.json.insights)).not.toMatch(/chk-1|item-1|food-|pay-|int-|cardpay-|move-|dep-1/);
+    } finally {
+      recurring.mockRestore();
+    }
   });
 
   // T4
