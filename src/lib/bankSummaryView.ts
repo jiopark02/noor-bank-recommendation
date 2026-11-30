@@ -716,7 +716,8 @@ export const SUMMARY_INSIGHTS_FIELDS = {
     },
     missing: INSIGHT_MISSING_FIELD,
   },
-  // Deposits the bank reports as recurring. name is null when the bank gave
+  // Recurring deposits the engine counts toward regular income: mature,
+  // active and of a known frequency. name is null when the bank gave
   // the deposit no name; amountCents is positive, or null when not known in
   // US dollars.
   recurringDeposits: {

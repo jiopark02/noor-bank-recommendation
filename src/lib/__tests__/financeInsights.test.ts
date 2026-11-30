@@ -169,6 +169,10 @@ describe("parseSummaryInsights", () => {
  *     or that label written apart from the constant            -> "no name"
  *   - a row of the reason table changed, or a reason looked up
  *     through an inherited key                                 -> "folds"
+ *   - a reason the table does not hold folded without its log
+ *     line, or logged in any other shape than its code         -> "folds", "a reason the table does not hold"
+ *   - no savings account sent as not applicable while a bank
+ *     was not read                                             -> "no savings account"
  *   - a deposit's amount sent with its sign, or in a currency
  *     other than US dollars                                    -> "amount"
  *   - the deposits filtered by a rule other than the engine's,
@@ -465,12 +469,14 @@ describe("insights built from the engine's answer", () => {
     expect(insights!.recurringDeposits.value!.map((d) => d.amountCents)).toEqual([250000, 7500, null, null]);
   });
 
-  // The engine's rule leaves a deposit out of its regular income for a known
+  // The engine counts a deposit toward its regular income only when it is
+  // mature, active and of a known frequency, and leaves it out for a known
   // category under another primary than INCOME, or a known account that is
-  // not depository. The engine says whether it counted the one deposit
-  // given through its regular income; the insights must list exactly those.
+  // not depository. The engine says whether it counted the one deposit given
+  // through its regular income; the insights must list exactly those.
   it("lists exactly the deposits the engine's rule counts as income", async () => {
-    const banks = (pfc: Obj | null, accountId: string): Bank[] => [
+    const SALARY = { primary: "INCOME", detailed: "INCOME_SALARY" };
+    const banks = (pfc: Obj | null, accountId: string, over: Obj = {}): Bank[] => [
       {
         accounts: [
           account("chk"),
@@ -478,7 +484,7 @@ describe("insights built from the engine's answer", () => {
           account("inv", { name: "Invest", mask: "3333", type: "investment", subtype: "brokerage" }),
         ],
         transactions: twoDays("chk"),
-        inflow: [deposit("s1", accountId, -2500, { personal_finance_category: pfc })],
+        inflow: [deposit("s1", accountId, -2500, { personal_finance_category: pfc, ...over })],
       },
     ];
     const cases: Array<[string, Bank[], boolean]> = [
@@ -501,6 +507,14 @@ describe("insights built from the engine's answer", () => {
         ],
         false,
       ],
+      ["an early detection", banks(SALARY, "chk", { status: "EARLY_DETECTION" }), false],
+      ["a status of unknown", banks(SALARY, "chk", { status: "UNKNOWN" }), false],
+      ["a status Plaid does not list", banks(SALARY, "chk", { status: "BRAND_NEW" }), false],
+      ["tombstoned", banks(SALARY, "chk", { status: "TOMBSTONED" }), false],
+      ["an active one of unknown frequency", banks(SALARY, "chk", { frequency: "UNKNOWN" }), false],
+      ["a frequency Plaid does not list", banks(SALARY, "chk", { frequency: "DAILY" }), false],
+      ["not active", banks(SALARY, "chk", { is_active: false }), false],
+      ["mature, active and biweekly", banks(SALARY, "chk", { frequency: "BIWEEKLY" }), true],
     ];
     for (const [name, script, counted] of cases) {
       const read = await readOf(script);
@@ -516,7 +530,8 @@ describe("insights built from the engine's answer", () => {
     expect(enginePfcPairs()).toEqual(PFC_V2);
   });
 
-  it("folds each engine reason as the table says, and anything else into data_problem", () => {
+  it("folds each engine reason as the table says, and anything else into data_problem with one fixed log line", () => {
+    const warn = console.warn as unknown as { mock: { calls: unknown[][] }; mockClear: () => void };
     const expected: Record<string, string> = {
       insufficient_history: "not_enough_history",
       card_interest_history_short: "not_enough_history",
@@ -530,6 +545,7 @@ describe("insights built from the engine's answer", () => {
       no_essential_spending: "not_applicable",
       no_savings_account: "not_applicable",
     };
+    warn.mockClear();
     for (const reason of Object.keys(expected)) {
       expect(foldEngineReason(reason), reason).toBe(expected[reason]);
     }
@@ -537,9 +553,82 @@ describe("insights built from the engine's answer", () => {
       if (Object.prototype.hasOwnProperty.call(expected, reason)) continue;
       expect(foldEngineReason(reason), reason).toBe("data_problem");
     }
-    for (const odd of ["brand_new_reason", "constructor", "__proto__", "toString", "", 42, null, undefined, {}]) {
-      expect(foldEngineReason(odd), String(odd)).toBe("data_problem");
+    // A reason the table holds is not logged.
+    expect(warn.mock.calls).toEqual([]);
+    const odd: Array<[unknown, string]> = [
+      ["brand_new_reason", "brand_new_reason"],
+      ["constructor", "constructor"],
+      ["__proto__", "__proto__"],
+      ["x".repeat(64), "x".repeat(64)],
+      ["x".repeat(65), "other"],
+      ["toString", "other"],
+      ["Brand_New", "other"],
+      ["brand new", "other"],
+      ["brand-new", "other"],
+      ["reason_150000", "other"],
+      ["", "other"],
+      [42, "other"],
+      [null, "other"],
+      [undefined, "other"],
+      [{}, "other"],
+    ];
+    for (const [reason, code] of odd) {
+      warn.mockClear();
+      expect(foldEngineReason(reason), String(reason)).toBe("data_problem");
+      expect(warn.mock.calls, String(reason)).toEqual([[`[finance-engine] reason=${code} unfolded`]]);
     }
+  });
+
+  it("a section the engine gives a reason the table does not hold is a data problem, logged once by its code", () => {
+    const warn = console.warn as unknown as { mock: { calls: unknown[][] }; mockClear: () => void };
+    warn.mockClear();
+    const insights = insightsOf(
+      {
+        dataIssues: [],
+        monthlyFinances: { status: "unavailable", reason: "brand_new_reason", dataIssues: [] },
+      },
+      EMPTY_READ
+    )!;
+    expect(insights.monthlyFlow.average).toEqual({ value: null, missing: "data_problem" });
+    const reasonLines = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.indexOf("reason=") >= 0);
+    expect(reasonLines).toEqual(["[finance-engine] reason=brand_new_reason unfolded"]);
+    // The section is read, not unreadable: no section line names it.
+    expect(warn.mock.calls.map((c) => String(c[0]))).not.toContain(
+      "[finance-engine] insight=monthlyFlow.average unreadable"
+    );
+  });
+
+  it("no savings account is not applicable when every bank was read, and a data problem when one was not", async () => {
+    const read = await readOf([{ accounts: [account("chk")], transactions: twoDays("chk") }]);
+    const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Obj;
+    expect(answer.emergencyFund.dataIssues.map((d: Obj) => d.reason)).toContain("no_savings_account");
+    expect(runCashFlowEngineWithInsights(read, DATES).insights!.emergencyFund).toEqual({
+      value: null,
+      missing: "not_applicable",
+    });
+
+    // A bank that was not read may hold a savings account.
+    const partly: BankRead = {
+      ...read,
+      connections: [...read.connections, { itemId: "item-9", institutionName: "Bank", status: "failed" }],
+    };
+    expect(runCashFlowEngineWithInsights(partly, DATES).insights!.emergencyFund).toEqual({
+      value: null,
+      missing: "data_problem",
+    });
+
+    // The same when the engine gives the reason as the indicator's own.
+    const unavailable = {
+      dataIssues: [],
+      emergencyFund: { status: "unavailable", reason: "no_savings_account", dataIssues: [] },
+    };
+    expect(insightsOf(unavailable, EMPTY_READ)!.emergencyFund).toEqual({ value: null, missing: "not_applicable" });
+    expect(
+      insightsOf(unavailable, {
+        ...EMPTY_READ,
+        connections: [{ itemId: "item-9", institutionName: "Bank", status: "login_required" }],
+      })!.emergencyFund
+    ).toEqual({ value: null, missing: "data_problem" });
   });
 
   it("the months a savings balance covers take their reason from the engine's reasons for them only", () => {

@@ -804,6 +804,9 @@ describe("POST /api/finance/summary — the engine refuses or answers oddly", ()
  *   - a stream id, or an account id other than a card's, sent    -> "only card account ids"
  *   - a section that cannot be read failing the summary, or sent
  *     as anything but a data problem                             -> "a section that cannot be read"
+ *   - insights that cannot be built failing the summary, logged
+ *     with one line for both causes, or with anything of the
+ *     error beyond its name                                      -> "whose building throws", "do not fit"
  *   - the engine run a second time for the insights              -> "one engine run"
  *   - a key added to the summary, or the insights put inside it  -> "the summary as it was"
  */
@@ -1037,6 +1040,63 @@ describe("POST /api/finance/summary — the insights", () => {
       const about = logged().filter((line) => line.indexOf("insight") >= 0);
       expect(about, name).toEqual([`[finance-engine] insight=${section} unreadable`]);
       expect(res.text, name).not.toMatch(/brand_new|"rows"/);
+    }
+  });
+
+  it("insights whose building throws are null, logged as one line with the error's name only, and the figures are sent as they are", async () => {
+    const good = await post();
+    expect(good.status).toBe(200);
+    expect(good.json.insights).not.toBeNull();
+    const thrown: Array<[string, unknown, string]> = [
+      ["a RangeError", new RangeError("150000 on chk-1"), "RangeError"],
+      ["an error named outside letters", Object.assign(new Error("150000"), { name: "Bad name 150000" }), "other"],
+      ["a name longer than 40 letters", Object.assign(new Error("150000"), { name: "E".repeat(41) }), "other"],
+      ["a string", "150000 on chk-1", "other"],
+    ];
+    for (const [name, error, code] of thrown) {
+      const answer = await realAnswer();
+      Object.defineProperty(answer, "incomeIrregular", {
+        enumerable: true,
+        get() {
+          throw error;
+        },
+      });
+      state.engineAnswer = answer;
+      clearLogs();
+      const res = await post();
+      expect(res.status, name).toBe(200);
+      expect(res.json.insights, name).toBeNull();
+      expect(res.json.summary, name).toEqual(good.json.summary);
+      const lines = logged().filter((line) => line.indexOf("[finance-engine]") >= 0);
+      expect(lines, name).toEqual([`[finance-engine] insights=unreadable cause=threw error=${code}`]);
+      expect(logged().join("\n"), name).not.toMatch(/150000|chk-1|Bad name|EEEEE/);
+    }
+  });
+
+  it("insights that do not fit their field list are null, logged as one line, and the figures are sent as they are", async () => {
+    const good = await post();
+    expect(good.status).toBe(200);
+    expect(good.json.insights.leftOut.missing).toBeNull();
+    // The route's own modules again, with one field of the list asking for
+    // another type than the one built, so the whole check fails.
+    vi.resetModules();
+    vi.doMock("@/lib/bankSummaryView", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("../bankSummaryView")>();
+      const fields = JSON.parse(JSON.stringify(actual.SUMMARY_INSIGHTS_FIELDS));
+      fields.leftOut.value.orNull.refundsCents = "string";
+      return { ...actual, SUMMARY_INSIGHTS_FIELDS: fields };
+    });
+    try {
+      clearLogs();
+      const res = await post();
+      expect(res.status).toBe(200);
+      expect(res.json.insights).toBeNull();
+      expect(res.json.summary).toEqual(good.json.summary);
+      const lines = logged().filter((line) => line.indexOf("[finance-engine]") >= 0);
+      expect(lines).toEqual(["[finance-engine] insights=unreadable cause=shape"]);
+    } finally {
+      vi.doUnmock("@/lib/bankSummaryView");
+      vi.resetModules();
     }
   });
 

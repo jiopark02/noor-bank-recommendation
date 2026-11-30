@@ -1933,16 +1933,25 @@ export const ENGINE_REASON_FOLD: Readonly<Record<ReasonCode | "no_income", Insig
   unknown_connection: "data_problem",
 };
 
+/** An engine reason is written to the log only in this shape. */
+const LOGGED_REASON = /^[a-z_]{1,64}$/;
+
 /**
  * The app's reason for an engine reason. Anything the table does not hold as
  * its own key (an unknown string, a key every object inherits such as
- * "constructor", or a value that is not a string) is data_problem. The engine's
- * reason itself is never passed on or logged.
+ * "constructor", or a value that is not a string) is data_problem, and is
+ * logged as one fixed line, `[finance-engine] reason=<code> unfolded`, where
+ * <code> is the reason when it is 1 to 64 lowercase letters or underscores,
+ * and `other` when it is anything else. The engine's reason is never passed
+ * on, and a reason the table holds is not logged.
  */
 export function foldEngineReason(reason: unknown): InsightMissing {
-  if (typeof reason !== "string") return "data_problem";
-  if (!Object.prototype.hasOwnProperty.call(ENGINE_REASON_FOLD, reason)) return "data_problem";
-  return ENGINE_REASON_FOLD[reason as ReasonCode | "no_income"];
+  if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(ENGINE_REASON_FOLD, reason)) {
+    return ENGINE_REASON_FOLD[reason as ReasonCode | "no_income"];
+  }
+  const code = typeof reason === "string" && LOGGED_REASON.test(reason) ? reason : "other";
+  console.warn(`[finance-engine] reason=${code} unfolded`);
+  return "data_problem";
 }
 
 /**
@@ -2211,15 +2220,33 @@ const MONTHS_COVERED_REASONS: ReadonlyArray<string> = [
   "no_essential_spending",
 ];
 
+/** The engine's reason for finding no savings account among the accounts it was given. */
+const NO_SAVINGS_ACCOUNT = "no_savings_account";
+
 /**
- * The emergency fund. With no savings account it is not applicable rather
- * than a balance of 0. When the balance is known but the months it covers are
- * not, the reason is read from the indicator's own issues.
+ * Why something the engine found none of is missing: not applicable when
+ * every connection of the read was read (everyConnectionRead), and a data
+ * problem when one was not, since a connection that was not read adds no
+ * account to the engine's input and may hold what was not found.
  */
-function emergencyFundOf(raw: unknown): SectionRead<InsightEmergencyFund> {
+function noneFoundMissing(read: BankRead): InsightMissing {
+  return everyConnectionRead(read.connections) ? "not_applicable" : "data_problem";
+}
+
+/**
+ * The emergency fund. With no savings account among the banks read it is not
+ * applicable rather than a balance of 0, or a data problem when a bank was
+ * not read (noneFoundMissing). When the balance is known but the months it
+ * covers are not, the reason is read from the indicator's own issues.
+ */
+function emergencyFundOf(raw: unknown, read: BankRead): SectionRead<InsightEmergencyFund> {
   const record = recordOf(raw);
   if (record === null) return UNREADABLE;
-  if (record.status === "unavailable") return absent(foldEngineReason(record.reason));
+  if (record.status === "unavailable") {
+    return absent(
+      record.reason === NO_SAVINGS_ACCOUNT ? noneFoundMissing(read) : foldEngineReason(record.reason)
+    );
+  }
   if (record.status !== "available") return UNREADABLE;
   const issues = record.dataIssues;
   if (!Array.isArray(issues)) return UNREADABLE;
@@ -2229,7 +2256,7 @@ function emergencyFundOf(raw: unknown): SectionRead<InsightEmergencyFund> {
     if (issue === null || typeof issue.reason !== "string") return UNREADABLE;
     reasons.push(issue.reason);
   }
-  if (reasons.indexOf("no_savings_account") >= 0) return absent("not_applicable");
+  if (reasons.indexOf(NO_SAVINGS_ACCOUNT) >= 0) return absent(noneFoundMissing(read));
   const value = recordOf(record.value);
   if (value === null) return UNREADABLE;
   const currentCents = centsOf(value.currentCents);
@@ -2257,9 +2284,7 @@ function emergencyFundOf(raw: unknown): SectionRead<InsightEmergencyFund> {
 function cardInterestOf(raw: unknown, read: BankRead): SectionRead<InsightCardInterest[]> {
   const inputs = recordOf(raw);
   if (inputs === null || !Array.isArray(inputs.cardInterest)) return UNREADABLE;
-  if (inputs.cardInterest.length === 0) {
-    return absent(everyConnectionRead(read.connections) ? "not_applicable" : "data_problem");
-  }
+  if (inputs.cardInterest.length === 0) return absent(noneFoundMissing(read));
   const cards: InsightCardInterest[] = [];
   for (let i = 0; i < inputs.cardInterest.length; i++) {
     const c = recordOf(inputs.cardInterest[i]);
@@ -2286,11 +2311,12 @@ function depositAmountCents(s: EngineRecurringStream): number | null {
 }
 
 /**
- * The read's recurring deposits that are active, not tombstoned, not on an
- * account the engine left out as a copy, and counted as income by the
- * engine's rule (isIncomeLikeStream). Data problem when any connection's
- * recurring read was not answered; not applicable when none is left. No
- * stream or account id is sent.
+ * The read's recurring deposits the engine counts toward regular income:
+ * those not on an account the engine left out as a copy that are mature,
+ * active, of a known frequency, and counted as income by the engine's rule
+ * (isIncomeLikeStream). Data problem when any connection's recurring read was
+ * not answered; not applicable when none is left. No stream or account id is
+ * sent.
  */
 function recurringDepositsOf(
   read: BankRead,
@@ -2306,8 +2332,8 @@ function recurringDepositsOf(
   const deposits: InsightRecurringDeposit[] = [];
   for (let i = 0; i < read.incomeStreams.length; i++) {
     const s = read.incomeStreams[i];
-    if (!s.isActive || s.status === "TOMBSTONED") continue;
     if (s.accountId !== null && collapsed.has(s.accountId)) continue;
+    if (s.status !== "MATURE" || !s.isActive || s.frequency === "UNKNOWN") continue;
     if (!isIncomeLikeStream(s, keptAccountTypes)) continue;
     deposits.push({
       name: s.label === UNNAMED_STREAM_LABEL ? null : s.label,
@@ -2343,8 +2369,9 @@ function leftOutOf(raw: unknown): SectionRead<InsightLeftOut> {
  * The insights of one engine answer over `read`, read from the answer as
  * unknown. A section that cannot be read is sent as a data problem and logged
  * as one fixed line naming the section, with no value, reason or id in it;
- * the other sections, and the figures, are not affected. null, logged as a
- * fixed line, only when the whole does not fit its field list.
+ * the other sections, and the figures, are not affected. null only when the
+ * whole does not fit its field list, logged as the fixed line
+ * `[finance-engine] insights=unreadable cause=shape`.
  */
 export function insightsOf(answer: unknown, read: BankRead): RouteInsights | null {
   const root = recordOf(answer) ?? {};
@@ -2366,7 +2393,7 @@ export function insightsOf(answer: unknown, read: BankRead): RouteInsights | nul
         indicator(root.incomeIrregular, irregularIncomeOf)
       ),
     },
-    emergencyFund: sectionOf("emergencyFund", emergencyFundOf(root.emergencyFund)),
+    emergencyFund: sectionOf("emergencyFund", emergencyFundOf(root.emergencyFund, read)),
     cardInterest: sectionOf("cardInterest", cardInterestOf(root.adviceInputs, read)),
     recurringDeposits: sectionOf(
       "recurringDeposits",
@@ -2377,7 +2404,7 @@ export function insightsOf(answer: unknown, read: BankRead): RouteInsights | nul
   // Picked once more, as a whole, so nothing beyond the listed fields is sent.
   const checked = pickFields(SUMMARY_INSIGHTS_FIELDS, insights);
   if (!checked.ok) {
-    console.warn("[finance-engine] insights=unreadable");
+    console.warn("[finance-engine] insights=unreadable cause=shape");
     return null;
   }
   return checked.value as RouteInsights;
@@ -2433,9 +2460,11 @@ export function runCashFlowEngine(read: BankRead, dates: EngineInputDates): Rout
 /**
  * Runs the engine package once over a read and returns both the summary
  * (exactly as runCashFlowEngine returns it) and the insights of the same
- * answer (insightsOf). The insights never fail the summary: when they cannot
- * be built at all they are null, logged as a fixed line. Throws as
- * runCashFlowEngine does.
+ * answer (insightsOf). The insights never fail the summary: when building
+ * them throws they are null, logged as the fixed line
+ * `[finance-engine] insights=unreadable cause=threw error=<name>`
+ * (loggedErrorName); no message, stack or value of the error is logged.
+ * Throws as runCashFlowEngine does.
  */
 export function runCashFlowEngineWithInsights(
   read: BankRead,
@@ -2446,11 +2475,30 @@ export function runCashFlowEngineWithInsights(
   let insights: RouteInsights | null;
   try {
     insights = insightsOf(answer, read);
-  } catch {
-    console.warn("[finance-engine] insights=unreadable");
+  } catch (error: unknown) {
+    console.warn(`[finance-engine] insights=unreadable cause=threw error=${loggedErrorName(error)}`);
     insights = null;
   }
   return { summary, insights };
+}
+
+/** An error's name is written to the log only in this shape. */
+const LOGGED_ERROR_NAME = /^[A-Za-z]{1,40}$/;
+
+/**
+ * The `name` of a thrown object when it is 1 to 40 ASCII letters, else
+ * "other". Nothing else of the error is read, and a name that cannot be read
+ * is "other".
+ */
+export function loggedErrorName(error: unknown): string {
+  if (error === null || typeof error !== "object") return "other";
+  let name: unknown;
+  try {
+    name = (error as { name?: unknown }).name;
+  } catch {
+    return "other";
+  }
+  return typeof name === "string" && LOGGED_ERROR_NAME.test(name) ? name : "other";
 }
 
 /** The summary of one engine answer over `read` (see runCashFlowEngine). */
