@@ -84,11 +84,25 @@ describe("plan screen", () => {
     expect(PLAN.lastIndexOf("return (")).toBeGreaterThan(PLAN.indexOf("if (!sessionChecked) {"));
   });
 
-  it("reads no data and writes no browser storage", () => {
+  // Red if: PlanContent is rendered by any return before the confirmed
+  // screen's (the delay screen's, or the spinner's inside
+  // `if (!sessionChecked) {`), the spinner's early return is removed so the
+  // confirmed screen renders before the check, PlanContent is rendered more
+  // than once, or the page reads data or storage itself. The confirmed
+  // screen's return is the last `return (` in the page.
+  it("reads data only through PlanContent, after the session is confirmed, and writes no browser storage", () => {
     expect(PLAN).not.toMatch(/\bfetch\(/);
     expect(PLAN).not.toMatch(/localStorage|sessionStorage|document\.cookie|indexedDB/);
     expect(PLAN).not.toContain("supabase.from(");
     expect(PLAN).not.toContain("getSessionSafe");
+    const notConfirmed = PLAN.indexOf("if (!sessionChecked) {");
+    const confirmedRender = PLAN.lastIndexOf("return (");
+    expect(notConfirmed).toBeGreaterThan(-1);
+    expect(confirmedRender).toBeGreaterThan(notConfirmed);
+    expect(PLAN.slice(notConfirmed, confirmedRender)).toContain("return (");
+    expect(PLAN.slice(0, confirmedRender)).not.toContain("<PlanContent");
+    expect(count(PLAN, "<PlanContent")).toBe(1);
+    expect(PLAN.indexOf("<PlanContent")).toBeGreaterThan(confirmedRender);
   });
 
   it("keeps the bottom nav last in its flow", () => {

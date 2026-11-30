@@ -1,0 +1,710 @@
+// =============================================================================
+// What the plan screen shows from a finance summary.
+//
+// Pure and client-safe: it imports only from bankSummaryView.ts and types.
+// Every sentence the screen draws is written here, so the rules below are
+// executed by tests rather than read from page source:
+//   - What the user owns and owes is added up only when every bank was read,
+//     every counted account reported a balance, no loan, investment or
+//     brokerage account is below zero, and no two counted accounts look like
+//     the same account seen twice. Otherwise no total is drawn, only what is
+//     missing.
+//   - Credit cards are taken from the summary's own credit entries, the same
+//     figure the dashboard shows, so a card the engine counted once is counted
+//     once here.
+//   - An account not in US dollars, with no currency, or of an unknown type,
+//     is left out of the total and named on its own line.
+//   - A checking or savings account below zero is money owed to the bank, so
+//     it is listed with what the user owes, never as a negative amount owned.
+//   - A spending bar draws only the parts above zero; every part's amount is
+//     still written out for screen readers.
+//   - The parts listed under a total always add up to that total.
+//   - A missing figure is never drawn as $0.
+//   - Ratios are the engine's own, in whole percent; nothing here divides one
+//     amount by another to make a ratio. Whether a ratio's line is shown, and
+//     which way it reads, follows the whole percent it shows.
+// =============================================================================
+
+import type { DisplayAccount } from "./plaidEngineAdapter";
+import {
+  banksNotRead,
+  creditUsedCents,
+  formatCents,
+  isNoActiveConnectionMessage,
+  parseFinanceSummaryResponse,
+  parseSummaryInsights,
+  pickFields,
+  type FieldsOf,
+  type InsightMissing,
+  type ScreenInsights,
+  type ScreenSummary,
+  type ScreenSummaryResponse,
+} from "./bankSummaryView";
+
+// ---- sentences ---------------------------------------------------------------
+
+export const PLAN_NO_CONNECTION = "Connect a bank to see your plan.";
+export const PLAN_LOAD_FAILED = "We couldn't load your plan just now.";
+export const PLAN_TRY_AGAIN = "Try again";
+export const PLAN_DATA_PROBLEM_NOTE =
+  "Some of your bank data couldn't be used, so parts of this page are missing.";
+export const NOT_ENOUGH_HISTORY = "Not enough history yet.";
+export const NET_WORTH_UNAVAILABLE = "We couldn't work out what you own and owe just now.";
+export const FLOW_BLOCK_TITLE = "Money in and out";
+export const CUSHION_BLOCK_TITLE = "Savings cushion";
+export const SPENDING_CHART_TITLE = "Spending by month";
+export const SPENDING_CHART_NOTE = "Uncategorized spending isn't included.";
+
+export const CASH_LABEL = "Cash";
+export const INVESTMENTS_LABEL = "Investments";
+export const CREDIT_CARDS_LABEL = "Credit cards";
+export const LOANS_LABEL = "Loans";
+export const OVERDRAWN_LABEL = "Overdrawn accounts";
+
+/** The four series of the spending chart, in the order they are stacked. */
+export const SPENDING_SERIES = [
+  { key: "essentialCents", label: "Essentials" },
+  { key: "lumpyCents", label: "One-off costs" },
+  { key: "discretionaryCents", label: "Flexible" },
+  { key: "debtPaymentsCents", label: "Loan payments" },
+] as const;
+
+export type SpendingSeriesKey = (typeof SPENDING_SERIES)[number]["key"];
+
+/** How many of the latest full months the spending chart shows. */
+export const SPENDING_CHART_MONTHS = 6;
+
+// ---- the accounts the plan reads ----------------------------------------------
+
+/**
+ * The fields of each account in a summary body the plan reads. Checked apart
+ * from the fields the other screens read: a wrong-shaped list fails what the
+ * user owns and owes only, never the rest of the screen.
+ */
+export const PLAN_ACCOUNT_FIELDS = {
+  listOf: {
+    accountId: "string",
+    type: "string",
+    name: "string",
+    currentCents: "number|null",
+    currency: "string|null",
+    institutionName: "string|null",
+    subtype: "string|null",
+    mask: "string|null",
+  },
+} as const;
+
+export type PlanAccount = FieldsOf<typeof PLAN_ACCOUNT_FIELDS>[number];
+
+type Holds<T extends true> = T;
+/** Compile-time only: each account the route declares it sends has every listed field. */
+export type RouteAccountsSatisfyPlanFields = Holds<
+  [DisplayAccount] extends [PlanAccount] ? true : false
+>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** The accounts of a summary body, or null when the list does not fit its fields. */
+export function parsePlanAccounts(body: unknown): PlanAccount[] | null {
+  if (!isRecord(body)) return null;
+  const picked = pickFields(PLAN_ACCOUNT_FIELDS, body.accounts);
+  return picked.ok ? (picked.value as PlanAccount[]) : null;
+}
+
+// ---- the answer ----------------------------------------------------------------
+
+export type PlanSummaryAnswer =
+  | {
+      kind: "loaded";
+      response: ScreenSummaryResponse;
+      /** null: the accounts list did not fit its fields. */
+      accounts: PlanAccount[] | null;
+      /** null: the body carried no insights, or they did not fit their fields. */
+      insights: ScreenInsights | null;
+    }
+  | { kind: "none" }
+  | { kind: "failed" };
+
+/**
+ * What one answer from the summary route means for the plan screen. The
+ * route's "no active connection" answer is no connection, not a failure; any
+ * other error, and a 2xx body missing a field the screens read, is a failure.
+ */
+export function planSummaryAnswer(ok: boolean, body: unknown): PlanSummaryAnswer {
+  if (!ok) {
+    const error = isRecord(body) && typeof body.error === "string" ? body.error : null;
+    return isNoActiveConnectionMessage(error) ? { kind: "none" } : { kind: "failed" };
+  }
+  const response = parseFinanceSummaryResponse(body);
+  if (response === null) return { kind: "failed" };
+  return {
+    kind: "loaded",
+    response,
+    accounts: parsePlanAccounts(body),
+    insights: parseSummaryInsights(body),
+  };
+}
+
+// ---- what the user owns and owes -------------------------------------------------
+
+export type NotCountedReason = "not_usd" | "currency_unknown" | "type_unknown";
+
+export interface NotCounted {
+  name: string;
+  reason: NotCountedReason;
+}
+
+export type PlanNetWorth =
+  | {
+      kind: "total";
+      cashCents: number;
+      investmentsCents: number;
+      overdrawnCents: number;
+      creditCardsCents: number;
+      loansCents: number;
+      ownCents: number;
+      oweCents: number;
+      netCents: number;
+      notCounted: NotCounted[];
+    }
+  | {
+      kind: "missing";
+      /** Banks that were not read. */
+      banks: string[];
+      /** Counted accounts that reported no balance. */
+      accounts: string[];
+      /** Counted accounts that look like the same account seen twice. */
+      lookAlike: string[];
+      /** Loan, investment and brokerage accounts with a balance below zero. */
+      belowZero: string[];
+      notCounted: NotCounted[];
+    }
+  | { kind: "empty"; notCounted: NotCounted[] }
+  | { kind: "unavailable" };
+
+const OWNED_TYPES = ["depository", "investment", "brokerage"];
+const OWED_TYPES = ["credit", "loan"];
+/** Types whose balance has no meaning below zero here: no total is drawn then. */
+const NEVER_BELOW_ZERO_TYPES = ["loan", "investment", "brokerage"];
+
+function isCountedType(type: string): boolean {
+  return OWNED_TYPES.indexOf(type) >= 0 || OWED_TYPES.indexOf(type) >= 0;
+}
+
+function nonEmpty(value: string | null): value is string {
+  return value !== null && value.trim() !== "";
+}
+
+/**
+ * What two accounts must share to look like the same account: the bank's
+ * name, the type and subtype, the last digits and the account name, every
+ * one present. The engine matches copies on the same parts, so every copy it
+ * counts once has the same key here. null when any part is missing.
+ */
+function lookAlikeKey(a: PlanAccount): string | null {
+  const parts = [a.institutionName, a.type, a.subtype, a.mask, a.name];
+  for (let i = 0; i < parts.length; i++) {
+    if (!nonEmpty(parts[i])) return null;
+  }
+  return JSON.stringify(parts);
+}
+
+function pushOnce(list: string[], value: string): void {
+  if (list.indexOf(value) < 0) list.push(value);
+}
+
+/**
+ * What the user owns and owes, decided in this order:
+ *   1. an account with no currency, or in another currency than US dollars,
+ *      is not counted, each named with its own reason;
+ *   2. an account of any type but depository, investment, brokerage, credit
+ *      or loan is not counted;
+ *   3. a bank that was not read, or no summary, means no total;
+ *   4. credit cards are the summary's credit figure; an unknown one means no
+ *      total;
+ *   5. a counted account other than a card with no balance means no total;
+ *   6. two counted accounts other than cards that look alike mean no total;
+ *   7. a loan, investment or brokerage account below zero means no total;
+ *      (4 to 7 are gathered together, so every reason is named at once)
+ *   8. with nothing counted at all there is nothing to add up;
+ *   9. otherwise checking and savings at or above zero are cash and below
+ *      zero are overdrawn, investment and brokerage are investments, loans
+ *      are loans; owned is cash plus investments, owed is cards plus loans
+ *      plus overdrawn, and the net is owned less owed.
+ * A list that did not fit its fields is unavailable before any of this.
+ */
+export function planNetWorth(
+  connections: ScreenSummaryResponse["connections"],
+  accounts: PlanAccount[] | null,
+  summary: ScreenSummary | null
+): PlanNetWorth {
+  if (accounts === null) return { kind: "unavailable" };
+
+  const notCounted: NotCounted[] = [];
+  const counted: PlanAccount[] = [];
+  for (let i = 0; i < accounts.length; i++) {
+    const a = accounts[i];
+    if (a.currency === null) {
+      notCounted.push({ name: a.name, reason: "currency_unknown" });
+    } else if (a.currency !== "USD") {
+      notCounted.push({ name: a.name, reason: "not_usd" });
+    } else if (!isCountedType(a.type)) {
+      notCounted.push({ name: a.name, reason: "type_unknown" });
+    } else {
+      counted.push(a);
+    }
+  }
+
+  const banks = banksNotRead(connections);
+  if (banks.length > 0 || summary === null) {
+    return { kind: "missing", banks, accounts: [], lookAlike: [], belowZero: [], notCounted };
+  }
+
+  const missingBalances: string[] = [];
+  const lookAlike: string[] = [];
+  const belowZero: string[] = [];
+
+  const creditCardsCents = creditUsedCents(summary);
+  if (creditCardsCents === null) {
+    for (let i = 0; i < counted.length; i++) {
+      if (counted[i].type === "credit" && counted[i].currentCents === null) {
+        pushOnce(missingBalances, counted[i].name);
+      }
+    }
+  }
+
+  const others = counted.filter((a) => a.type !== "credit");
+  for (let i = 0; i < others.length; i++) {
+    if (others[i].currentCents === null) pushOnce(missingBalances, others[i].name);
+  }
+
+  const seen = new Map<string, number>();
+  for (let i = 0; i < others.length; i++) {
+    const key = lookAlikeKey(others[i]);
+    if (key === null) continue;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  for (let i = 0; i < others.length; i++) {
+    const key = lookAlikeKey(others[i]);
+    if (key !== null && (seen.get(key) ?? 0) > 1) pushOnce(lookAlike, others[i].name);
+  }
+
+  for (let i = 0; i < others.length; i++) {
+    const cents = others[i].currentCents;
+    if (NEVER_BELOW_ZERO_TYPES.indexOf(others[i].type) >= 0 && cents !== null && cents < 0) {
+      pushOnce(belowZero, others[i].name);
+    }
+  }
+
+  if (
+    creditCardsCents === null ||
+    missingBalances.length > 0 ||
+    lookAlike.length > 0 ||
+    belowZero.length > 0
+  ) {
+    return { kind: "missing", banks: [], accounts: missingBalances, lookAlike, belowZero, notCounted };
+  }
+
+  if (counted.length === 0) return { kind: "empty", notCounted };
+
+  let cashCents = 0;
+  let investmentsCents = 0;
+  let overdrawnCents = 0;
+  let loansCents = 0;
+  for (let i = 0; i < others.length; i++) {
+    const a = others[i];
+    const cents = a.currentCents as number;
+    if (a.type === "depository") {
+      if (cents >= 0) cashCents += cents;
+      else overdrawnCents += -cents;
+    } else if (a.type === "loan") {
+      loansCents += cents;
+    } else {
+      investmentsCents += cents;
+    }
+  }
+  const ownCents = cashCents + investmentsCents;
+  const oweCents = creditCardsCents + loansCents + overdrawnCents;
+  return {
+    kind: "total",
+    cashCents,
+    investmentsCents,
+    overdrawnCents,
+    creditCardsCents,
+    loansCents,
+    ownCents,
+    oweCents,
+    netCents: ownCents - oweCents,
+    notCounted,
+  };
+}
+
+/** The one sentence about what the user owns and owes, from the net. */
+export function netWorthSentence(netCents: number): string {
+  return netCents >= 0
+    ? `You own ${formatCents(netCents)} more than you owe.`
+    : `You owe ${formatCents(-netCents)} more than you own.`;
+}
+
+export function notCountedLine(item: NotCounted): string {
+  if (item.reason === "not_usd") return `Not counted: ${item.name} (not in US dollars)`;
+  if (item.reason === "currency_unknown") return `Not counted: ${item.name} (currency unknown)`;
+  return `Not counted: ${item.name} (account type unknown)`;
+}
+
+/**
+ * What to say when no total is drawn. A bank that was not read is named in
+ * the line at the top of the screen, so it adds no line here.
+ */
+export function netWorthMissingLines(
+  missing: Extract<PlanNetWorth, { kind: "missing" }>
+): string[] {
+  const lines: string[] = [];
+  for (let i = 0; i < missing.accounts.length; i++) {
+    lines.push(`No balance reported for ${missing.accounts[i]}.`);
+  }
+  for (let i = 0; i < missing.lookAlike.length; i++) {
+    lines.push(
+      `${missing.lookAlike[i]} shows up more than once, so we can't add up your accounts yet.`
+    );
+  }
+  for (let i = 0; i < missing.belowZero.length; i++) {
+    lines.push(
+      `${missing.belowZero[i]} has a balance below zero, so we can't add up your accounts yet.`
+    );
+  }
+  if (lines.length === 0 && missing.banks.length === 0) lines.push(NET_WORTH_UNAVAILABLE);
+  return lines;
+}
+
+export interface CompositionPart {
+  label: string;
+  amount: string;
+}
+
+export interface CompositionSide {
+  heading: string;
+  cents: number;
+  /** Bar width against the larger side, 0 to 100. */
+  barPercent: number;
+  parts: CompositionPart[];
+}
+
+/**
+ * The two sides under the sentence, each with its parts and its bar. The
+ * overdrawn line is listed only when something is overdrawn.
+ */
+export function netWorthComposition(
+  total: Extract<PlanNetWorth, { kind: "total" }>
+): { own: CompositionSide; owe: CompositionSide } {
+  const scale = Math.max(total.ownCents, total.oweCents, 0);
+  const bar = (cents: number) => (scale === 0 ? 0 : (Math.max(0, cents) / scale) * 100);
+  const part = (label: string, cents: number): CompositionPart => ({
+    label,
+    amount: formatCents(cents),
+  });
+  const oweParts = [
+    part(CREDIT_CARDS_LABEL, total.creditCardsCents),
+    part(LOANS_LABEL, total.loansCents),
+  ];
+  if (total.overdrawnCents > 0) oweParts.push(part(OVERDRAWN_LABEL, total.overdrawnCents));
+  return {
+    own: {
+      heading: `You own ${formatCents(total.ownCents)}`,
+      cents: total.ownCents,
+      barPercent: bar(total.ownCents),
+      parts: [part(CASH_LABEL, total.cashCents), part(INVESTMENTS_LABEL, total.investmentsCents)],
+    },
+    owe: {
+      heading: `You owe ${formatCents(total.oweCents)}`,
+      cents: total.oweCents,
+      barPercent: bar(total.oweCents),
+      parts: oweParts,
+    },
+  };
+}
+
+// ---- indicators ----------------------------------------------------------------
+
+export type SectionView<T> =
+  | { kind: "value"; value: T }
+  | { kind: "data_problem" }
+  | { kind: "not_enough_history" }
+  | { kind: "hidden" };
+
+function missingView(missing: InsightMissing | null): SectionView<never> {
+  if (missing === "not_enough_history") return { kind: "not_enough_history" };
+  if (missing === "not_applicable") return { kind: "hidden" };
+  return { kind: "data_problem" };
+}
+
+/** One section of the insights: its value, or what to do about its missing reason. */
+export function sectionView<T>(section: { value: T | null; missing: InsightMissing | null }): SectionView<T> {
+  if (section.value !== null) return { kind: "value", value: section.value };
+  return missingView(section.missing);
+}
+
+/**
+ * A ratio in basis points as a whole percent, halves rounded away from zero
+ * so a ratio and its negative round to the same size. Never -0.
+ */
+export function percentOf(bp: number): number {
+  const size = Math.round(Math.abs(bp) / 100);
+  return size === 0 ? 0 : bp < 0 ? -size : size;
+}
+
+export interface PlanIndicators {
+  /** Some section the screen reads could not be used; say so at the top. */
+  dataProblem: boolean;
+  /** Lines of the money-in-and-out block; empty hides the block. */
+  flow: string[];
+  /** Lines of the savings-cushion block; empty hides the block. */
+  cushion: string[];
+}
+
+function flowLines(average: NonNullable<ScreenInsights["monthlyFlow"]["average"]["value"]>): string[] {
+  const n = average.months.length;
+  if (n === 0) return [NOT_ENOUGH_HISTORY];
+  const income = formatCents(average.incomeCents);
+  const lines = [
+    n === 1
+      ? `On average, ${income} a month came in over the last full month.`
+      : `On average, ${income} a month came in over the last ${n} full months.`,
+  ];
+  // Each line is decided by the whole percent it shows, never by the ratio
+  // before rounding: a rate that rounds to 0 reads as keeping 0%, and a
+  // loan-payment share that rounds to 0 or below is not shown.
+  const kept = percentOf(average.savingsRateBp);
+  lines.push(
+    kept >= 0 ? `You kept ${kept}% of it.` : `You spent ${-kept}% more than came in.`
+  );
+  const loans = percentOf(average.debtPaymentRatioBp);
+  if (loans > 0) lines.push(`${loans}% of it went to loan payments.`);
+  return lines;
+}
+
+/**
+ * The savings-cushion sentence. Singular or plural follows the figure as it
+ * is shown, to one decimal, never the value before rounding.
+ */
+export function cushionSentence(monthsCoveredTimes100: number): string {
+  const shown = (monthsCoveredTimes100 / 100).toFixed(1);
+  const unit = shown === "1.0" ? "month" : "months";
+  return `Your savings would cover ${shown} ${unit} of essential spending.`;
+}
+
+/**
+ * The sentences under the total. With no insights at all every section is a
+ * data problem. A data problem hides its block and raises the top line; not
+ * enough history keeps the block with one line saying so; not applicable
+ * hides the block alone.
+ */
+export function planIndicators(insights: ScreenInsights | null): PlanIndicators {
+  if (insights === null) return { dataProblem: true, flow: [], cushion: [] };
+  let dataProblem = false;
+
+  let flow: string[] = [];
+  const average = sectionView(insights.monthlyFlow.average);
+  if (average.kind === "value") flow = flowLines(average.value);
+  else if (average.kind === "not_enough_history") flow = [NOT_ENOUGH_HISTORY];
+  else if (average.kind === "data_problem") dataProblem = true;
+
+  let cushion: string[] = [];
+  const fund = sectionView(insights.emergencyFund);
+  let months: SectionView<number>;
+  if (fund.kind === "value") {
+    months =
+      fund.value.monthsCoveredTimes100 !== null
+        ? { kind: "value", value: fund.value.monthsCoveredTimes100 }
+        : missingView(fund.value.monthsMissing);
+  } else {
+    months = fund;
+  }
+  if (months.kind === "value") {
+    cushion = [cushionSentence(months.value)];
+  } else if (months.kind === "not_enough_history") {
+    cushion = [NOT_ENOUGH_HISTORY];
+  } else if (months.kind === "data_problem") {
+    dataProblem = true;
+  }
+
+  if (sectionView(insights.monthlyFlow.months).kind === "data_problem") dataProblem = true;
+
+  return { dataProblem, flow, cushion };
+}
+
+// ---- the spending chart -----------------------------------------------------------
+
+export interface SpendingSegment {
+  key: SpendingSeriesKey;
+  label: string;
+  cents: number;
+  /** Width against the largest month, 0 to 100. */
+  percent: number;
+}
+
+export interface SpendingRow {
+  month: string;
+  label: string;
+  totalCents: number;
+  total: string;
+  /** Every series of the month, zero and below included. */
+  segments: SpendingSegment[];
+  /**
+   * The parts of the bar that are drawn: the segments above zero with a width
+   * above zero, in series order. A part at or below zero is not drawn at all,
+   * so no outline is left for it.
+   */
+  bars: SpendingSegment[];
+  /** The month's four amounts in words, for screen readers. */
+  srText: string;
+}
+
+export type SpendingChart =
+  | { kind: "rows"; rows: SpendingRow[] }
+  | { kind: "data_problem" }
+  | { kind: "not_enough_history" }
+  | { kind: "hidden" };
+
+const MONTH = /^(\d{4})-(\d{2})$/;
+
+/** "2026-10" as "Oct 2026", read on the UTC axis; anything else as given. */
+export function formatMonth(month: string): string {
+  const m = MONTH.exec(month);
+  if (!m) return month;
+  const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1));
+  if (isNaN(date.getTime())) return month;
+  return date.toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+/** The latest full months of spending, oldest first, each stacked by series. */
+export function planSpendingChart(insights: ScreenInsights | null): SpendingChart {
+  if (insights === null) return { kind: "data_problem" };
+  const view = sectionView(insights.monthlyFlow.months);
+  if (view.kind !== "value") return view;
+  if (view.value.length === 0) return { kind: "not_enough_history" };
+
+  const latest = view.value
+    .slice()
+    .sort((a, b) => (a.month < b.month ? -1 : a.month > b.month ? 1 : 0))
+    .slice(-SPENDING_CHART_MONTHS);
+
+  let scale = 0;
+  const totals = latest.map((row) => {
+    let total = 0;
+    for (let i = 0; i < SPENDING_SERIES.length; i++) total += row[SPENDING_SERIES[i].key];
+    scale = Math.max(scale, total);
+    return total;
+  });
+
+  const rows = latest.map((row, index): SpendingRow => {
+    const label = formatMonth(row.month);
+    const segments = SPENDING_SERIES.map(
+      (s): SpendingSegment => ({
+        key: s.key,
+        label: s.label,
+        cents: row[s.key],
+        percent: scale <= 0 ? 0 : (Math.max(0, row[s.key]) / scale) * 100,
+      })
+    );
+    return {
+      month: row.month,
+      label,
+      totalCents: totals[index],
+      total: formatCents(totals[index]),
+      segments,
+      bars: segments.filter((s) => s.cents > 0 && s.percent > 0),
+      srText: `${label}: ${segments.map((s) => `${s.label} ${formatCents(s.cents)}`).join(", ")}.`,
+    };
+  });
+  return { kind: "rows", rows };
+}
+
+// ---- the top line and the date ------------------------------------------------------
+
+function joinNames(names: string[]): string {
+  if (names.length === 1) return names[0];
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** The one line at the top: banks not read, else a data problem, else none. */
+export function planTopNote(
+  connections: ScreenSummaryResponse["connections"],
+  dataProblem: boolean
+): string | null {
+  const banks = banksNotRead(connections);
+  if (banks.length > 0) {
+    return `We couldn't read ${joinNames(banks)}, so parts of this page are missing.`;
+  }
+  return dataProblem ? PLAN_DATA_PROBLEM_NOTE : null;
+}
+
+/** The date the figures were read, on the browser's calendar. */
+export function formatAsOf(readAt: Date): string {
+  return `As of ${readAt.toLocaleDateString("en-US", { month: "long", day: "numeric" })}`;
+}
+
+// ---- the whole screen ---------------------------------------------------------------
+
+export type NetWorthView =
+  | {
+      kind: "total";
+      sentence: string;
+      own: CompositionSide;
+      owe: CompositionSide;
+      notCounted: string[];
+    }
+  | { kind: "lines"; lines: string[]; notCounted: string[] }
+  | { kind: "hidden"; notCounted: string[] };
+
+export interface PlanScreen {
+  asOf: string;
+  topNote: string | null;
+  netWorth: NetWorthView;
+  indicators: PlanIndicators;
+  chart: SpendingChart;
+}
+
+/** Everything the screen draws for one loaded answer. */
+export function planScreen(
+  answer: Extract<PlanSummaryAnswer, { kind: "loaded" }>,
+  readAt: Date
+): PlanScreen {
+  const { response, accounts, insights } = answer;
+  const indicators = planIndicators(insights);
+  const chart = planSpendingChart(insights);
+  const dataProblem = indicators.dataProblem || chart.kind === "data_problem";
+
+  const worth = planNetWorth(response.connections, accounts, response.summary);
+  let netWorth: NetWorthView;
+  if (worth.kind === "unavailable") {
+    netWorth = { kind: "lines", lines: [NET_WORTH_UNAVAILABLE], notCounted: [] };
+  } else {
+    const notCounted = worth.notCounted.map(notCountedLine);
+    if (worth.kind === "total") {
+      const sides = netWorthComposition(worth);
+      netWorth = {
+        kind: "total",
+        sentence: netWorthSentence(worth.netCents),
+        own: sides.own,
+        owe: sides.owe,
+        notCounted,
+      };
+    } else if (worth.kind === "missing") {
+      const lines = netWorthMissingLines(worth);
+      netWorth = lines.length > 0 ? { kind: "lines", lines, notCounted } : { kind: "hidden", notCounted };
+    } else {
+      netWorth = { kind: "hidden", notCounted };
+    }
+  }
+
+  return {
+    asOf: formatAsOf(readAt),
+    topNote: planTopNote(response.connections, dataProblem),
+    netWorth,
+    indicators,
+    chart,
+  };
+}
