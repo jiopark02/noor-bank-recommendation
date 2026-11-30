@@ -114,7 +114,7 @@ function response(
     s !== undefined
       ? s
       : summary({ showable: allRead, completeness: allRead ? "complete" : "unknown" });
-  return { success: true, connections, accounts: [], transactions: [], summary: computed };
+  return { success: true, connections, accounts: [], transactions: [], summary: computed, insights: null };
 }
 
 /** A summary that also carries data issues, as an engine reports them. The screens read none. */

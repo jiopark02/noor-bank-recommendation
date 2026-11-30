@@ -6,6 +6,7 @@ import {
   bankWindow,
   readBankData,
   runCashFlowEngine,
+  runCashFlowEngineWithInsights,
   toPackageInput,
   type EngineInputDates,
   type PlaidReadCalls,
@@ -18,6 +19,7 @@ import {
   recurringDateLine,
   safeToSpendHiddenReason,
   SCREEN_SUMMARY_FIELDS,
+  SUMMARY_INSIGHTS_FIELDS,
   SUMMARY_NEXT_ACTION_FIELDS,
   spendableCashTile,
   type BankView,
@@ -271,6 +273,116 @@ describe("adapter -> engine package -> summary", () => {
     expect(summary.safeToSpend.status).toBe(engineSafe.status);
     expect(summary.safeToSpend.amountCents).toBe(engineSafe.amountCents);
     expect(summary.cashFlow.incomeCents).toBe((answer.cashFlow as Record<string, unknown>).incomeCents);
+  });
+
+  // "insights". Red if: a field of the insights is read from another field of
+  // the engine's answer than the one it names, or the insights carry a field
+  // their list does not name.
+  it("each field of the insights is the engine's own value for it", async () => {
+    // oneBank's paychecks carry a detailed category the engine's table does
+    // not hold, so the engine counts no income over them and gives no monthly
+    // averages: the insights say there is nothing to average.
+    const plain = await readWith(oneBank());
+    const plainAnswer = analyzeCashFlow(toPackageInput(plain, DATES), {}) as unknown as Record<string, any>;
+    expect(plainAnswer.monthlyFinances).toMatchObject({ status: "unavailable", reason: "no_income" });
+    expect(runCashFlowEngineWithInsights(plain, DATES).insights!.monthlyFlow.average).toEqual({
+      value: null,
+      missing: "not_applicable",
+    });
+
+    // The same bank with paychecks the table holds, so every section has a
+    // value to compare, and one more grocery run 395 days back: the engine
+    // gives irregular income only over that much history. A gig payment of a
+    // different amount each month makes the months' irregular income differ,
+    // so its quartiles do too.
+    const daysBack = (d: number) => new Date(Date.UTC(2026, 10, 11) - d * 86400000).toISOString().slice(0, 10);
+    const oldest = daysBack(395);
+    const gigs: Acct[] = [];
+    for (let k = 0; k < 13; k++) {
+      gigs.push(txn(`a-gig-${k}`, "chk", -(100 + 37 * k), daysBack(15 + 30 * k), ["INCOME", "INCOME_GIG_ECONOMY"]));
+    }
+    const salaried = oneBank().map((s) => ({
+      ...s,
+      transactions: [
+        ...(s.transactions ?? []).map((t) =>
+          (t.personal_finance_category as { detailed: string }).detailed === "INCOME_WAGES"
+            ? { ...t, personal_finance_category: { primary: "INCOME", detailed: "INCOME_SALARY", version: "v2" } }
+            : t
+        ),
+        txn("a-food-oldest", "chk", 60, oldest, ["FOOD_AND_DRINK", "FOOD_AND_DRINK_GROCERIES"]),
+        ...gigs,
+      ],
+    }));
+    const read = await readWith(salaried);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Record<string, any>;
+    expect(insights).not.toBeNull();
+    expect(unlistedPaths(SUMMARY_INSIGHTS_FIELDS, insights, "insights")).toEqual([]);
+    const i = insights!;
+
+    expect(answer.spendingMonthly.status).toBe("available");
+    expect(i.monthlyFlow.months.value).toHaveLength(answer.spendingMonthly.value.length);
+    i.monthlyFlow.months.value!.forEach((row, n) => {
+      const engine = answer.spendingMonthly.value[n];
+      expect(row.month).toBe(engine.month);
+      expect(row.essentialCents).toBe(engine.essential);
+      expect(row.lumpyCents).toBe(engine.lumpy);
+      expect(row.discretionaryCents).toBe(engine.discretionary);
+      expect(row.debtPaymentsCents).toBe(engine.debtPayments);
+    });
+
+    expect(answer.monthlyFinances.status).toBe("available");
+    const average = i.monthlyFlow.average.value!;
+    const mf = answer.monthlyFinances.value;
+    expect(average.incomeCents).toBe(mf.incomeCents);
+    expect(average.spendingCents).toBe(mf.spendingCents);
+    expect(average.surplusCents).toBe(mf.surplusCents);
+    expect(average.savingsRateBp).toBe(mf.savingsRateBp);
+    expect(average.housingRatioBp).toBe(mf.housingRatioBp);
+    expect(average.debtPaymentRatioBp).toBe(mf.debtPaymentRatioBp);
+    expect(average.fixedCostRatioBp).toBe(mf.fixedCostRatioBp);
+    expect(average.months).toEqual(mf.months);
+
+    expect(answer.incomeMonthlyRegular.status).toBe("available");
+    expect(i.monthlyFlow.regularIncome).toEqual({
+      value: { monthlyCents: answer.incomeMonthlyRegular.value },
+      missing: null,
+    });
+
+    expect(answer.incomeIrregular.status).toBe("available");
+    const engineIrregular = answer.incomeIrregular.value;
+    // Three different quartiles, so a field read from the wrong one shows.
+    expect(new Set([engineIrregular.p25, engineIrregular.median, engineIrregular.p75]).size).toBe(3);
+    expect(i.monthlyFlow.irregularIncome).toEqual({
+      value: {
+        lowCents: engineIrregular.p25,
+        midCents: engineIrregular.median,
+        highCents: engineIrregular.p75,
+        months: engineIrregular.months,
+      },
+      missing: null,
+    });
+
+    expect(i.cardInterest.value!.map((c) => c.accountId)).toEqual(
+      answer.adviceInputs.cardInterest.map((c: { accountId: string }) => c.accountId)
+    );
+    i.cardInterest.value!.forEach((card, n) => {
+      const engine = answer.adviceInputs.cardInterest[n];
+      expect(card.interestCents).toBe(engine.interestCents);
+      expect(card.months).toEqual(engine.months);
+    });
+
+    // This read has no savings account: the engine says so, and the fund is
+    // not applicable rather than a balance of 0.
+    expect(
+      answer.emergencyFund.dataIssues.map((d: { reason: string }) => d.reason)
+    ).toContain("no_savings_account");
+    expect(i.emergencyFund).toEqual({ value: null, missing: "not_applicable" });
+
+    const leftOut = i.leftOut.value!;
+    expect(leftOut.transfers).toEqual(answer.cashFlow.excluded.betweenAccounts);
+    expect(leftOut.cardPayments).toEqual(answer.cashFlow.excluded.cardPayments);
+    expect(leftOut.refundsCents).toBe(answer.cashFlow.refundsCents);
   });
 
   // "installed". Red if: node_modules holds another version than package.json

@@ -794,3 +794,392 @@ describe("POST /api/finance/summary — the engine refuses or answers oddly", ()
     expect(errorLines()).toEqual(["[finance-summary] engine_output_unexpected"]);
   });
 });
+
+/*
+ * The insights, read from the same engine answer as the summary.
+ *
+ * Mutations that turn this block red:
+ *   - an engine indicator, or any field of one, sent as it came  -> "nothing of the engine's own"
+ *   - an engine reason sent as a section's missing reason        -> "nothing of the engine's own"
+ *   - a stream id, or an account id other than a card's, sent    -> "only card account ids"
+ *   - a section that cannot be read failing the summary, or sent
+ *     as anything but a data problem                             -> "a section that cannot be read"
+ *   - insights that cannot be built failing the summary, logged
+ *     with one line for both causes, or with anything of the
+ *     error beyond its name                                      -> "whose building throws", "do not fit"
+ *   - a section sent with a value while a bank was not read      -> "one bank was not read"
+ *   - the engine run a second time for the insights              -> "one engine run"
+ *   - a key added to the summary, or the insights put inside it  -> "the summary as it was"
+ */
+describe("POST /api/finance/summary — the insights", () => {
+  const ENGINE_WORDS =
+    /status|reason|minHistoryDays|p25|median|p75|excluded|betweenAccounts|spendingMonthly|incomeIrregular|incomeMonthlyRegular|adviceInputs|insufficient_history|history_incomplete|no_income|card_interest_history_short|streamId/;
+  const APP_MISSING = ["not_enough_history", "data_problem", "not_applicable"];
+
+  function clearLogs(): void {
+    for (const method of [console.log, console.warn, console.error]) {
+      (method as unknown as { mockClear: () => void }).mockClear();
+    }
+  }
+
+  function logged(): string[] {
+    const lines: string[] = [];
+    for (const method of [console.log, console.warn, console.error]) {
+      const calls = (method as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+      for (const call of calls) lines.push(call.map(String).join(" "));
+    }
+    return lines;
+  }
+
+  async function real() {
+    return vi.importActual<typeof import("@sungwon0162/cf-engine")>("@sungwon0162/cf-engine");
+  }
+
+  /** The engine's real answer to the default read. */
+  async function realAnswer(): Promise<Record<string, any>> {
+    state.engineAnswer = undefined;
+    state.engineInputs = [];
+    await post();
+    const engine = await real();
+    return JSON.parse(
+      JSON.stringify(engine.analyzeCashFlow(state.engineInputs[0] as never, {}))
+    ) as Record<string, any>;
+  }
+
+  /**
+   * The engine's real answer to the input the route built, with a year of
+   * history on its checking account and a card added, so every section the
+   * history decides has a value to send.
+   */
+  async function yearAnswer(): Promise<Record<string, any>> {
+    state.engineAnswer = undefined;
+    state.engineInputs = [];
+    await post();
+    const input = JSON.parse(JSON.stringify(state.engineInputs[0])) as Record<string, any>;
+    const end = Date.parse(`${input.today}T00:00:00Z`);
+    const day = (d: number) => new Date(end - d * 86400000).toISOString().slice(0, 10);
+    const t = (id: string, accountId: string, amountCents: number, d: number, pfc: [string, string]) => ({
+      transactionId: id,
+      accountId,
+      amountCents,
+      currency: "USD",
+      date: day(d),
+      pending: false,
+      pfcPrimary: pfc[0],
+      pfcDetailed: pfc[1],
+      legacyCategory: [],
+      merchantEntityId: null,
+    });
+    const transactions: Array<Record<string, unknown>> = [];
+    for (let d = 0; d < 390; d += 7) {
+      transactions.push(t(`food-${d}`, "chk-1", 6000, d, ["FOOD_AND_DRINK", "FOOD_AND_DRINK_GROCERIES"]));
+      if (d % 14 === 0) {
+        transactions.push(t(`pay-${d}`, "chk-1", -150000, d, ["INCOME", "INCOME_SALARY"]));
+      }
+    }
+    for (let d = 5; d < 390; d += 30) {
+      transactions.push(t(`int-${d}`, "card-1", 1500, d, ["BANK_FEES", "BANK_FEES_INTEREST_CHARGE"]));
+      transactions.push(t(`cardpay-${d}`, "chk-1", 20000, d, ["LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"]));
+      transactions.push(t(`move-${d}`, "chk-1", 10000, d, ["TRANSFER_OUT", "TRANSFER_OUT_SAVINGS"]));
+    }
+    input.transactions = transactions;
+    input.accounts.push({
+      accountId: "card-1",
+      type: "credit",
+      subtype: "credit card",
+      currentCents: 30000,
+      availableCents: null,
+      limitCents: 200000,
+      currency: "USD",
+      balanceAsOf: null,
+      duplicateKey: null,
+      connectionKey: input.accounts[0].connectionKey,
+    });
+    input.connections[0].earliestTransactionDate = day(385);
+    const engine = await real();
+    return JSON.parse(JSON.stringify(engine.analyzeCashFlow(input as never, {}))) as Record<string, any>;
+  }
+
+  /** Every [path, value] under a key in `node`, at any depth. */
+  function entries(node: unknown, at = "insights"): Array<[string, unknown]> {
+    if (Array.isArray(node)) return node.flatMap((v, i) => entries(v, `${at}[${i}]`));
+    if (node === null || typeof node !== "object") return [];
+    const out: Array<[string, unknown]> = [];
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      out.push([`${at}.${key}`, value]);
+      out.push(...entries(value, `${at}.${key}`));
+    }
+    return out;
+  }
+
+  it("sends nothing of the engine's own: no field name, indicator or reason of it", async () => {
+    const answer = await yearAnswer();
+    // The answer has the history to give these sections values, so anything
+    // passed on as it came would show below.
+    expect(answer.spendingMonthly.status).toBe("available");
+    expect(answer.monthlyFinances.status).toBe("available");
+    expect(answer.adviceInputs.cardInterest).toHaveLength(1);
+    state.engineAnswer = answer;
+    state.engineInputs = [];
+    const res = await post();
+    expect(res.status).toBe(200);
+    const insights = res.json.insights;
+    expect(insights.monthlyFlow.months.value.length).toBeGreaterThan(0);
+    expect(insights.monthlyFlow.average.missing).toBeNull();
+    expect(insights.cardInterest.value).toHaveLength(1);
+    expect(JSON.stringify(insights)).not.toMatch(ENGINE_WORDS);
+    // Every missing reason is one of the app's own.
+    for (const [path, value] of entries(insights)) {
+      if (/\.(missing|monthsMissing)$/.test(path) && value !== null) {
+        expect(APP_MISSING, path).toContain(value);
+      }
+    }
+    // The checks the response already holds, over the whole body with the insights in it.
+    expect(res.text).not.toContain(PLAINTEXT);
+    expect(res.text).not.toContain(CIPHERTEXT);
+    expect(res.text).not.toMatch(/duplicateKey|connectionKey|[0-9a-f]{64}/);
+    expect(res.text).not.toMatch(/inputHash|schemaVersion|movableAmount|dataIssues/);
+    expect(res.text).not.toMatch(/advice|monthlyFinances|specVersions|provenance|cashBalance\b/);
+  });
+
+  it("sends only the app's missing reasons for the default read too", async () => {
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.json.insights.monthlyFlow.months).toEqual({ value: null, missing: "not_enough_history" });
+    expect(JSON.stringify(res.json.insights)).not.toMatch(ENGINE_WORDS);
+    for (const [path, value] of entries(res.json.insights)) {
+      if (/\.(missing|monthsMissing)$/.test(path) && value !== null) {
+        expect(APP_MISSING, path).toContain(value);
+      }
+    }
+  });
+
+  it("carries only card account ids, and only on the cards' interest", async () => {
+    state.engineAnswer = await yearAnswer();
+    // One recurring deposit on the checking account, for this request only, so
+    // the deposits section has a value that an id could ride along with.
+    const { plaidClient } = await import("@/lib/plaid");
+    const recurring = vi.spyOn(plaidClient, "transactionsRecurringGet").mockImplementation(
+      async () =>
+        ({
+          data: {
+            outflow_streams: [],
+            inflow_streams: [
+              {
+                stream_id: "dep-1",
+                account_id: "chk-1",
+                description: "Payroll",
+                merchant_name: "Employer",
+                last_date: "2026-10-28",
+                predicted_next_date: "2026-11-28",
+                frequency: "MONTHLY",
+                transaction_ids: [],
+                average_amount: { amount: -2500, iso_currency_code: "USD", unofficial_currency_code: null },
+                last_amount: { amount: -2500, iso_currency_code: "USD", unofficial_currency_code: null },
+                is_active: true,
+                status: "MATURE",
+                personal_finance_category: { primary: "INCOME", detailed: "INCOME_SALARY" },
+              },
+            ],
+          },
+        }) as never
+    );
+    try {
+      const res = await post();
+      expect(res.status).toBe(200);
+      expect(res.json.insights.recurringDeposits.value).toHaveLength(1);
+      const ids = entries(res.json.insights).filter(([path]) => /id$/i.test(path));
+      expect(ids).toEqual([["insights.cardInterest.value[0].accountId", "card-1"]]);
+      expect(JSON.stringify(res.json.insights)).not.toMatch(/chk-1|item-1|food-|pay-|int-|cardpay-|move-|dep-1/);
+    } finally {
+      recurring.mockRestore();
+    }
+  });
+
+  it("a section that cannot be read is a data problem, and the figures and the other sections are sent as they are", async () => {
+    const good = await post();
+    expect(good.status).toBe(200);
+    type Answer = Record<string, any>;
+    const broken: Array<[string, (answer: Answer) => void, string]> = [
+      ["no spendingMonthly", (a) => delete a.spendingMonthly, "monthlyFlow.months"],
+      ["spendingMonthly a string", (a) => (a.spendingMonthly = "rows"), "monthlyFlow.months"],
+      [
+        "a month row with an amount as a string",
+        (a) =>
+          (a.spendingMonthly = {
+            status: "available",
+            value: [{ month: "2026-10", essential: "1", lumpy: 0, discretionary: 0, debtPayments: 0 }],
+            assumptions: [],
+            dataIssues: [],
+          }),
+        "monthlyFlow.months",
+      ],
+      ["an unknown status", (a) => (a.monthlyFinances = { ...a.monthlyFinances, status: "brand_new" }), "monthlyFlow.average"],
+      ["no adviceInputs", (a) => delete a.adviceInputs, "cardInterest"],
+      ["emergencyFund without its issues", (a) => (a.emergencyFund = { ...a.emergencyFund, dataIssues: null }), "emergencyFund"],
+      ["the cash flow without its exclusions", (a) => delete a.cashFlow.excluded, "leftOut"],
+    ];
+    const at = (insights: Answer, path: string) =>
+      path.split(".").reduce((node: Answer, key) => node[key], insights);
+    const without = (insights: Answer, path: string) => {
+      const copy = JSON.parse(JSON.stringify(insights)) as Answer;
+      const keys = path.split(".");
+      const last = keys.pop() as string;
+      delete keys.reduce((node: Answer, key) => node[key], copy)[last];
+      return copy;
+    };
+    for (const [name, change, section] of broken) {
+      const answer = await realAnswer();
+      change(answer);
+      state.engineAnswer = answer;
+      clearLogs();
+      const res = await post();
+      expect(res.status, name).toBe(200);
+      expect(res.json.summary, name).toEqual(good.json.summary);
+      expect(at(res.json.insights, section), name).toEqual({ value: null, missing: "data_problem" });
+      expect(without(res.json.insights, section), name).toEqual(without(good.json.insights, section));
+      const about = logged().filter((line) => line.indexOf("insight") >= 0);
+      expect(about, name).toEqual([`[finance-engine] insight=${section} unreadable`]);
+      expect(res.text, name).not.toMatch(/brand_new|"rows"/);
+    }
+  });
+
+  it("insights whose building throws are null, logged as one line with the error's name only, and the figures are sent as they are", async () => {
+    const good = await post();
+    expect(good.status).toBe(200);
+    expect(good.json.insights).not.toBeNull();
+    const thrown: Array<[string, unknown, string]> = [
+      ["a RangeError", new RangeError("150000 on chk-1"), "RangeError"],
+      ["an error named outside letters", Object.assign(new Error("150000"), { name: "Bad name 150000" }), "other"],
+      ["a name longer than 40 letters", Object.assign(new Error("150000"), { name: "E".repeat(41) }), "other"],
+      ["a string", "150000 on chk-1", "other"],
+      [
+        "an object whose name throws when read",
+        {
+          get name(): string {
+            throw new Error("150000 on chk-1");
+          },
+        },
+        "other",
+      ],
+      ["null", null, "other"],
+      // A function's own name is letters only; it is still not read.
+      ["a function", function Named() {}, "other"],
+      ["a number", 150000, "other"],
+    ];
+    for (const [name, error, code] of thrown) {
+      const answer = await realAnswer();
+      Object.defineProperty(answer, "incomeIrregular", {
+        enumerable: true,
+        get() {
+          throw error;
+        },
+      });
+      state.engineAnswer = answer;
+      clearLogs();
+      const res = await post();
+      expect(res.status, name).toBe(200);
+      expect(res.json.insights, name).toBeNull();
+      expect(res.json.summary, name).toEqual(good.json.summary);
+      const lines = logged().filter((line) => line.indexOf("[finance-engine]") >= 0);
+      expect(lines, name).toEqual([`[finance-engine] insights=unreadable cause=threw error=${code}`]);
+      expect(logged().join("\n"), name).not.toMatch(/150000|chk-1|Bad name|EEEEE/);
+    }
+  });
+
+  it("insights that do not fit their field list are null, logged as one line, and the figures are sent as they are", async () => {
+    const good = await post();
+    expect(good.status).toBe(200);
+    expect(good.json.insights.leftOut.missing).toBeNull();
+    // The route's own modules again, with one field of the list asking for
+    // another type than the one built, so the whole check fails.
+    vi.resetModules();
+    vi.doMock("@/lib/bankSummaryView", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("../bankSummaryView")>();
+      const fields = JSON.parse(JSON.stringify(actual.SUMMARY_INSIGHTS_FIELDS));
+      fields.leftOut.value.orNull.refundsCents = "string";
+      return { ...actual, SUMMARY_INSIGHTS_FIELDS: fields };
+    });
+    try {
+      clearLogs();
+      const res = await post();
+      expect(res.status).toBe(200);
+      expect(res.json.insights).toBeNull();
+      expect(res.json.summary).toEqual(good.json.summary);
+      const lines = logged().filter((line) => line.indexOf("[finance-engine]") >= 0);
+      expect(lines).toEqual(["[finance-engine] insights=unreadable cause=shape"]);
+    } finally {
+      vi.doUnmock("@/lib/bankSummaryView");
+      vi.resetModules();
+    }
+  });
+
+  it("is built from one engine run per request", async () => {
+    state.engineInputs = [];
+    await post();
+    expect(state.engineInputs).toHaveLength(1);
+    state.engineInputs = [];
+    await post({ includeTransactions: true });
+    expect(state.engineInputs).toHaveLength(1);
+  });
+
+  it("sits beside the summary, and leaves the summary as it was", async () => {
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.json).sort()).toEqual(["accounts", "connections", "insights", "success", "summary"]);
+    expect(Object.keys(res.json.summary).sort()).toEqual([
+      "cashBalanceCents",
+      "cashFlow",
+      "coverage",
+      "creditUtilization",
+      "nextAction",
+      "recurring",
+      "safeToSpend",
+    ]);
+    expect(res.json.summary).not.toHaveProperty("insights");
+  });
+
+  it("while one bank was not read, every section is a data problem and the cash total is held back", async () => {
+    const whole = await post();
+    expect(whole.status).toBe(200);
+    expect(whole.json.insights.leftOut.missing).toBeNull();
+    state.connections = [conn(1), conn(2)];
+    state.failItems = { "item-2": "ITEM_LOGIN_REQUIRED" };
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.json.connections.map((c: { status: string }) => c.status)).toEqual(["ok", "login_required"]);
+    expect(res.json.summary.cashBalanceCents).toBeNull();
+    const insights = res.json.insights;
+    for (const section of [
+      insights.monthlyFlow.months,
+      insights.monthlyFlow.average,
+      insights.monthlyFlow.regularIncome,
+      insights.monthlyFlow.irregularIncome,
+      insights.emergencyFund,
+      insights.cardInterest,
+      insights.recurringDeposits,
+      insights.leftOut,
+    ]) {
+      expect(section).toEqual({ value: null, missing: "data_problem" });
+    }
+  });
+
+  it("is null when no bank was read", async () => {
+    state.connections = [conn(1)];
+    state.failItems = { "item-1": "ITEM_LOGIN_REQUIRED" };
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.json.summary).toBeNull();
+    expect(res.json.insights).toBeNull();
+    expect(state.engineInputs).toHaveLength(0);
+  });
+
+  it("writes no figure, reason or id to the log", async () => {
+    state.engineAnswer = await yearAnswer();
+    clearLogs();
+    const res = await post();
+    expect(res.status).toBe(200);
+    const text = logged().join("\n");
+    expect(text).not.toMatch(/insight|card-1|150000|insufficient_history|not_enough_history|data_problem/);
+  });
+});

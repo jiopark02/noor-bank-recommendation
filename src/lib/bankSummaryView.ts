@@ -37,6 +37,7 @@ import type {
   BankConnectionStatus,
   DisplayTransaction,
   FinanceSummaryResponse,
+  RouteInsights,
 } from "./plaidEngineAdapter";
 import { relinkNoticeMessage, type RelinkNotice } from "./relinkNotice";
 
@@ -601,6 +602,155 @@ export const SUMMARY_NEXT_ACTION_FIELDS = {
 
 export type ScreenNextAction = FieldsOf<typeof SUMMARY_NEXT_ACTION_FIELDS>;
 
+/**
+ * Why a section of the summary's insights has no value:
+ *   not_enough_history - the banks have not sent enough history yet;
+ *   data_problem       - what the banks sent could not be used as it is
+ *                        (an incomplete read, or an answer that could not be
+ *                        read). When a bank was not read, every section is a
+ *                        data problem, so no section carries the figures of
+ *                        the remaining banks as if they were the whole;
+ *   not_applicable     - every bank was read, and the section has nothing of
+ *                        its own kind to show.
+ */
+export const INSIGHT_MISSING = ["not_enough_history", "data_problem", "not_applicable"] as const;
+export type InsightMissing = (typeof INSIGHT_MISSING)[number];
+
+/** How often a recurring deposit arrives, as Plaid reports it. */
+export const INSIGHT_FREQUENCIES = [
+  "WEEKLY",
+  "BIWEEKLY",
+  "SEMI_MONTHLY",
+  "MONTHLY",
+  "ANNUALLY",
+  "UNKNOWN",
+] as const;
+
+const INSIGHT_MISSING_FIELD = { orNull: { oneOf: INSIGHT_MISSING } } as const;
+const MONTH_LIST = { listOf: "string" } as const;
+const COUNT_CENTS = { count: "number", cents: "number" } as const;
+
+/**
+ * The `insights` field of a summary body: figures read from the same engine
+ * answer as the summary, grouped by section. Every section has the same shape, `{ value, missing }`,
+ * and exactly one of the two is null; when a bank was not read, every section
+ * has no value (InsightMissing). Amounts are integer cents (USD), ratios
+ * basis points written `…Bp`, months "YYYY-MM". Checked apart from
+ * SUMMARY_RESPONSE_FIELDS, like the transaction list: a bad section must not
+ * fail the figures.
+ */
+export const SUMMARY_INSIGHTS_FIELDS = {
+  monthlyFlow: {
+    // One row per full calendar month counted.
+    months: {
+      value: {
+        orNull: {
+          listOf: {
+            month: "string",
+            essentialCents: "number",
+            lumpyCents: "number",
+            discretionaryCents: "number",
+            debtPaymentsCents: "number",
+          },
+        },
+      },
+      missing: INSIGHT_MISSING_FIELD,
+    },
+    // Monthly averages over the months listed in it.
+    average: {
+      value: {
+        orNull: {
+          incomeCents: "number",
+          spendingCents: "number",
+          surplusCents: "number",
+          savingsRateBp: "number",
+          housingRatioBp: "number",
+          debtPaymentRatioBp: "number",
+          fixedCostRatioBp: "number|null",
+          months: MONTH_LIST,
+        },
+      },
+      missing: INSIGHT_MISSING_FIELD,
+    },
+    // Income from recurring deposits the bank reports as regular, per month.
+    regularIncome: {
+      value: { orNull: { monthlyCents: "number" } },
+      missing: INSIGHT_MISSING_FIELD,
+    },
+    // Income outside those deposits, per month: the lower quartile, the
+    // median and the upper quartile over the months listed.
+    irregularIncome: {
+      value: {
+        orNull: {
+          lowCents: "number",
+          midCents: "number",
+          highCents: "number",
+          months: MONTH_LIST,
+        },
+      },
+      missing: INSIGHT_MISSING_FIELD,
+    },
+  },
+  // Savings balances, and how many months of essential spending they cover,
+  // times 100. Exactly one of monthsCoveredTimes100 and monthsMissing is null.
+  emergencyFund: {
+    value: {
+      orNull: {
+        currentCents: "number",
+        monthsCoveredTimes100: "number|null",
+        monthsMissing: INSIGHT_MISSING_FIELD,
+      },
+    },
+    missing: INSIGHT_MISSING_FIELD,
+  },
+  // Interest charged on each card over the last three full months. accountId
+  // is the card's accountId in the body's accounts. Exactly one of
+  // interestCents and missing is null on each card.
+  cardInterest: {
+    value: {
+      orNull: {
+        listOf: {
+          accountId: "string",
+          interestCents: "number|null",
+          months: MONTH_LIST,
+          missing: INSIGHT_MISSING_FIELD,
+        },
+      },
+    },
+    missing: INSIGHT_MISSING_FIELD,
+  },
+  // Recurring deposits the engine counts toward regular income: mature,
+  // active and of a known frequency. name is null when the bank gave
+  // the deposit no name; amountCents is positive, or null when not known in
+  // US dollars.
+  recurringDeposits: {
+    value: {
+      orNull: {
+        listOf: {
+          name: "string|null",
+          frequency: { oneOf: INSIGHT_FREQUENCIES },
+          amountCents: "number|null",
+        },
+      },
+    },
+    missing: INSIGHT_MISSING_FIELD,
+  },
+  // What the cash flow of the display window leaves out: money moved under a
+  // transfer category, card payments, and refunds.
+  leftOut: {
+    value: {
+      orNull: {
+        transfers: COUNT_CENTS,
+        cardPayments: COUNT_CENTS,
+        refundsCents: "number",
+      },
+    },
+    missing: INSIGHT_MISSING_FIELD,
+  },
+} as const;
+
+export type ScreenInsights = FieldsOf<typeof SUMMARY_INSIGHTS_FIELDS>;
+
 export type ScreenSummaryResponse = FieldsOf<typeof SUMMARY_RESPONSE_FIELDS>;
 /** The engine's part of a summary, as the screens read it. */
 export type EngineSummaryFields = FieldsOf<typeof ENGINE_SUMMARY_FIELDS>;
@@ -623,6 +773,14 @@ export type RouteNextActionSatisfiesScreenFields = Holds<
     ? true
     : false
 >;
+
+/** Compile-time only: the insights the route builds fit their field list. */
+export type RouteInsightsSatisfyScreenFields = Holds<
+  [RouteInsights] extends [ScreenInsights] ? true : false
+>;
+
+/** Compile-time only: no part of the insights the route builds is `any`. */
+export type RouteInsightsHaveNoAny = Holds<NoAnyDeep<RouteInsights>>;
 
 /** True only for `any`. */
 export type IsAny<T> = 0 extends 1 & T ? true : false;
@@ -778,6 +936,54 @@ export function parseSummaryNextAction(body: unknown): ScreenNextAction | null {
   if (next === null || next === undefined) return null;
   const picked = pickFields(SUMMARY_NEXT_ACTION_FIELDS, next);
   return picked.ok ? (picked.value as ScreenNextAction) : null;
+}
+
+/** Exactly one of a value and the reason it is missing is null. */
+function oneOfTwoNull(value: unknown, missing: unknown): boolean {
+  return (value === null) !== (missing === null);
+}
+
+/** Every section, and every pair inside one, has exactly one of its two null. */
+function insightsPairsHold(insights: ScreenInsights): boolean {
+  const flow = insights.monthlyFlow;
+  const sections: Array<{ value: unknown; missing: unknown }> = [
+    flow.months,
+    flow.average,
+    flow.regularIncome,
+    flow.irregularIncome,
+    insights.emergencyFund,
+    insights.cardInterest,
+    insights.recurringDeposits,
+    insights.leftOut,
+  ];
+  for (let i = 0; i < sections.length; i++) {
+    if (!oneOfTwoNull(sections[i].value, sections[i].missing)) return false;
+  }
+  const fund = insights.emergencyFund.value;
+  if (fund !== null && !oneOfTwoNull(fund.monthsCoveredTimes100, fund.monthsMissing)) return false;
+  const cards = insights.cardInterest.value;
+  if (cards !== null) {
+    for (let i = 0; i < cards.length; i++) {
+      if (!oneOfTwoNull(cards[i].interestCents, cards[i].missing)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The insights a summary body carries, or null when it carries none, or when
+ * any part of them has a missing or wrongly typed field, or a value and its
+ * missing reason that are both null or both set. Only the listed fields are
+ * returned. null never changes how the figures are read.
+ */
+export function parseSummaryInsights(body: unknown): ScreenInsights | null {
+  if (!isRecord(body)) return null;
+  const raw = body.insights;
+  if (raw === null || raw === undefined) return null;
+  const picked = pickFields(SUMMARY_INSIGHTS_FIELDS, raw);
+  if (!picked.ok) return null;
+  const insights = picked.value as ScreenInsights;
+  return insightsPairsHold(insights) ? insights : null;
 }
 
 /** Shown in place of the transaction list when the list could not be read. */
