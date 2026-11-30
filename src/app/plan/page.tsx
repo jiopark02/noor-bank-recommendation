@@ -82,7 +82,7 @@ export default function PlanPage() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-white">
         <motion.div
-          className="w-8 h-8 border-2 border-gray-200 border-t-black rounded-full"
+          className="w-8 h-8 border-2 border-ui-line border-t-ui-ink rounded-full"
           animate={{ rotate: 360 }}
           transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
         />
@@ -93,8 +93,8 @@ export default function PlanPage() {
   return (
     <div className="min-h-screen bg-white">
       <Header />
-      <main className="max-w-2xl mx-auto px-6 py-8">
-        <h1 className="text-2xl font-semibold text-black tracking-tight">Plan</h1>
+      <main className="max-w-2xl mx-auto px-[22px] py-8">
+        <h1 className="font-display text-[30px] text-ui-ink">Plan</h1>
       </main>
       <BottomNav />
     </div>
