@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { protectedPrefixesFromMiddleware } from "./protectedPrefixSource";
 
 /**
  * src/middleware.ts sends a request with no Supabase session to /login on the
@@ -14,10 +15,16 @@ import { NextRequest } from "next/server";
  * The real middleware runs on real NextRequests that carry no cookies, with a
  * Supabase URL nothing listens on. fetch is stubbed to throw, so nothing leaves
  * the process; with no session getUser() resolves to no user either way.
+ *
+ * The list below is held equal to the middleware's own list (read from its
+ * source), and robots.test.ts holds robots.ts equal to the same list, so the
+ * three cannot drift apart. "/planning" begins with the letters of "/plan" and
+ * must pass through: a prefix protects itself and the paths under it, not
+ * every path that starts with the same letters.
  */
 
-const PROTECTED = ["/dashboard", "/money", "/settings", "/chat", "/admin"];
-const UNPROTECTED = ["/jobs", "/banking", "/housing", "/funding", "/forum", "/deals"];
+const PROTECTED = ["/dashboard", "/money", "/settings", "/chat", "/admin", "/plan"];
+const UNPROTECTED = ["/jobs", "/banking", "/housing", "/funding", "/forum", "/deals", "/planning"];
 
 const ENV_KEYS = ["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "DEMO_DOMAIN"] as const;
 let savedEnv: Record<string, string | undefined> = {};
@@ -50,6 +57,12 @@ afterEach(() => {
   }
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("the protected list here is the middleware's list", () => {
+  it("names the same prefixes as PROTECTED_PREFIXES in middleware.ts", () => {
+    expect([...PROTECTED].sort()).toEqual([...protectedPrefixesFromMiddleware()].sort());
+  });
 });
 
 describe("protected prefixes redirect a request with no session to /login", () => {

@@ -16,6 +16,7 @@ const SIGNED_IN_PREFIXES = [
   "/settings",
   "/chat",
   "/admin",
+  "/plan",
 ] as const;
 
 export default function robots(): MetadataRoute.Robots {

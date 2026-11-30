@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import robots from "../../app/robots";
+import { protectedPrefixesFromMiddleware } from "./protectedPrefixSource";
 
 /**
  * /robots.txt (src/app/robots.ts) keeps the API and the signed-in app screens
@@ -9,45 +8,16 @@ import robots from "../../app/robots";
  *
  * The answer is produced by running the real function. The signed-in prefixes
  * are read from the middleware's PROTECTED_PREFIXES source text, so a prefix
- * added to the middleware and not to robots.ts turns R2 red.
+ * added to or removed from one list and not the other turns R2 red.
  *
  * Mutations and the tests each one turns red:
  *   "/api/" removed from disallow                 -> R1, R4
  *   a signed-in prefix removed from disallow      -> R2, R4
+ *   a prefix disallowed that the middleware does
+ *     not protect, or the reverse                 -> R2
  *   "/" disallowed, or allow removed              -> R3, R4
  *   a sitemap line added                          -> R4
  */
-
-const MIDDLEWARE = "../../middleware.ts";
-
-function protectedPrefixesFromMiddleware(): string[] {
-  const source = readFileSync(
-    fileURLToPath(new URL(MIDDLEWARE, import.meta.url)),
-    "utf8"
-  );
-  const match = /const PROTECTED_PREFIXES = \[([^\]]*)\]/.exec(source);
-  if (!match) {
-    throw new Error(
-      "middleware.ts: no `const PROTECTED_PREFIXES = [...]` found. It was " +
-        "renamed or moved; re-point this probe."
-    );
-  }
-  const prefixes = match[1]
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0)
-    .map((entry) => {
-      const quoted = /^"([^"]+)"$/.exec(entry);
-      if (!quoted) {
-        throw new Error(`middleware.ts: unexpected PROTECTED_PREFIXES entry ${entry}`);
-      }
-      return quoted[1];
-    });
-  if (prefixes.length === 0) {
-    throw new Error("middleware.ts: PROTECTED_PREFIXES read as empty");
-  }
-  return prefixes;
-}
 
 function onlyRule() {
   const answer = robots();
@@ -72,12 +42,14 @@ describe("robots.txt", () => {
     expect(disallowList()).toContain("/api/");
   });
 
-  it("R2 disallows every signed-in prefix the middleware protects", () => {
+  it("R2 disallows exactly the signed-in prefixes the middleware protects, besides /api/", () => {
     const prefixes = protectedPrefixesFromMiddleware();
     for (const prefix of prefixes) {
       expect(disallowList()).toContain(prefix);
       expect(isDisallowed(`${prefix}/anything`)).toBe(true);
     }
+    const signedIn = disallowList().filter((value) => value !== "/api/");
+    expect([...signedIn].sort()).toEqual([...prefixes].sort());
   });
 
   it("R3 leaves the public pages crawlable", () => {
@@ -104,7 +76,7 @@ describe("robots.txt", () => {
         {
           userAgent: "*",
           allow: "/",
-          disallow: ["/api/", "/dashboard", "/money", "/settings", "/chat", "/admin"],
+          disallow: ["/api/", "/dashboard", "/money", "/settings", "/chat", "/admin", "/plan"],
         },
       ],
     });
