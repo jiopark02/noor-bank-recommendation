@@ -192,7 +192,8 @@ export type SessionReadLabel =
   | "plaid-connect"
   | "household-mount"
   | "household-accept"
-  | "plan-mount";
+  | "plan-mount"
+  | "settings-mount";
 
 type SessionReadLogFields = {
   label: SessionReadLabel;

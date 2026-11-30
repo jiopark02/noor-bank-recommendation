@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
- * Source probe: /money, /chat and /plan read the session the way the dashboard does
+ * Source probe: /money, /chat, /plan and /settings read the session the way the dashboard does
  * (sessionFlowWiring.test.ts holds the dashboard), and the dashboard replaces a
  * cached user id that names another user. The decisions are executed in
  * protectedMount.test.ts. A page cannot be executed here (no DOM), so what the
@@ -41,11 +41,13 @@ const MONEY = flat(code(read("../../app/money/page.tsx")));
 const CHAT = flat(code(read("../../app/chat/page.tsx")));
 const DASHBOARD = flat(code(read("../../app/dashboard/page.tsx")));
 const PLAN = flat(code(read("../../app/plan/page.tsx")));
+const SETTINGS = flat(code(read("../../app/settings/page.tsx")));
 
 describe.each([
   ["money", MONEY, "money-mount", "() => cancelled"],
   ["chat", CHAT, "chat-mount", "() => !isMounted"],
   ["plan", PLAN, "plan-mount", "() => cancelled"],
+  ["settings", SETTINGS, "settings-mount", "() => cancelled"],
 ])("%s mount", (_name, page, label, cancelled) => {
   it("reads through readSession with retries, not getSessionSafe", () => {
     expect(page).not.toContain("getSessionSafe");
@@ -91,6 +93,22 @@ describe("plan screen", () => {
 
   it("keeps the bottom nav last in its flow", () => {
     expect(PLAN).toMatch(/<BottomNav \/> <\/div> \); }\s*$/);
+  });
+});
+
+describe("settings screen", () => {
+  it("draws only a spinner until the session is confirmed", () => {
+    const confirmed = SETTINGS.indexOf("setSessionChecked(true);");
+    expect(confirmed).toBeGreaterThan(SETTINGS.indexOf('if (action === "show-delayed"'));
+    const gate = SETTINGS.indexOf("if (!sessionChecked) {");
+    expect(gate).toBeGreaterThan(-1);
+    const main = SETTINGS.indexOf('<div className="min-h-screen pb-28"');
+    expect(main).toBeGreaterThan(gate);
+    expect(SETTINGS.indexOf("{fullName ||")).toBeGreaterThan(gate);
+  });
+
+  it("keeps the bottom nav last in its flow", () => {
+    expect(SETTINGS).toMatch(/<BottomNav \/> <\/div> \); }\s*$/);
   });
 });
 
