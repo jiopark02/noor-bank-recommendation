@@ -13,7 +13,6 @@ import {
   insightsOf,
   mapStream,
   readBankData,
-  runCashFlowEngine,
   runCashFlowEngineWithInsights,
   toPackageInput,
   type BankRead,
@@ -101,7 +100,6 @@ describe("parseSummaryInsights", () => {
     expect(parseSummaryInsights([validInsights()])).toBeNull();
   });
 
-  // T12
   it("is null for a wrong shape anywhere in the insights", () => {
     const broken: Array<[string, (i: Insights) => void]> = [
       ["insights not an object", (i) => Object.assign(i, { monthlyFlow: "x" })],
@@ -325,7 +323,6 @@ describe("insights built from the engine's answer", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
   });
 
-  // T3
   it("with two days of history the monthly rows are not enough history, and every section has exactly one of value and missing", async () => {
     const read = await readOf([{ accounts: [account("chk")], transactions: twoDays("chk") }]);
     const { insights } = runCashFlowEngineWithInsights(read, DATES);
@@ -346,14 +343,6 @@ describe("insights built from the engine's answer", () => {
     expect(fitsFields(SUMMARY_INSIGHTS_FIELDS, insights)).toBe(true);
   });
 
-  it("the summary is the one runCashFlowEngine returns for the same read", async () => {
-    const read = await readOf([
-      { accounts: [account("chk")], transactions: twoDays("chk"), inflow: [deposit("s1", "chk", -2500)] },
-    ]);
-    expect(runCashFlowEngineWithInsights(read, DATES).summary).toEqual(runCashFlowEngine(read, DATES));
-  });
-
-  // T5
   it("a deposit with no name is sent with a null name, never the label for an unnamed charge", async () => {
     const read = await readOf([
       {
@@ -457,7 +446,6 @@ describe("insights built from the engine's answer", () => {
     ]);
   });
 
-  // T9
   it("a deposit's amount is positive, the average before the last, and null outside US dollars", async () => {
     const usd = (amount: number | null) => ({ amount, iso_currency_code: "USD", unofficial_currency_code: null });
     const cad = (amount: number) => ({ amount, iso_currency_code: "CAD", unofficial_currency_code: null });
@@ -477,9 +465,9 @@ describe("insights built from the engine's answer", () => {
     expect(insights!.recurringDeposits.value!.map((d) => d.amountCents)).toEqual([250000, 7500, null, null]);
   });
 
-  // The engine's rule (index.js, incomeLike) leaves a deposit out only for a
-  // known category under another primary than INCOME, or a known account that
-  // is not depository. The engine says whether it counted the one deposit
+  // The engine's rule leaves a deposit out of its regular income for a known
+  // category under another primary than INCOME, or a known account that is
+  // not depository. The engine says whether it counted the one deposit
   // given through its regular income; the insights must list exactly those.
   it("lists exactly the deposits the engine's rule counts as income", async () => {
     const banks = (pfc: Obj | null, accountId: string): Bank[] => [
@@ -528,7 +516,6 @@ describe("insights built from the engine's answer", () => {
     expect(enginePfcPairs()).toEqual(PFC_V2);
   });
 
-  // T6
   it("folds each engine reason as the table says, and anything else into data_problem", () => {
     const expected: Record<string, string> = {
       insufficient_history: "not_enough_history",

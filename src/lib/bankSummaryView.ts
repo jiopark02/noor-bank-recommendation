@@ -629,8 +629,8 @@ const MONTH_LIST = { listOf: "string" } as const;
 const COUNT_CENTS = { count: "number", cents: "number" } as const;
 
 /**
- * The `insights` field of a summary body: the sections the screens are being
- * redesigned around. Every section has the same shape, `{ value, missing }`,
+ * The `insights` field of a summary body: figures read from the same engine
+ * answer as the summary, grouped by section. Every section has the same shape, `{ value, missing }`,
  * and exactly one of the two is null. Amounts are integer cents (USD), ratios
  * basis points written `…Bp`, months "YYYY-MM". Checked apart from
  * SUMMARY_RESPONSE_FIELDS, like the transaction list: a bad section must not

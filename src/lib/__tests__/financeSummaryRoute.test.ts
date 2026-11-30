@@ -908,7 +908,6 @@ describe("POST /api/finance/summary — the insights", () => {
     return out;
   }
 
-  // T1, T2
   it("sends nothing of the engine's own: no field name, indicator or reason of it", async () => {
     const answer = await yearAnswer();
     // The answer has the history to give these sections values, so anything
@@ -951,7 +950,6 @@ describe("POST /api/finance/summary — the insights", () => {
     }
   });
 
-  // T11
   it("carries only card account ids, and only on the cards' interest", async () => {
     state.engineAnswer = await yearAnswer();
     // One recurring deposit on the checking account, for this request only, so
@@ -994,7 +992,6 @@ describe("POST /api/finance/summary — the insights", () => {
     }
   });
 
-  // T4
   it("a section that cannot be read is a data problem, and the figures and the other sections are sent as they are", async () => {
     const good = await post();
     expect(good.status).toBe(200);
@@ -1043,7 +1040,6 @@ describe("POST /api/finance/summary — the insights", () => {
     }
   });
 
-  // T7
   it("is built from one engine run per request", async () => {
     state.engineInputs = [];
     await post();
@@ -1053,7 +1049,6 @@ describe("POST /api/finance/summary — the insights", () => {
     expect(state.engineInputs).toHaveLength(1);
   });
 
-  // T8
   it("sits beside the summary, and leaves the summary as it was", async () => {
     const res = await post();
     expect(res.status).toBe(200);

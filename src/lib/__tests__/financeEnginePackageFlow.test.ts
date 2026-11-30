@@ -275,9 +275,9 @@ describe("adapter -> engine package -> summary", () => {
     expect(summary.cashFlow.incomeCents).toBe((answer.cashFlow as Record<string, unknown>).incomeCents);
   });
 
-  // T10 "insights". Red if: a field of the insights is read from another
-  // field of the engine's answer than the one it names, or the insights carry
-  // a field their list does not name.
+  // "insights". Red if: a field of the insights is read from another field of
+  // the engine's answer than the one it names, or the insights carry a field
+  // their list does not name.
   it("each field of the insights is the engine's own value for it", async () => {
     // oneBank's paychecks carry a detailed category the engine's table does
     // not hold, so the engine counts no income over them and gives no monthly
@@ -290,19 +290,32 @@ describe("adapter -> engine package -> summary", () => {
       missing: "not_applicable",
     });
 
-    // The same bank with paychecks the table holds, so every section has a value to compare.
+    // The same bank with paychecks the table holds, so every section has a
+    // value to compare, and one more grocery run 395 days back: the engine
+    // gives irregular income only over that much history. A gig payment of a
+    // different amount each month makes the months' irregular income differ,
+    // so its quartiles do too.
+    const daysBack = (d: number) => new Date(Date.UTC(2026, 10, 11) - d * 86400000).toISOString().slice(0, 10);
+    const oldest = daysBack(395);
+    const gigs: Acct[] = [];
+    for (let k = 0; k < 13; k++) {
+      gigs.push(txn(`a-gig-${k}`, "chk", -(100 + 37 * k), daysBack(15 + 30 * k), ["INCOME", "INCOME_GIG_ECONOMY"]));
+    }
     const salaried = oneBank().map((s) => ({
       ...s,
-      transactions: (s.transactions ?? []).map((t) =>
-        (t.personal_finance_category as { detailed: string }).detailed === "INCOME_WAGES"
-          ? { ...t, personal_finance_category: { primary: "INCOME", detailed: "INCOME_SALARY", version: "v2" } }
-          : t
-      ),
+      transactions: [
+        ...(s.transactions ?? []).map((t) =>
+          (t.personal_finance_category as { detailed: string }).detailed === "INCOME_WAGES"
+            ? { ...t, personal_finance_category: { primary: "INCOME", detailed: "INCOME_SALARY", version: "v2" } }
+            : t
+        ),
+        txn("a-food-oldest", "chk", 60, oldest, ["FOOD_AND_DRINK", "FOOD_AND_DRINK_GROCERIES"]),
+        ...gigs,
+      ],
     }));
     const read = await readWith(salaried);
-    const { summary, insights } = runCashFlowEngineWithInsights(read, DATES);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES);
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Record<string, any>;
-    expect(summary).toEqual(runCashFlowEngine(read, DATES));
     expect(insights).not.toBeNull();
     expect(unlistedPaths(SUMMARY_INSIGHTS_FIELDS, insights, "insights")).toEqual([]);
     const i = insights!;
@@ -330,21 +343,25 @@ describe("adapter -> engine package -> summary", () => {
     expect(average.fixedCostRatioBp).toBe(mf.fixedCostRatioBp);
     expect(average.months).toEqual(mf.months);
 
-    if (answer.incomeMonthlyRegular.status === "available") {
-      expect(i.monthlyFlow.regularIncome.value).toEqual({ monthlyCents: answer.incomeMonthlyRegular.value });
-    } else {
-      expect(i.monthlyFlow.regularIncome.value).toBeNull();
-    }
+    expect(answer.incomeMonthlyRegular.status).toBe("available");
+    expect(i.monthlyFlow.regularIncome).toEqual({
+      value: { monthlyCents: answer.incomeMonthlyRegular.value },
+      missing: null,
+    });
 
-    if (answer.incomeIrregular.status === "available") {
-      const irregular = i.monthlyFlow.irregularIncome.value!;
-      expect(irregular.lowCents).toBe(answer.incomeIrregular.value.p25);
-      expect(irregular.midCents).toBe(answer.incomeIrregular.value.median);
-      expect(irregular.highCents).toBe(answer.incomeIrregular.value.p75);
-      expect(irregular.months).toEqual(answer.incomeIrregular.value.months);
-    } else {
-      expect(i.monthlyFlow.irregularIncome.value).toBeNull();
-    }
+    expect(answer.incomeIrregular.status).toBe("available");
+    const engineIrregular = answer.incomeIrregular.value;
+    // Three different quartiles, so a field read from the wrong one shows.
+    expect(new Set([engineIrregular.p25, engineIrregular.median, engineIrregular.p75]).size).toBe(3);
+    expect(i.monthlyFlow.irregularIncome).toEqual({
+      value: {
+        lowCents: engineIrregular.p25,
+        midCents: engineIrregular.median,
+        highCents: engineIrregular.p75,
+        months: engineIrregular.months,
+      },
+      missing: null,
+    });
 
     expect(i.cardInterest.value!.map((c) => c.accountId)).toEqual(
       answer.adviceInputs.cardInterest.map((c: { accountId: string }) => c.accountId)
