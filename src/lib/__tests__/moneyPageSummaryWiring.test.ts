@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
@@ -8,10 +8,12 @@ import { describe, it, expect } from "vitest";
  * over bank data.
  *
  * WHY A SOURCE PROBE
- * money/page.tsx is a client page with no DOM environment here, and a page
- * file may not export helpers. What it shows is decided by bankSummaryView,
- * whose rules bankSummaryView.test.ts executes; this file checks that the page
- * goes through those helpers and has not grown its own path around them.
+ * money/page.tsx and its tab files are client components with no DOM
+ * environment here, and a page file may not export helpers. What the tabs
+ * show is decided by moneyView.ts (executed by moneyView.test.ts) over
+ * bankSummaryView and planView; this file checks that the page and the tab
+ * files go through those helpers and have not grown their own path around
+ * them.
  *
  * Mutations that turn this file red:
  *   - the re-link target taken from a position in the connection list
@@ -20,30 +22,58 @@ import { describe, it, expect } from "vitest";
  *   - the figures decided without summaryLoadInputs / decideBankView
  *   - a re-link failure written into the hook's shared `error`, or fed into
  *     the figures' inputs by the page
+ *   - an amount formatted in the page or a tab file instead of moneyView
+ *   - the time zone kept with the answer read again instead of being the one
+ *     the request carried
  */
 
 function code(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 }
 
-const PAGE = code(
-  readFileSync(fileURLToPath(new URL("../../app/money/page.tsx", import.meta.url)), "utf8")
-);
+function read(rel: string): string {
+  return code(readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8").replace(/\r\n/g, "\n"));
+}
 
-function slice(from: string, to: string): string {
-  const start = PAGE.indexOf(from);
-  const end = PAGE.indexOf(to, start + from.length);
+const PAGE = read("../../app/money/page.tsx");
+const VIEW = read("../../app/money/moneyView.ts");
+const SPEND = read("../../app/money/SpendTab.tsx");
+const MANAGER = read("../../app/money/ConnectionManager.tsx");
+/** The files that draw: the page and every tab file. moneyView decides; these lay out. */
+const DRAWING: Array<[string, string]> = [
+  ["page", PAGE],
+  ["AccountsTab", read("../../app/money/AccountsTab.tsx")],
+  ["CashFlowTab", read("../../app/money/CashFlowTab.tsx")],
+  ["SpendTab", SPEND],
+  ["DebtTab", read("../../app/money/DebtTab.tsx")],
+  ["ConnectionManager", MANAGER],
+  ["TabState", read("../../app/money/TabState.tsx")],
+];
+/** Every file of the money screen. */
+const MONEY: Array<[string, string]> = [...DRAWING, ["moneyView", VIEW]];
+
+function sliceOf(source: string, file: string, from: string, to: string): string {
+  const start = source.indexOf(from);
+  const end = source.indexOf(to, start + from.length);
   if (start < 0 || end < 0) {
     throw new Error(
-      `money/page.tsx: could not bound the region between \`${from}\` and \`${to}\`; re-point these anchors.`
+      `${file}: could not bound the region between \`${from}\` and \`${to}\`; re-point these anchors.`
     );
   }
-  return PAGE.slice(start, end);
+  return source.slice(start, end);
+}
+
+function slice(from: string, to: string): string {
+  return sliceOf(PAGE, "money/page.tsx", from, to);
+}
+
+function count(source: string, needle: string): number {
+  return source.split(needle).length - 1;
 }
 
 describe("money screen reads the finance summary", () => {
   it("re-links the connection the summary named, never a list position", () => {
-    expect(PAGE).not.toMatch(/connections\[\s*0\s*\]/);
+    for (const [file, source] of MONEY) expect(source, file).not.toMatch(/connections\[\s*0\s*\]/);
     expect(PAGE).toContain("handleRelink(action.itemId)");
     expect(PAGE).toContain('action.kind === "relink"');
   });
@@ -51,8 +81,11 @@ describe("money screen reads the finance summary", () => {
   // Red if: the transactions route (or any other bank-data route) is fetched
   // again: figures and the list come from one read.
   it("fetches the summary for figures and the list, and no other bank-data route", () => {
-    expect(PAGE).not.toContain("/api/plaid/accounts");
-    expect(PAGE).not.toContain("/api/plaid/transactions");
+    for (const [file, source] of MONEY) {
+      expect(source, file).not.toContain("/api/plaid/accounts");
+      expect(source, file).not.toContain("/api/plaid/transactions");
+      if (file !== "page") expect(source, file).not.toMatch(/\bfetch(?:OrFail)?\(/);
+    }
     const fetched = (PAGE.match(/\bfetch(?:OrFail)?\(\s*"([^"]+)"/g) ?? []).map((m) =>
       m.replace(/\bfetch(?:OrFail)?\(\s*"/, "").replace(/"$/, "")
     );
@@ -62,12 +95,16 @@ describe("money screen reads the finance summary", () => {
 
   // Red if: the summary request stops naming the browser's time zone, so the
   // server counts dates in UTC for every user, or stops asking for the list
-  // this screen draws.
-  it("sends the browser's time zone with the summary request, and asks for the list", () => {
+  // this screen draws; or the zone the screen reads its dates in is read
+  // again instead of being the one the request carried.
+  it("sends the browser's time zone with the summary request, asks for the list, and keeps that zone", () => {
     const loadSummary = slice("const loadSummary = useCallback(", "const fetchData =");
-    expect(loadSummary).toContain(
-      "body: JSON.stringify({ timeZone: browserTimeZone(), includeTransactions: true }),"
-    );
+    expect(count(PAGE, "browserTimeZone()")).toBe(1);
+    expect(loadSummary).toContain("const timeZone = browserTimeZone();");
+    expect(loadSummary).toContain("body: JSON.stringify({ timeZone, includeTransactions: true }),");
+    expect(loadSummary).toContain("setSentTimeZone(timeZone);");
+    expect(PAGE).toContain("moneyUpdatedLine(view, bank, sentTimeZone)");
+    expect(PAGE.match(/setSentTimeZone\(/g) ?? []).toHaveLength(1);
   });
 
   // Red if: a list that does not read fails the whole load, so the figures
@@ -81,20 +118,25 @@ describe("money screen reads the finance summary", () => {
     // That is the only throw between reading the body and drawing it.
     const upToDraw = afterRead.slice(0, afterRead.indexOf("setHasMoneyData(true);"));
     expect(upToDraw.match(/\bthrow\b/g) ?? []).toHaveLength(1);
-    expect(upToDraw).not.toMatch(/parseSummaryTransactions\([^)]*\)\s*(?:===|!==|\?\?|\|\|)/);
+    expect(upToDraw).not.toMatch(
+      /(?:parseSummaryTransactions|parsePlanAccounts|parseSummaryInsights)\([^)]*\)\s*(?:===|!==|\?\?|\|\|)/
+    );
     const bankAt = upToDraw.indexOf("setBank(parsed);");
     const listAt = upToDraw.indexOf("setTransactionList(parseSummaryTransactions(body));");
     expect(bankAt).toBeGreaterThan(-1);
     expect(listAt).toBeGreaterThan(bankAt);
+    expect(upToDraw.indexOf("setPlanAccounts(parsePlanAccounts(body));")).toBeGreaterThan(bankAt);
+    expect(upToDraw.indexOf("setInsights(parseSummaryInsights(body));")).toBeGreaterThan(bankAt);
     expect(upToDraw.lastIndexOf("if (!requestGate.isCurrent(token)) return;")).toBeLessThan(bankAt);
-    expect(PAGE).toContain("const list = transactionListView(view, transactionList);");
+    expect(PAGE).toContain("spendTab(view, bank, transactionList)");
+    expect(VIEW).toContain("transactionListView(view, list)");
   });
 
   // Red if: a list that could not be read is drawn as no rows, without a word.
   it("says in the list area when the list could not be read", () => {
-    const tab = slice('key="transactions"', "transactions.map(");
-    expect(tab).toMatch(
-      /\{list\.kind === "unavailable" && \([\s\S]*?\{TRANSACTIONS_UNAVAILABLE\}[\s\S]*?\)\}/
+    expect(VIEW).toContain('{ kind: "unavailable", line: TRANSACTIONS_UNAVAILABLE }');
+    expect(SPEND).toMatch(
+      /\{value\.transactions\.kind === "unavailable" && \([\s\S]*?\{value\.transactions\.line\}[\s\S]*?\)\}/
     );
   });
 
@@ -107,7 +149,13 @@ describe("money screen reads the finance summary", () => {
     expect(fetchData).toMatch(/const token = requestGate\.begin\(\);/);
     expect(fetchData.indexOf("requestGate.begin()")).toBeLessThan(fetchData.indexOf("if (!userId"));
     // Every state write in the loader comes after a current-load check.
-    for (const write of ["setBank(parsed);", "setError(err instanceof Error", "refetchConnections();"]) {
+    for (const write of [
+      "setBank(parsed);",
+      "setInsights(parseSummaryInsights(body));",
+      "setSentTimeZone(timeZone);",
+      "setError(err instanceof Error",
+      "refetchConnections();",
+    ]) {
       const at = loadSummary.indexOf(write);
       expect(at, write).toBeGreaterThan(-1);
       const before = loadSummary.slice(0, at);
@@ -118,53 +166,69 @@ describe("money screen reads the finance summary", () => {
   });
 
   // Red if: a rejected fetch or an unparsable body puts the browser's or the
-  // parser's wording on the screen. The server's own error text still shows.
-  it("shows no browser or parser wording", () => {
+  // parser's wording on the screen; or the server's error text is drawn.
+  it("shows no browser, parser or server wording", () => {
     const fetchOrFail = slice("async function fetchOrFail(", "async function readJsonOrFail(");
     const readJsonOrFail = slice("async function readJsonOrFail(", "export default function");
     for (const helper of [fetchOrFail, readJsonOrFail]) {
       expect(helper).toMatch(/catch\s*\{\s*throw new Error\(message\);\s*\}/);
       expect(helper).not.toContain(".message");
     }
-    // The one fetch left in the page is the call inside fetchOrFail.
-    expect(PAGE.match(/\bfetch\(/g) ?? []).toHaveLength(1);
+    // The one fetch left in the screen is the call inside fetchOrFail.
+    expect(MONEY.map(([, s]) => s.match(/\bfetch\(/g) ?? []).flat()).toHaveLength(1);
     const loadSummary = slice("const loadSummary = useCallback(", "const fetchData =");
     expect(loadSummary).toMatch(/fetchOrFail\(\s*"\/api\/finance\/summary"[\s\S]*?BANK_DATA_LOAD_FAILED\s*\)/);
     expect(loadSummary).toContain("readJsonOrFail(res, BANK_DATA_LOAD_FAILED)");
     expect(loadSummary).not.toMatch(/\.json\(\)(?!\.catch\()/);
     const fetchData = slice("const fetchData = useCallback(", "useEffect(() => {");
     expect(fetchData).not.toMatch(/setError\(err/);
+    // The failed-load box is moneyLoadFailedLine's fixed sentence, never `error`.
+    expect(PAGE).toContain("const loadFailedMessage = moneyLoadFailedLine(moneyDisplay, error);");
+    expect(PAGE).not.toMatch(/\{error\}|error \?\?/);
   });
 
   // Red if: a transaction date goes back through the viewer's local zone.
   it("shows each transaction's calendar date as given", () => {
-    expect(PAGE).toContain("{formatCalendarDay(txn.date)}");
-    expect(PAGE).not.toMatch(/new Date\(txn\.date\)/);
+    expect(VIEW).toContain("formatCalendarDay(txn.date)");
+    for (const [file, source] of MONEY) expect(source, file).not.toMatch(/new Date\(/);
   });
 
   // Red if: the window heading is a literal again, apart from the window the
   // route computes over.
   it("takes the window heading from the shared constant", () => {
-    expect(PAGE).not.toContain("Last 90 days");
-    expect(PAGE.match(/\{DISPLAY_WINDOW_LABEL\}/g) ?? []).toHaveLength(2);
+    for (const [file, source] of MONEY) expect(source, file).not.toContain("Last 90 days");
+    expect(VIEW).toContain("windowLabel: DISPLAY_WINDOW_LABEL,");
+    expect(SPEND).toContain("{value.windowLabel}");
   });
 
   // Red if: a charge whose date has passed is shown as "Next expected" again.
   it("does not call a past-due date the next one", () => {
-    expect(PAGE).toContain('{item.pastDue ? "Was expected " : "Next expected "}');
-    expect(PAGE.match(/Next expected/g) ?? []).toHaveLength(1);
+    expect(VIEW).toContain('item.pastDue ? "Was expected " : "Next expected "');
+    expect(MONEY.map(([, s]) => s.match(/Next expected/g) ?? []).flat()).toHaveLength(1);
   });
 
   it("keeps no arithmetic of its own over bank data", () => {
-    expect(PAGE).not.toMatch(/\.reduce\(/);
-    expect(PAGE).not.toContain("Net Worth");
-    expect(PAGE).not.toContain("netWorth");
-    expect(PAGE).not.toContain("Spending by Category");
-    expect(PAGE).not.toContain("CATEGORY_COLORS");
-    expect(PAGE).not.toContain("current_balance");
-    expect(PAGE).not.toContain("credit_limit");
-    // Subscriptions come from the engine, not from the transactions route.
-    expect(PAGE).not.toContain(".subscriptions");
+    for (const [file, source] of MONEY) {
+      expect(source, file).not.toMatch(/\.reduce\(/);
+      expect(source, file).not.toContain("Net Worth");
+      expect(source, file).not.toContain("Spending by Category");
+      expect(source, file).not.toContain("CATEGORY_COLORS");
+      expect(source, file).not.toContain("CATEGORY_ICONS");
+      expect(source, file).not.toContain("current_balance");
+      expect(source, file).not.toContain("credit_limit");
+      // Subscriptions come from the engine, not from the transactions route.
+      expect(source, file).not.toContain(".subscriptions");
+    }
+    // What the user owns and owes is the plan's own figure, from planView only.
+    expect(VIEW).toMatch(/import \{[^}]*\bplanNetWorth\b[^}]*\} from "@\/lib\/planView";/);
+    expect(VIEW).toMatch(/import \{[^}]*\bnetWorthView\b[^}]*\} from "@\/lib\/planView";/);
+    expect(VIEW).toMatch(/import \{[^}]*\bplanAccountGroups\b[^}]*\} from "@\/lib\/planView";/);
+    for (const [file, source] of DRAWING) expect(source, file).not.toMatch(/\bplanNetWorth\(/);
+  });
+
+  // F10 — mutation: src/lib/categoryIcons.ts brought back with no importer.
+  it("keeps no orphaned category icon module", () => {
+    expect(existsSync(fileURLToPath(new URL("../categoryIcons.ts", import.meta.url)))).toBe(false);
   });
 
   it("drops the previous answer before the request", () => {
@@ -176,24 +240,25 @@ describe("money screen reads the finance summary", () => {
     expect(resetAt).toBeLessThan(fetchData.indexOf("await "));
   });
 
-  it("decides what to show through bankSummaryView", () => {
+  it("decides what to show through bankSummaryView and moneyView", () => {
     expect(PAGE).toMatch(/decideBankView\(\{\s*\.\.\.summaryLoadInputs\(\{/);
     expect(PAGE).toContain("const moneyDisplay: MoneyDisplayState = view.figures;");
-    expect(PAGE).toContain("missingBanksNote(view.missingFrom)");
     expect(PAGE).toContain("parseFinanceSummaryResponse(");
-    expect(PAGE).toContain("{formatSpending(figures.spending)}");
-    expect(PAGE).toContain("formatMonthlyOrUnknown(figures.recurringMonthly)");
+    expect(VIEW).toContain("missingBanksNote(view.missingFrom)");
+    for (const call of [
+      "accountsTab(view, bank, planAccounts)",
+      "cashFlowTab(view, insights)",
+      "spendTab(view, bank, transactionList)",
+      "debtTab(view, bank, planAccounts, insights)",
+    ]) {
+      expect(PAGE, call).toContain(call);
+    }
   });
 
   // Red if: the hook writes a re-link failure into its shared `error` again,
   // or the page feeds its own re-link failure into the figures' inputs.
   it("a failed re-link request stays on its bank's line", () => {
-    const hook = code(
-      readFileSync(
-        fileURLToPath(new URL("../../hooks/usePlaidConnections.ts", import.meta.url)),
-        "utf8"
-      )
-    );
+    const hook = read("../../hooks/usePlaidConnections.ts");
     const fetchStart = hook.indexOf("const fetchConnections =");
     const fetchEnd = hook.indexOf("const disconnect =", fetchStart);
     expect(fetchStart).toBeGreaterThan(-1);
@@ -213,94 +278,49 @@ describe("money screen reads the finance summary", () => {
     );
     expect(PAGE).toContain("bankActionLines(view.actions, relinkNotice)");
   });
-
-  it("every figure in the balance and 90-day cards is guarded", () => {
-    const cards = slice("Spendable cash</p>", "Monthly Subscriptions");
-    const figureUses = cards.match(/figures\.\w+/g) ?? [];
-    const guarded = cards.match(/<MoneyFigure state=\{moneyDisplay\}>\s*[^<]*figures\.\w+/g) ?? [];
-    expect(figureUses.length).toBeGreaterThan(0);
-    expect(guarded.length).toBe(figureUses.length);
-  });
 });
 
 /*
  * Dollar amounts on the screen.
  *
- * Every amount drawn in the page's markup is either inside MoneyFigure (which
- * draws no amount while loading or after a failed load) or a row value
- * (`item.`, `account.`, `txn.`) from a list that is empty unless the figures
- * are ready. Transaction rows come from the same answer as the figures, so
- * they are drawn exactly when the figures are.
+ * Every amount and sentence the tabs draw is written by moneyView, which
+ * draws no amount while loading, with no connection or after a failed load
+ * (moneyView.test.ts, T12). The page and the tab files only lay out the
+ * strings they are given.
  *
  * Mutations that turn this block red:
- *   - a recurring total (or any figure) moved out of MoneyFigure
- *   - a list no longer emptied when a load starts, or filled from an answer
- *     without the ready gate
+ *   - an amount formatted in the page or a tab file
+ *   - a list no longer emptied when a load starts, or filled from anything but
+ *     the loader's answer
  */
-const FORMAT_CALL = /\bformat(?:Cents|CentsOrDash|MonthlyOrUnknown|Spending)\(([^)]*)\)/g;
-const ROW_VALUE = /^\s*(?:item|account|txn)\./;
-
-function amountsOutsideMoneyFigure(jsx: string): { guarded: number; rows: number; bare: string[] } {
-  const ranges: Array<[number, number]> = [];
-  const open = /<MoneyFigure state=\{moneyDisplay\}>/g;
-  for (let m = open.exec(jsx); m; m = open.exec(jsx)) {
-    const close = jsx.indexOf("</MoneyFigure>", m.index);
-    ranges.push([m.index, close < 0 ? jsx.length : close]);
-  }
-  let guarded = 0;
-  let rows = 0;
-  const bare: string[] = [];
-  FORMAT_CALL.lastIndex = 0;
-  for (let m = FORMAT_CALL.exec(jsx); m; m = FORMAT_CALL.exec(jsx)) {
-    const at = m.index;
-    if (ranges.some(([s, e]) => at > s && at < e)) guarded++;
-    else if (ROW_VALUE.test(m[1])) rows++;
-    else bare.push(m[0]);
-  }
-  return { guarded, rows, bare };
-}
+const FORMAT_CALL = /\bformat(?:Cents|CentsOrDash|MonthlyOrUnknown|Spending|CalendarDay|InstantDay)\(/;
 
 describe("money screen: no amount drawn while loading or after a failure", () => {
-  const JSX = slice("<PageLayout>", "</PageLayout>");
-
-  it("every amount is inside MoneyFigure or is a row value", () => {
-    const found = amountsOutsideMoneyFigure(JSX);
-    expect(found.bare).toEqual([]);
-    expect(found.guarded).toBeGreaterThanOrEqual(6);
-    expect(found.rows).toBeGreaterThan(0);
-    expect(JSX).not.toMatch(/toFixed\(/);
+  it("the page and the tab files format no amount and no date", () => {
+    for (const [file, source] of DRAWING) {
+      expect(source, file).not.toMatch(FORMAT_CALL);
+      expect(source, file).not.toMatch(/toFixed\(|toLocaleString\(|toLocaleDateString\(/);
+    }
+    // The formatting moneyView does is executed in moneyView.test.ts.
+    expect(VIEW).toMatch(FORMAT_CALL);
   });
 
-  it("row values come only from the lists below", () => {
-    const bindings = JSX.match(/\.map\(\(\s*(?:item|account|txn)\b/g) ?? [];
-    const fromLists =
-      JSX.match(
-        /(?:figures\.recurringItems|accounts|transactions)\.map\(\(\s*(?:item|account|txn)\b/g
-      ) ?? [];
-    expect(bindings.length).toBeGreaterThan(0);
-    expect(fromLists.length).toBe(bindings.length);
-  });
-
-  it("the lists are filled only from a ready answer and emptied when a load starts", () => {
-    expect(PAGE).toContain('const summary = view.figures === "ready" && bank ? bank.summary : null;');
-    expect(PAGE).toContain("const accounts = summary && bank ? bank.accounts : [];");
-    expect(PAGE).toContain("recurringItems: summary ? summary.recurring.items : [],");
-    // The list comes from the same answer, behind the same ready gate.
-    expect(PAGE).toContain('const transactions = list.kind === "rows" ? list.rows : [];');
-
+  it("the answer is set only by the loader and emptied when a load starts", () => {
     const fetchData = slice("const fetchData = useCallback(", "useEffect(() => {");
     const firstAwait = fetchData.indexOf("await ");
     const reset = fetchData.slice(fetchData.indexOf("setHasMoneyData(false);"), firstAwait);
-    expect(reset).toContain("setBank(null);");
-    expect(reset).toContain("setTransactionList(null);");
+    for (const clear of ["setBank(null);", "setTransactionList(null);", "setPlanAccounts(null);", "setInsights(null);"]) {
+      expect(reset, clear).toContain(clear);
+    }
 
     const loadSummary = slice("const loadSummary = useCallback(", "const fetchData =");
     const elsewhere = PAGE.replace(loadSummary, "");
     expect(loadSummary).toContain("setBank(parsed);");
-    expect(elsewhere.match(/setBank\((?!null\))/g) ?? []).toEqual([]);
-    // The list is set only from the loader's answer; anywhere else it is cleared.
-    expect(loadSummary.match(/setTransactionList\(/g) ?? []).toHaveLength(1);
-    expect(elsewhere.match(/setTransactionList\((?!null\))/g) ?? []).toEqual([]);
+    for (const setter of ["setBank", "setTransactionList", "setPlanAccounts", "setInsights", "setSentTimeZone"]) {
+      // Set only from the loader's answer; anywhere else it is cleared.
+      expect(loadSummary.match(new RegExp(`${setter}\\(`, "g")) ?? [], setter).toHaveLength(1);
+      expect(elsewhere.match(new RegExp(`${setter}\\((?!null\\))`, "g")) ?? [], setter).toEqual([]);
+    }
     // The loader runs only from fetchData, after its reset.
     expect(elsewhere.match(/loadSummary\(/g) ?? []).toHaveLength(1);
     expect(fetchData).toContain("loadSummary(plaidHeaders, token)");
@@ -309,33 +329,33 @@ describe("money screen: no amount drawn while loading or after a failure", () =>
 
 /*
  * The screen sees only the fields bankSummaryView checks, and shows the
- * incomplete-period and missing-bank lines next to the figures and on the
- * list, both from the one answer.
+ * incomplete-period and missing-bank lines on the list, both from the one
+ * answer.
  *
  * Mutations that turn this block red:
  *   - the summary state typed with the route's full body type again
- *   - a line dropped from the figures or from the list
+ *   - a line dropped from the list
  */
 describe("money screen: checked fields and the incomplete-period line", () => {
   it("holds the responses in the checked types only", () => {
     expect(PAGE).toContain("useState<ScreenSummaryResponse | null>(null)");
-    expect(PAGE).not.toContain("parseTransactionsListResponse");
-    expect(PAGE).not.toMatch(/\bFinanceSummaryResponse\b/);
-    expect(PAGE).not.toMatch(/\bTransactionsListResponse\b/);
-    expect(PAGE).not.toMatch(/\bDisplayTransaction\b/);
-    expect(PAGE).not.toMatch(/\bFinancialSummary\b/);
-    expect(PAGE).not.toMatch(/\bas any\b|as unknown as/);
+    for (const [file, source] of MONEY) {
+      expect(source, file).not.toContain("parseTransactionsListResponse");
+      expect(source, file).not.toMatch(/\bFinanceSummaryResponse\b/);
+      expect(source, file).not.toMatch(/\bTransactionsListResponse\b/);
+      expect(source, file).not.toMatch(/\bDisplayTransaction\b/);
+      expect(source, file).not.toMatch(/\bFinancialSummary\b/);
+      expect(source, file).not.toMatch(/\bas any\b|as unknown as/);
+    }
   });
 
-  it("puts the period line next to the window's figures and on the list", () => {
-    expect(PAGE).toContain("const periodNote = summaryPeriodNote(view, bank);");
-    const figures = slice("{DISPLAY_WINDOW_LABEL}</p>", "Income</p>");
-    expect(figures).toContain("{periodNote}");
-
-    const list = slice('key="transactions"', "transactions.map(");
-    expect(list).toContain("{periodNote}");
-    expect(list).toContain("{missingNote}");
-    expect(list).toContain("{DISPLAY_WINDOW_LABEL}");
+  it("puts the period and missing-bank lines on the list", () => {
+    expect(VIEW).toContain("periodNote: summaryPeriodNote(view, r),");
+    expect(VIEW).toContain("missingNote: missingBanksNote(view.missingFrom),");
+    const list = sliceOf(SPEND, "SpendTab.tsx", "Transactions</h2>", "value.transactions.rows.map(");
+    expect(list).toContain("{value.periodNote}");
+    expect(list).toContain("{value.missingNote}");
+    expect(list).toContain("{value.windowLabel}");
   });
 });
 
@@ -349,9 +369,6 @@ describe("money screen: checked fields and the incomplete-period line", () => {
  * Mutation that turns this red: a field added to a list that no screen reads.
  */
 describe("the field lists name only fields that are read", () => {
-  const read = (rel: string) =>
-    code(readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8"));
-
   it("each listed field name is read somewhere", async () => {
     const { SUMMARY_RESPONSE_FIELDS, SUMMARY_TRANSACTIONS_FIELDS, SUMMARY_NEXT_ACTION_FIELDS } =
       await import("../bankSummaryView");
@@ -363,7 +380,7 @@ describe("the field lists name only fields that are read", () => {
     const readers =
       view.slice(0, listStart) +
       view.slice(listEnd) +
-      PAGE +
+      MONEY.map(([, s]) => s).join("\n") +
       read("../../app/dashboard/page.tsx");
 
     const names = new Set<string>();
@@ -389,30 +406,34 @@ describe("the field lists name only fields that are read", () => {
 });
 
 /*
- * The linked-bank list on the accounts tab: its rows and their status labels
- * come from linkedBankRows (executed by linkedBankRows.test.ts), over the
- * connection list and the summary of this load. The page decides no label of
- * its own, and draws the remove control for every row.
+ * The linked-bank list under the accounts tab: its rows and their status
+ * labels come from linkedBankRows (executed by linkedBankRows.test.ts), over
+ * the connection list and the summary of this load. Neither the page nor the
+ * list decides a label of its own, and the remove control is drawn for every
+ * row.
  *
  * Mutations that turn this block red:
- *   - a label decided in the page from the listed connection's stored status
+ *   - a label decided from the listed connection's stored status
  *   - the rows mapped from the connection list directly
  *   - the remove control drawn only for a row with (or without) a label
  */
 describe("money screen: linked banks", () => {
-  const LINKED = slice("Linked banks</h3>", "{removeNotice && (");
+  const LINKED = sliceOf(MANAGER, "ConnectionManager.tsx", "Linked banks</h2>", "</ul>");
 
   it("takes rows and labels from linkedBankRows over the summary of this load", () => {
-    expect(LINKED).toContain("linkedBankRows(plaidConnections.connections, bank).map((row) => (");
+    expect(PAGE).toContain("rows={linkedBankRows(plaidConnections.connections, bank)}");
+    expect(LINKED).toContain("rows.map((row) => (");
     expect(LINKED.match(/\.map\(/g) ?? []).toHaveLength(1);
-    expect(PAGE).not.toContain("Needs attention");
-    expect(PAGE).not.toMatch(/\bconn\b/);
+    for (const [file, source] of MONEY) {
+      expect(source, file).not.toContain("Needs attention");
+      expect(source, file).not.toMatch(/\bconn\b/);
+    }
     expect(LINKED).not.toMatch(/\.status\b/);
     expect(LINKED).not.toMatch(/"Connected"|"active"/);
   });
 
   it("draws the remove control for every row, whatever its label", () => {
-    const controls = LINKED.indexOf("{confirmingRemoveItemId === row.itemId ? (");
+    const controls = LINKED.indexOf("{confirmingItemId === row.itemId ? (");
     expect(controls).toBeGreaterThan(0);
     // The label is read in the status line only, before the controls.
     const statusLine = LINKED.slice(0, controls);
@@ -425,9 +446,11 @@ describe("money screen: linked banks", () => {
     // them, makes the controls conditional on anything but the confirm step.
     expect(rest).not.toContain("&&");
     expect(rest.match(/ \? \(| : \(/g) ?? []).toHaveLength(2);
+    // Locked only while a removal runs (moneyRemoveWiring.test.ts, T4).
     expect(rest).toMatch(
-      /\) : \(\s*<button\s+onClick=\{\(\) =>\s*setConfirmingRemoveItemId\(row\.itemId\)\s*\}\s*className="[^"]*"\s*>\s*Remove permanently/
+      /\) : \(\s*<button\s+type="button"\s+onClick=\{\(\) => onAskRemove\(row\.itemId\)\}\s+disabled=\{locked\}\s+className="[^"]*"\s*>\s*Remove permanently/
     );
-    expect(rest).toContain("handleRemoveConnection(row.itemId)");
+    // Confirming removes the bank the confirm step names; it takes none of its own.
+    expect(rest).toMatch(/onClick=\{onConfirmRemove\}/);
   });
 });

@@ -30,10 +30,15 @@ export interface PlaidConnection {
  * different messages — one that asks the user to retry, one that says the fault
  * is ours and deliberately does not — and the caller must not try to reconstruct
  * that distinction from a status or a `code`. Render the string.
+ *
+ * `timedOut` is true only when the request was cut off by the screen's limit
+ * before an answer was read. The route may still finish after that, so the
+ * caller must not call such a removal failed; `message` is then the fallback.
  */
 export interface DisconnectResult {
   ok: boolean;
   message: string | null;
+  timedOut: boolean;
 }
 
 /** Used only when the server sent no message at all (or the fetch failed). */
@@ -58,13 +63,19 @@ export function usePlaidConnections(userId: string | null) {
   // Fetch existing connections from the DB (authoritative source), not
   // localStorage — so connection state survives a localStorage purge
   // (logout / shared-device cleanup / a new device).
-  const fetchConnections = useCallback(async () => {
+  //
+  // Also returns what this read found, for a caller that must decide from
+  // the list as the server answered it rather than from state that has not
+  // re-rendered yet: the list, or null when the read failed or its answer
+  // carried no list. The list is returned even when a later read has started,
+  // since it is still what the server held when it answered.
+  const fetchConnections = useCallback(async (): Promise<PlaidConnection[] | null> => {
     const token = requestGate.begin();
     if (!userId) {
       setConnections([]);
       setError(null);
       setIsLoading(false);
-      return;
+      return null;
     }
 
     setIsLoading(true);
@@ -94,13 +105,18 @@ export function usePlaidConnections(userId: string | null) {
         );
       }
 
-      const list = Array.isArray(payload.connections)
+      const answeredList = Array.isArray(payload.connections);
+      const list = answeredList
         ? (payload.connections as PlaidConnection[])
         : [];
-      if (!requestGate.isCurrent(token)) return;
+      // An answer with no list is drawn as empty, as before, but is not
+      // reported to the caller as one.
+      const found = answeredList ? list : null;
+      if (!requestGate.isCurrent(token)) return found;
       setConnections(list);
+      return found;
     } catch (err) {
-      if (!requestGate.isCurrent(token)) return;
+      if (!requestGate.isCurrent(token)) return null;
       // Distinguish a transient load failure from "no connections": set an
       // error and DO NOT collapse to an empty/disconnected state, so callers
       // don't surface the connect card (which would push the user to re-link and
@@ -109,6 +125,7 @@ export function usePlaidConnections(userId: string | null) {
       setError(
         err instanceof Error ? err.message : "Failed to load bank connections"
       );
+      return null;
     } finally {
       if (requestGate.isCurrent(token)) setIsLoading(false);
     }
@@ -131,20 +148,37 @@ export function usePlaidConnections(userId: string | null) {
   const disconnect = useCallback(
     async (itemId: string): Promise<DisconnectResult> => {
       if (!userId) {
-        return { ok: false, message: "Please log in first" };
+        return { ok: false, message: "Please log in first", timedOut: false };
       }
 
+      // The signal of this request: it is aborted only by the screen's limit,
+      // so an aborted signal in the catch below means the limit cut it off.
+      const sent: { signal: AbortSignal | null } = { signal: null };
       try {
         const plaidHeaders = buildJsonAuthorizedHeaders(
           await getSupabaseBearerHeaders()
         );
-        const response = await fetch("/api/plaid/disconnect", {
-          method: "POST",
-          headers: plaidHeaders,
-          body: JSON.stringify({ itemId }),
-        });
+        // The request and its body read run under the screens' limit, so a
+        // removal that never answers ends instead of leaving a row on
+        // "Removing…". A removal the limit cut off is reported with
+        // `timedOut: true`, and the screen does not call it a failure: the
+        // route may still finish after the limit, so it may in fact have gone
+        // through.
+        const response = await withFetchTimeout(
+          BANK_SCREEN_FETCH_TIMEOUT_MS,
+          async (signal) => {
+            sent.signal = signal;
+            const res = await fetch("/api/plaid/disconnect", {
+              method: "POST",
+              headers: plaidHeaders,
+              body: JSON.stringify({ itemId }),
+              signal,
+            });
+            return { ok: res.ok, payload: asPlainObject(await res.json()) };
+          }
+        );
 
-        const payload = asPlainObject(await response.json());
+        const payload = response.payload;
         if (!response.ok) {
           // The server's own wording, unmodified. It has already chosen between
           // "try again" and "this is our fault"; the `code` it also sends is for
@@ -152,6 +186,7 @@ export function usePlaidConnections(userId: string | null) {
           return {
             ok: false,
             message: readErrorMessage(payload) || DISCONNECT_FALLBACK_MESSAGE,
+            timedOut: false,
           };
         }
 
@@ -171,12 +206,16 @@ export function usePlaidConnections(userId: string | null) {
         // shows the user whether the removal really happened.
         await fetchConnections();
 
-        return { ok: true, message: null };
+        return { ok: true, message: null, timedOut: false };
       } catch (err) {
-        // A transport failure, or a response with no JSON body (an unhandled
-        // 500 answers with neither `error` nor `code`).
+        // A transport failure, a response with no JSON body (an unhandled
+        // 500 answers with neither `error` nor `code`), or the screen's limit.
         console.error("Error disconnecting bank:", err);
-        return { ok: false, message: DISCONNECT_FALLBACK_MESSAGE };
+        return {
+          ok: false,
+          message: DISCONNECT_FALLBACK_MESSAGE,
+          timedOut: sent.signal !== null && sent.signal.aborted,
+        };
       }
     },
     [userId, fetchConnections]

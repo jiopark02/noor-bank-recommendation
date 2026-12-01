@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  connectionsUpdatedLine,
   creditUsedCents,
   formatCents,
   type ScreenInsights,
@@ -10,10 +11,12 @@ import {
   NOT_ENOUGH_HISTORY,
   PLAN_DATA_PROBLEM_NOTE,
   cushionSentence,
-  formatAsOf,
   netWorthComposition,
   netWorthSentence,
+  netWorthView,
   notCountedLine,
+  planAccountGroups,
+  planAccountKind,
   planIndicators,
   planNetWorth,
   planScreen,
@@ -30,10 +33,25 @@ import {
  * written next to it.
  */
 
-type Connection = { itemId: string; institutionName: string | null; status: "ok" | "login_required" | "syncing" | "failed" };
+type Connection = {
+  itemId: string;
+  institutionName: string | null;
+  status: "ok" | "login_required" | "syncing" | "failed";
+  lastSuccessfulUpdate: string | null;
+};
 
-const ok = (n: number): Connection => ({ itemId: `item-${n}`, institutionName: `Bank ${n}`, status: "ok" });
-const failed = (n: number): Connection => ({ itemId: `item-${n}`, institutionName: `Bank ${n}`, status: "failed" });
+const ok = (n: number): Connection => ({
+  itemId: `item-${n}`,
+  institutionName: `Bank ${n}`,
+  status: "ok",
+  lastSuccessfulUpdate: "2026-11-27T15:00:00Z",
+});
+const failed = (n: number): Connection => ({
+  itemId: `item-${n}`,
+  institutionName: `Bank ${n}`,
+  status: "failed",
+  lastSuccessfulUpdate: null,
+});
 
 function account(over: Partial<PlanAccount> & { accountId: string }): PlanAccount {
   return {
@@ -138,7 +156,8 @@ function body(
   );
 }
 
-const READ_AT = new Date(2026, 10, 30);
+/** The zone the fixtures' summary request carried. */
+const TIME_ZONE = "UTC";
 
 function screenOf(
   connections: Connection[],
@@ -148,7 +167,7 @@ function screenOf(
 ): PlanScreen {
   const answer = planSummaryAnswer(true, body(connections, accounts, s, ins));
   if (answer.kind !== "loaded") throw new Error("fixture did not load");
-  return planScreen(answer, READ_AT);
+  return planScreen(answer, TIME_ZONE);
 }
 
 /** Every string anywhere in a value. */
@@ -591,7 +610,7 @@ describe("missing figures", () => {
     if (unavailable.kind === "loaded") throw new Error("accounts of the wrong shape must not load as a summary");
     const brokenAccounts = planSummaryAnswer(true, body([ok(1)], [], summary(), null));
     if (brokenAccounts.kind !== "loaded") throw new Error("fixture did not load");
-    screens.push(planScreen({ ...brokenAccounts, accounts: null }, READ_AT));
+    screens.push(planScreen({ ...brokenAccounts, accounts: null }, TIME_ZONE));
     for (const screen of screens) {
       expect(strings(screen).filter((s) => ZERO_DOLLARS.test(s))).toEqual([]);
       expect(screen.netWorth.kind).not.toBe("total");
@@ -605,6 +624,90 @@ describe("missing figures", () => {
     const chart = planSpendingChart(zero);
     if (chart.kind !== "rows") throw new Error("expected rows");
     expect(chart.rows[0].srText).toContain("Essentials $0.00");
+  });
+});
+
+// ---- the accounts, grouped ------------------------------------------------------------
+
+describe("planAccountGroups", () => {
+  const mixed = [
+    account({ accountId: "chk", name: "Checking", currentCents: 120000 }),
+    account({ accountId: "sav", name: "Savings", subtype: "savings", currentCents: 300000 }),
+    account({ accountId: "od", name: "Overdrawn checking", currentCents: -4500 }),
+    account({ accountId: "brk", name: "Brokerage", type: "brokerage", subtype: "brokerage", currentCents: 50000 }),
+    account({ accountId: "ira", name: "IRA", type: "investment", subtype: "ira", currentCents: 70000 }),
+    card("visa", 25000, { name: "Visa" }),
+    account({ accountId: "car", name: "Car loan", type: "loan", subtype: "auto", currentCents: 800000 }),
+    account({ accountId: "eur", name: "Euro account", currency: "EUR", currentCents: 1000 }),
+    account({ accountId: "odd", name: "Odd account", type: "other", currentCents: 1000 }),
+  ];
+  const worth = planNetWorth([ok(1)], mixed, summaryFor(mixed));
+
+  // Mutation: planAccountGroups classifies on its own (an overdrawn account
+  // sent to loans, investment and brokerage split, a non-USD account grouped).
+  it("T19: groups the accounts by the same rules the total adds them up by", () => {
+    if (worth.kind !== "total") throw new Error("fixture did not add up");
+    const { groups, notCounted } = planAccountGroups(mixed, worth);
+    expect(groups.map((g) => [g.key, g.label, g.accounts.map((r) => [r.account.accountId, r.overdrawn])])).toEqual([
+      ["cash", "Cash", [["chk", false], ["sav", false], ["od", true]]],
+      ["investments", "Investments", [["brk", false], ["ira", false]]],
+      ["credit_cards", "Credit cards", [["visa", false]]],
+      ["loans", "Loans", [["car", false]]],
+    ]);
+    expect(notCounted).toEqual(worth.notCounted);
+    // Every account in a group is one the total counts, under that group.
+    for (const g of groups) {
+      for (const r of g.accounts) {
+        const kind = planAccountKind(r.account);
+        expect("counted" in kind && kind.counted, r.account.accountId).toBe(r.overdrawn ? "overdrawn" : g.key);
+      }
+    }
+    const sum = (key: string) =>
+      groups
+        .filter((g) => g.key === key)
+        .flatMap((g) => g.accounts.filter((r) => !r.overdrawn).map((r) => r.account.currentCents as number))
+        .reduce((a, b) => a + b, 0);
+    expect(worth.investmentsCents).toBe(sum("investments"));
+    expect(worth.loansCents).toBe(sum("loans"));
+    expect(worth.overdrawnCents).toBe(4500);
+  });
+
+  // Mutation: the overdrawn amount added to the cash group's total.
+  it("the cash group's total is the plan's cash, with the overdrawn account listed but not added", () => {
+    if (worth.kind !== "total") throw new Error("fixture did not add up");
+    const cash = planAccountGroups(mixed, worth).groups.find((g) => g.key === "cash");
+    expect(cash?.totalCents).toBe(worth.cashCents);
+    expect(cash?.totalCents).toBe(420000);
+    expect(cash?.accounts.some((r) => r.overdrawn)).toBe(true);
+    // Each group's figure is the total's own.
+    const totals = Object.fromEntries(planAccountGroups(mixed, worth).groups.map((g) => [g.key, g.totalCents]));
+    expect(totals).toEqual({
+      cash: worth.cashCents,
+      investments: worth.investmentsCents,
+      credit_cards: worth.creditCardsCents,
+      loans: worth.loansCents,
+    });
+  });
+
+  it("has no group totals when no total was added up, and no empty group", () => {
+    const missing = planNetWorth([failed(1)], mixed, summaryFor(mixed));
+    expect(missing.kind).toBe("missing");
+    const { groups } = planAccountGroups(mixed, missing);
+    expect(groups.every((g) => g.totalCents === null)).toBe(true);
+    const onlyCash = [account({ accountId: "chk", currentCents: 100 })];
+    expect(planAccountGroups(onlyCash, planNetWorth([ok(1)], onlyCash, summaryFor(onlyCash))).groups.map((g) => g.key)).toEqual([
+      "cash",
+    ]);
+  });
+
+  it("netWorthView is what the plan screen draws for the same figures", () => {
+    const screen = screenOf([ok(1)], mixed, insights());
+    expect(netWorthView(worth)).toEqual(screen.netWorth);
+    expect(netWorthView({ kind: "unavailable" })).toEqual({
+      kind: "lines",
+      lines: [NET_WORTH_UNAVAILABLE],
+      notCounted: [],
+    });
   });
 });
 
@@ -638,9 +741,30 @@ describe("planSummaryAnswer", () => {
     }
   });
 
-  // Mutation: the date is read on the UTC axis.
-  it("T16: the date reads as month and day on the browser's calendar", () => {
-    expect(formatAsOf(new Date(2026, 10, 30))).toBe("As of November 30");
-    expect(formatAsOf(new Date(2026, 0, 1, 0, 5))).toBe("As of January 1");
+  // Mutation: the date taken from the browser's clock (new Date()) or read on
+  // another calendar than the zone the request carried, instead of the
+  // banks' last update through the money screen's line.
+  it("T18: the date is the banks' last update, in the money screen's words, on the request's calendar", () => {
+    const answerFor = (connections: Connection[]) => {
+      const answer = planSummaryAnswer(true, body(connections, [], summary(), insights()));
+      if (answer.kind !== "loaded") throw new Error("fixture did not load");
+      return answer;
+    };
+    const late = { ...ok(1), lastSuccessfulUpdate: "2026-11-27T02:30:00Z" };
+    const older = { ...ok(2), lastSuccessfulUpdate: "2026-11-24T15:00:00Z" };
+    for (const [connections, zone] of [
+      [[late], "America/Los_Angeles"],
+      [[late], "Asia/Seoul"],
+      [[late, older], "UTC"],
+      [[late, { ...ok(2), lastSuccessfulUpdate: null }], "UTC"],
+    ] as Array<[Connection[], string]>) {
+      const screen = planScreen(answerFor(connections), zone);
+      expect(screen.asOf).toBe(connectionsUpdatedLine(answerFor(connections).response.connections, zone));
+    }
+    expect(planScreen(answerFor([late]), "America/Los_Angeles").asOf).toBe("Updated Nov 26");
+    expect(planScreen(answerFor([late]), "Asia/Seoul").asOf).toBe("Updated Nov 27");
+    expect(planScreen(answerFor([late, older]), "UTC").asOf).toBe("Bank 2 updated Nov 24");
+    // No bank read: no date at all, never today's.
+    expect(planScreen(answerFor([failed(1)]), "UTC").asOf).toBe("");
   });
 });

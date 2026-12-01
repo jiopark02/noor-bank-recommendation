@@ -28,6 +28,7 @@ import {
   readBankData,
   resolveToday,
   collapsedAccountIds,
+  summaryConnections,
   toDisplayTransaction,
   toPackageInput,
   type EngineInputDates,
@@ -964,6 +965,60 @@ describe("engine input fields", () => {
       expect(r.engineConnections[0]).toMatchObject({ state: "ok", lastSuccessfulUpdate: null });
       expect(r.transactions).toHaveLength(1);
     }
+  });
+
+  it("the last update goes only into the summary's connections; a read's own statuses keep three fields", async () => {
+    const { plaid } = fakePlaid({
+      TOKEN_1: { item: { lastSuccessfulUpdate: "2026-11-11T03:00:00Z" } },
+      TOKEN_2: { item: { lastSuccessfulUpdate: "2026-11-09T03:00:00Z" }, accounts: plaidError("ITEM_LOGIN_REQUIRED") },
+    });
+    const read = await readBankData(USER, [row(1), row(2)], ALL, RANGE, deps(plaid));
+    // Every other reader of a bank read (the chat, the household's shared
+    // accounts) gets these objects: no update time travels with them.
+    for (const c of read.connections) {
+      expect(Object.keys(c).sort()).toEqual(["institutionName", "itemId", "status"]);
+    }
+    expect(summaryConnections(read)).toEqual([
+      { ...read.connections[0], lastSuccessfulUpdate: "2026-11-11T03:00:00Z" },
+      { ...read.connections[1], lastSuccessfulUpdate: null },
+    ]);
+  });
+
+  it("pairs a status with the engine connection of its own key, and gives null rather than a neighbour's value", async () => {
+    const { plaid } = fakePlaid({
+      TOKEN_1: { item: { lastSuccessfulUpdate: "2026-11-21T03:00:00Z" } },
+      TOKEN_2: { item: { lastSuccessfulUpdate: "2026-11-22T03:00:00Z" } },
+      TOKEN_3: { item: { lastSuccessfulUpdate: "2026-11-23T03:00:00Z" } },
+    });
+    const read = await readBankData(USER, [row(1), row(2), row(3)], ALL, RANGE, deps(plaid));
+    const updates = (r: typeof read) => summaryConnections(r).map((c) => c.lastSuccessfulUpdate);
+    expect(updates(read)).toEqual([
+      "2026-11-21T03:00:00Z",
+      "2026-11-22T03:00:00Z",
+      "2026-11-23T03:00:00Z",
+    ]);
+
+    // The engine list in another order: each still finds its own.
+    const reordered = { ...read, engineConnections: read.engineConnections.slice().reverse() };
+    expect(updates(reordered)).toEqual(updates(read));
+
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    errors.mockClear();
+    // One engine connection missing: nothing is shifted onto another bank.
+    const missing = { ...read, engineConnections: read.engineConnections.slice(1) };
+    expect(updates(missing)).toEqual([null, null, null]);
+    // The same length, but a key that names no status: that bank only is null.
+    const rekeyed = {
+      ...read,
+      engineConnections: read.engineConnections.map((c, i) => (i === 1 ? { ...c, connectionKey: "c9" } : c)),
+    };
+    expect(updates(rekeyed)).toEqual(["2026-11-21T03:00:00Z", null, "2026-11-23T03:00:00Z"]);
+    const lines = errors.mock.calls.map((call) => String(call[0]));
+    expect(lines).toEqual([
+      "[finance-summary] last_update_unpaired=3 connections=3 engine_connections=2",
+      "[finance-summary] last_update_unpaired=1 connections=3 engine_connections=3",
+    ]);
+    errors.mockRestore();
   });
 
   it("the Item is not read when accounts are not", async () => {

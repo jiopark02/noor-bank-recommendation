@@ -392,12 +392,23 @@ describe("the screens", () => {
     expect(MONEY.split("<SharePrompt ").length - 1).toBe(1);
     expect(MONEY).toContain("<SharePrompt refreshKey={sharePromptKey} />");
     expect(MONEY.split("sharePromptKey").length - 1).toBe(2);
-    expect(MONEY.split("setSharePromptKey").length - 1).toBe(2);
+    // Declared once, and bumped after a new bank, a re-link and a removal.
+    expect(MONEY.split("setSharePromptKey").length - 1).toBe(4);
     const exchange = MONEY.slice(
       MONEY.indexOf("const handleExchangeConnected = useCallback(() => {"),
       MONEY.indexOf("const bankExchange = usePlaidExchange({")
     );
     expect(exchange).toContain("setSharePromptKey((k) => k + 1);");
+    const relinked = MONEY.slice(
+      MONEY.indexOf("const handleRelinkSuccess = useCallback(async () => {"),
+      MONEY.indexOf("const handleRelinkExit = useCallback(")
+    );
+    expect(relinked).toContain("setSharePromptKey((k) => k + 1);");
+    const removed = MONEY.slice(
+      MONEY.indexOf("const handleRemoveConnection = useCallback(async () => {"),
+      MONEY.indexOf("const handleAskRemove = useCallback(")
+    );
+    expect(removed).toContain("setSharePromptKey((k) => k + 1);");
 
     // The household screen's back button stays a replace to the dashboard.
     expect(HOUSEHOLD).toContain("onClick={() => router.replace('/dashboard')}");

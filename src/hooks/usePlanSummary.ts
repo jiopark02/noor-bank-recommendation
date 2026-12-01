@@ -12,18 +12,20 @@ import { planSummaryAnswer, type PlanSummaryAnswer } from "@/lib/planView";
  *   loading - no answer yet
  *   none    - the user has no active bank connection
  *   failed  - the summary could not be read; offer a retry
- *   loaded  - an answer arrived, read at `readAt`
+ *   loaded  - an answer arrived, for a request that carried `timeZone`
  */
 export type PlanSummaryState =
   | { kind: "loading" }
   | { kind: "none" }
   | { kind: "failed" }
-  | (Extract<PlanSummaryAnswer, { kind: "loaded" }> & { readAt: Date });
+  | (Extract<PlanSummaryAnswer, { kind: "loaded" }> & { timeZone: string | null });
 
 /**
  * The plan screen's one read of the finance summary, for the signed-in user
  * only. The request carries the session's bearer token and the browser's time
- * zone, nothing else. It runs under the bank screens' limit, its body read
+ * zone, nothing else; the same zone is kept with the answer, so the screen's
+ * dates are read on the calendar the server counted in. It runs under the
+ * bank screens' limit, its body read
  * included, so an answer that never comes ends as a failure. Only the latest
  * request writes state: an earlier one that answers late, or one that answers
  * after the screen has gone, is dropped. Nothing is written to browser
@@ -38,20 +40,21 @@ export function usePlanSummary(): { state: PlanSummaryState; retry: () => void }
     let next: PlanSummaryState;
     try {
       const headers = buildJsonAuthorizedHeaders(await getSupabaseBearerHeaders());
+      const timeZone = browserTimeZone();
       const answer = await withFetchTimeout(
         BANK_SCREEN_FETCH_TIMEOUT_MS,
         async (signal) => {
           const response = await fetch("/api/finance/summary", {
             method: "POST",
             headers,
-            body: JSON.stringify({ timeZone: browserTimeZone() }),
+            body: JSON.stringify({ timeZone }),
             signal,
           });
           const body: unknown = await response.json().catch(() => null);
           return planSummaryAnswer(response.ok, body);
         }
       );
-      next = answer.kind === "loaded" ? { ...answer, readAt: new Date() } : answer;
+      next = answer.kind === "loaded" ? { ...answer, timeZone } : answer;
     } catch {
       next = { kind: "failed" };
     }

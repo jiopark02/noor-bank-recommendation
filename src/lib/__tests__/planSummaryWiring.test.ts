@@ -46,9 +46,15 @@ describe("the plan screen's summary read", () => {
     }
   });
 
-  // Mutation: the body asks for the transaction list, or carries anything else.
-  it("W2: the request body carries the time zone only", () => {
-    expect(HOOK).toContain("body: JSON.stringify({ timeZone: browserTimeZone() }),");
+  // Mutation: the body asks for the transaction list, or carries anything
+  // else; the zone kept with the answer is read again instead of being the
+  // one the request carried.
+  it("W2: the request body carries the time zone only, and the answer keeps that same zone", () => {
+    expect(count(HOOK, "browserTimeZone()")).toBe(1);
+    expect(HOOK).toContain("const timeZone = browserTimeZone();");
+    expect(HOOK).toContain("body: JSON.stringify({ timeZone }),");
+    expect(HOOK).toContain('next = answer.kind === "loaded" ? { ...answer, timeZone } : answer;');
+    expect(HOOK).not.toMatch(/new Date\(/);
     expect(count(HOOK, "JSON.stringify(")).toBe(1);
     expect(HOOK).not.toContain("includeTransactions");
     expect(HOOK).not.toMatch(/userId|user_id/);
@@ -103,8 +109,15 @@ describe("the plan screen's summary read", () => {
   it("W7: the screen draws only what the parsers and planScreen return", () => {
     expect(HOOK).toContain("planSummaryAnswer(response.ok, body)");
     expect(CONTENT).not.toMatch(/\.json\(\)/);
-    expect(CONTENT).toContain("planScreen(state, state.readAt)");
+    expect(CONTENT).toContain("planScreen(state, state.timeZone)");
     expect(CHARTS).not.toMatch(/\.json\(\)|\bfetch\(/);
+  });
+
+  // F9 — mutation: the date line drawn without its condition, so a screen with
+  // no bank read draws an empty paragraph.
+  it("W9: the date line is drawn only when there is one", () => {
+    expect(count(CONTENT, "{screen.asOf}")).toBe(1);
+    expect(CONTENT).toMatch(/\{screen\.asOf !== "" && <p[^>]*>\{screen\.asOf\}<\/p>\}/);
   });
 
   // Mutation: the spending bar maps row.segments instead of row.bars.
