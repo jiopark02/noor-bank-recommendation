@@ -138,13 +138,24 @@ export function usePlaidConnections(userId: string | null) {
         const plaidHeaders = buildJsonAuthorizedHeaders(
           await getSupabaseBearerHeaders()
         );
-        const response = await fetch("/api/plaid/disconnect", {
-          method: "POST",
-          headers: plaidHeaders,
-          body: JSON.stringify({ itemId }),
-        });
+        // The request and its body read run under the screens' limit, so a
+        // removal that never answers ends as a failed removal instead of a
+        // row left on "Removing…". The route may still finish after the limit,
+        // so a removal that ended this way may in fact have gone through.
+        const response = await withFetchTimeout(
+          BANK_SCREEN_FETCH_TIMEOUT_MS,
+          async (signal) => {
+            const res = await fetch("/api/plaid/disconnect", {
+              method: "POST",
+              headers: plaidHeaders,
+              body: JSON.stringify({ itemId }),
+              signal,
+            });
+            return { ok: res.ok, payload: asPlainObject(await res.json()) };
+          }
+        );
 
-        const payload = asPlainObject(await response.json());
+        const payload = response.payload;
         if (!response.ok) {
           // The server's own wording, unmodified. It has already chosen between
           // "try again" and "this is our fault"; the `code` it also sends is for

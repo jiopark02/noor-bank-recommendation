@@ -3,16 +3,18 @@
 // module is imported here.
 //
 // The dashboard and the money screen wait on the finance summary and the bank
-// connection list, and the bank-link buttons wait on a link token (a new
-// connection's or a re-link's). A request that never answers used to leave
-// the screen on its loading state for good. Each of those requests now runs
-// under one limit, after which it is aborted and the screen shows the error
-// state it already has for a failed request.
+// connection list, the bank-link buttons wait on a link token (a new
+// connection's or a re-link's), and the money screen waits on a bank's
+// removal. A request that never answers used to leave the screen on its
+// loading state for good. Each of those requests now runs under one limit,
+// after which it is aborted and the screen shows the error state it already
+// has for a failed request.
 // =============================================================================
 
 /**
  * The limit for the bank screens' requests to the finance summary, the
- * connection list and the two link-token routes, in milliseconds.
+ * connection list, the two link-token routes and the removal route, in
+ * milliseconds.
  *
  * It must be longer than the sum of the summary route's per-call waits for
  * Plaid's response headers. One connection makes its Plaid calls one after
@@ -30,6 +32,10 @@
  * it uses the same limit rather than a figure of its own. Each link-token route
  * makes one Plaid call, under the Plaid client's default limit, after its own
  * authentication and database reads; it uses the same limit too.
+ *
+ * The removal route revokes the bank's Item at Plaid with no limit of its own
+ * and is allowed to run longer than this, so the screen can stop waiting while
+ * the removal still goes through on the server.
  */
 export const BANK_SCREEN_FETCH_TIMEOUT_MS = 150_000;
 
