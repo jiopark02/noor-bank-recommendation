@@ -402,7 +402,11 @@ export interface DebtRow {
 }
 
 export interface DebtTabValue {
-  /** What the user owes in total, or what keeps it from being added up; empty when emptyLine is set. */
+  /**
+   * What the user owes in total, or what keeps it from being added up. Empty
+   * only when a total was added up, it is zero, and emptyLine is set; a reason
+   * the total is missing stays beside emptyLine.
+   */
   totalLines: string[];
   cards: DebtRow[];
   loans: DebtRow[];

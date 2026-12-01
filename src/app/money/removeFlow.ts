@@ -65,10 +65,11 @@ export const BANK_REMOVED = "This bank was removed.";
  * Said when the screen stopped waiting for a removal (its limit ran out) and
  * the bank cannot be shown to be gone: the route may still finish it, so it
  * is not called a failure. The screen does not read the list again by itself
- * after this, so the sentence asks only for what the user can do: refresh.
+ * after this, so the sentence asks only for what the user can do: leave the
+ * screen and come back, which reads the list again when the screen mounts.
  */
 export const REMOVE_STILL_RUNNING =
-  "This is taking longer than usual. Refresh this page in a few minutes to see whether it finished.";
+  "This is taking longer than usual. Leave this screen and come back in a few minutes to see whether it finished.";
 
 /**
  * "Chase was removed.", naming the bank the user confirmed; BANK_REMOVED when

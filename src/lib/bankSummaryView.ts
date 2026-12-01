@@ -180,7 +180,7 @@ export function formatInstantDay(value: string, timeZone: string | null): string
  * bank or several were read, so it does not count banks. Money and Plan both
  * show it.
  */
-export const UPDATE_TIME_UNKNOWN = "We don't have an update time yet.";
+export const UPDATE_TIME_UNKNOWN = "Update time unavailable.";
 
 /**
  * The one line saying how fresh the figures are, from the banks the summary
