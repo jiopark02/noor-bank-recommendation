@@ -28,6 +28,7 @@
 import type { DisplayAccount } from "./plaidEngineAdapter";
 import {
   banksNotRead,
+  connectionsUpdatedLine,
   creditUsedCents,
   formatCents,
   isNoActiveConnectionMessage,
@@ -622,7 +623,7 @@ export function planSpendingChart(insights: ScreenInsights | null): SpendingChar
   return { kind: "rows", rows };
 }
 
-// ---- the top line and the date ------------------------------------------------------
+// ---- the top line -------------------------------------------------------------------
 
 function joinNames(names: string[]): string {
   if (names.length === 1) return names[0];
@@ -641,10 +642,6 @@ export function planTopNote(
   return dataProblem ? PLAN_DATA_PROBLEM_NOTE : null;
 }
 
-/** The date the figures were read, on the browser's calendar. */
-export function formatAsOf(readAt: Date): string {
-  return `As of ${readAt.toLocaleDateString("en-US", { month: "long", day: "numeric" })}`;
-}
 
 // ---- the whole screen ---------------------------------------------------------------
 
@@ -660,6 +657,10 @@ export type NetWorthView =
   | { kind: "hidden"; notCounted: string[] };
 
 export interface PlanScreen {
+  /**
+   * How fresh the figures are (connectionsUpdatedLine), on the calendar of the
+   * time zone the request carried; empty when no bank was read.
+   */
   asOf: string;
   topNote: string | null;
   netWorth: NetWorthView;
@@ -667,10 +668,14 @@ export interface PlanScreen {
   chart: SpendingChart;
 }
 
-/** Everything the screen draws for one loaded answer. */
+/**
+ * Everything the screen draws for one loaded answer. `timeZone` is the zone
+ * the summary request carried, so the dates follow the same calendar the
+ * server counted in.
+ */
 export function planScreen(
   answer: Extract<PlanSummaryAnswer, { kind: "loaded" }>,
-  readAt: Date
+  timeZone: string | null
 ): PlanScreen {
   const { response, accounts, insights } = answer;
   const indicators = planIndicators(insights);
@@ -701,7 +706,7 @@ export function planScreen(
   }
 
   return {
-    asOf: formatAsOf(readAt),
+    asOf: connectionsUpdatedLine(response.connections, timeZone) ?? "",
     topNote: planTopNote(response.connections, dataProblem),
     netWorth,
     indicators,

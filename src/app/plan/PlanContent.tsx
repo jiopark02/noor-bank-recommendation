@@ -48,7 +48,7 @@ export default function PlanContent() {
     );
   }
 
-  const screen = planScreen(state, state.readAt);
+  const screen = planScreen(state, state.timeZone);
   const { netWorth, indicators, chart } = screen;
 
   return (

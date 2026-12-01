@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  connectionsUpdatedLine,
   creditUsedCents,
   formatCents,
   type ScreenInsights,
@@ -10,7 +11,6 @@ import {
   NOT_ENOUGH_HISTORY,
   PLAN_DATA_PROBLEM_NOTE,
   cushionSentence,
-  formatAsOf,
   netWorthComposition,
   netWorthSentence,
   notCountedLine,
@@ -153,7 +153,8 @@ function body(
   );
 }
 
-const READ_AT = new Date(2026, 10, 30);
+/** The zone the fixtures' summary request carried. */
+const TIME_ZONE = "UTC";
 
 function screenOf(
   connections: Connection[],
@@ -163,7 +164,7 @@ function screenOf(
 ): PlanScreen {
   const answer = planSummaryAnswer(true, body(connections, accounts, s, ins));
   if (answer.kind !== "loaded") throw new Error("fixture did not load");
-  return planScreen(answer, READ_AT);
+  return planScreen(answer, TIME_ZONE);
 }
 
 /** Every string anywhere in a value. */
@@ -606,7 +607,7 @@ describe("missing figures", () => {
     if (unavailable.kind === "loaded") throw new Error("accounts of the wrong shape must not load as a summary");
     const brokenAccounts = planSummaryAnswer(true, body([ok(1)], [], summary(), null));
     if (brokenAccounts.kind !== "loaded") throw new Error("fixture did not load");
-    screens.push(planScreen({ ...brokenAccounts, accounts: null }, READ_AT));
+    screens.push(planScreen({ ...brokenAccounts, accounts: null }, TIME_ZONE));
     for (const screen of screens) {
       expect(strings(screen).filter((s) => ZERO_DOLLARS.test(s))).toEqual([]);
       expect(screen.netWorth.kind).not.toBe("total");
@@ -653,9 +654,30 @@ describe("planSummaryAnswer", () => {
     }
   });
 
-  // Mutation: the date is read on the UTC axis.
-  it("T16: the date reads as month and day on the browser's calendar", () => {
-    expect(formatAsOf(new Date(2026, 10, 30))).toBe("As of November 30");
-    expect(formatAsOf(new Date(2026, 0, 1, 0, 5))).toBe("As of January 1");
+  // Mutation: the date taken from the browser's clock (new Date()) or read on
+  // another calendar than the zone the request carried, instead of the
+  // banks' last update through the money screen's line.
+  it("T18: the date is the banks' last update, in the money screen's words, on the request's calendar", () => {
+    const answerFor = (connections: Connection[]) => {
+      const answer = planSummaryAnswer(true, body(connections, [], summary(), insights()));
+      if (answer.kind !== "loaded") throw new Error("fixture did not load");
+      return answer;
+    };
+    const late = { ...ok(1), lastSuccessfulUpdate: "2026-11-27T02:30:00Z" };
+    const older = { ...ok(2), lastSuccessfulUpdate: "2026-11-24T15:00:00Z" };
+    for (const [connections, zone] of [
+      [[late], "America/Los_Angeles"],
+      [[late], "Asia/Seoul"],
+      [[late, older], "UTC"],
+      [[late, { ...ok(2), lastSuccessfulUpdate: null }], "UTC"],
+    ] as Array<[Connection[], string]>) {
+      const screen = planScreen(answerFor(connections), zone);
+      expect(screen.asOf).toBe(connectionsUpdatedLine(answerFor(connections).response.connections, zone));
+    }
+    expect(planScreen(answerFor([late]), "America/Los_Angeles").asOf).toBe("Updated Nov 26");
+    expect(planScreen(answerFor([late]), "Asia/Seoul").asOf).toBe("Updated Nov 27");
+    expect(planScreen(answerFor([late, older]), "UTC").asOf).toBe("Bank 2 updated Nov 24");
+    // No bank read: no date at all, never today's.
+    expect(planScreen(answerFor([failed(1)]), "UTC").asOf).toBe("");
   });
 });
