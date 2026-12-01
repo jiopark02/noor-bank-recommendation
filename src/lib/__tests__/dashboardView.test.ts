@@ -80,7 +80,7 @@ const ACCOUNTS: PlanAccount[] = [
 function summary(over: Partial<ScreenSummary> = {}): ScreenSummary {
   return {
     coverage: { safeToSpendShowable: true },
-    cashFlow: { incomeCents: 999900, spendingNetCents: 888800, period: { completeness: "complete" } },
+    cashFlow: { period: { completeness: "complete" } },
     safeToSpend: {
       status: "computed",
       reason: null,

@@ -272,7 +272,14 @@ describe("adapter -> engine package -> summary", () => {
     const engineSafe = answer.safeToSpend as Record<string, unknown>;
     expect(summary.safeToSpend.status).toBe(engineSafe.status);
     expect(summary.safeToSpend.amountCents).toBe(engineSafe.amountCents);
-    expect(summary.cashFlow.incomeCents).toBe((answer.cashFlow as Record<string, unknown>).incomeCents);
+    expect(summary.cashFlow.period.completeness).toBe(
+      ((answer.cashFlow as Record<string, unknown>).period as Record<string, unknown>).completeness
+    );
+    // The engine sends the display window's income and spending totals; no
+    // screen draws them, so they are not passed on.
+    expect(typeof (answer.cashFlow as Record<string, unknown>).incomeCents).toBe("number");
+    expect(summary.cashFlow).not.toHaveProperty("incomeCents");
+    expect(summary.cashFlow).not.toHaveProperty("spendingNetCents");
   });
 
   // "insights". Red if: a field of the insights is read from another field of

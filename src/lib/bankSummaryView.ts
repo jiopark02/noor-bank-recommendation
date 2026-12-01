@@ -599,9 +599,9 @@ const TRANSACTION_FIELDS = {
  */
 export const ENGINE_SUMMARY_FIELDS = {
   coverage: { safeToSpendShowable: "boolean" },
+  // Of the display window's cash flow only its completeness is read; its
+  // income and spending totals are drawn on no screen, so they are not sent.
   cashFlow: {
-    incomeCents: "number",
-    spendingNetCents: "number",
     period: { completeness: COMPLETENESS },
   },
   safeToSpend: {

@@ -64,7 +64,7 @@ function screenSummary(over: {
 } = {}): ScreenSummary {
   return {
     coverage: { safeToSpendShowable: true },
-    cashFlow: { incomeCents: 0, spendingNetCents: 0, period: { completeness: "complete" } },
+    cashFlow: { period: { completeness: "complete" } },
     safeToSpend: {
       status: "computed",
       reason: null,
