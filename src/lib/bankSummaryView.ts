@@ -854,8 +854,10 @@ export const SUMMARY_INSIGHTS_FIELDS = {
     },
     missing: INSIGHT_MISSING_FIELD,
   },
-  // What the cash flow of the display window leaves out: money moved under a
-  // transfer category, card payments, and refunds.
+  // What the cash flow of the display window does not count as income or
+  // spending: money moved under a transfer category, and card payments. The
+  // refunds are counted: refundsCents is what they took off the window's
+  // spending, which is already net of them.
   leftOut: {
     value: {
       orNull: {
