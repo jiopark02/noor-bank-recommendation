@@ -581,7 +581,6 @@ const TRANSACTION_FIELDS = {
   pending: "boolean",
   name: "string",
   merchantName: "string|null",
-  category: { listOf: "string" },
   // Plaid's primary personal finance category, such as "FOOD_AND_DRINK".
   pfcPrimary: "string|null",
 } as const;

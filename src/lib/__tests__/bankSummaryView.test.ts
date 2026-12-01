@@ -989,7 +989,8 @@ describe("response bodies — every field the screens read is checked", () => {
     checksEveryField(
       { transactions: SUMMARY_TRANSACTIONS_FIELDS },
       goodSummaryBody(),
-      parseSummaryTransactions
+      parseSummaryTransactions,
+      9 // A floor set to exactly the nodes this list has, so dropping any field turns it red.
     );
   });
 

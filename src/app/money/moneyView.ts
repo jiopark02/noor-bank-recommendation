@@ -61,11 +61,13 @@ export const MONEY_NO_CONNECTION = "Connect a bank to see your money.";
 export const CASH_FLOW_NOT_COUNTED =
   "Moves between your own accounts and card payments aren't counted as spending, and refunds are already taken off.";
 /**
- * The monthly averages are not applicable when every bank was read and no
- * money came in over the months counted (the engine's no_income).
+ * The monthly averages are not applicable when every bank was read and
+ * nothing counted as income over the months counted (the engine's
+ * no_income). Money moved between the user's own accounts and refunds are
+ * not income, so the sentence does not say that no money came in.
  */
 export const CASH_FLOW_NO_INCOME =
-  "No money came in to these accounts over the last few full months, so there's no monthly average yet. If your pay lands at another bank, connecting it fills this in.";
+  "We didn't find income in these accounts over the last few full months, so there's no monthly average yet. If your pay goes to another bank, connecting it fills this in.";
 export const RATES_NOT_AVAILABLE = "Rates, minimum payments and due dates aren't available yet.";
 export const NO_DEBT_LINKED = "No credit cards or loans are linked.";
 export const RECURRING_UNKNOWN = "We couldn't read your recurring charges yet.";
@@ -252,7 +254,7 @@ function averageLines(average: Average): string[] {
 /**
  * The cash flow tab, from the insights only. The monthly averages decide the
  * tab: their value gives the sentences, not enough history and a data
- * problem give one line each, and not applicable (no money came in) gives
+ * problem give one line each, and not applicable (no income found) gives
  * CASH_FLOW_NO_INCOME, so the tab is never empty. Regular deposits and other
  * income add a line each when they have a value; the median of other income
  * is not shown, and other income that tops out at or below zero has no line.
@@ -294,7 +296,7 @@ export interface RecurringRow {
   id: string;
   label: string;
   amount: string;
-  /** "Next expected Nov 30", "Was expected Nov 2", the pending label, or nothing. */
+  /** The expected date, the pending label, or nothing (recurringRowDateLine). */
   dateLine: string | null;
 }
 
@@ -317,12 +319,13 @@ export interface SpendTabValue {
   transactions: { kind: "rows"; rows: TransactionRow[] } | { kind: "unavailable"; line: string };
 }
 
-export function recurringRowDateLine(item: {
-  nextDate: string | null;
-  nextDateAssumedToday: boolean;
-  pastDue: boolean;
-  paymentSincePredicted: "counted" | "pending" | "unconfirmed" | null;
-}): string | null {
+/**
+ * The line under a recurring charge. Which line it is, if any, is decided by
+ * recurringDateLine only; a date that has passed is not called the next one.
+ */
+export function recurringRowDateLine(
+  item: Parameters<typeof recurringDateLine>[0] & { pastDue: boolean }
+): string | null {
   const line = recurringDateLine(item);
   if (line === "pending") return PAYMENT_PENDING_LABEL;
   if (line === "date" && item.nextDate !== null) {

@@ -339,6 +339,11 @@ describe("cashFlowTab", () => {
       expect(lines.every((l) => l.trim() !== ""), name).toBe(true);
       expect(lines, name).toEqual([expected]);
     }
+    // No income found is not "no money came in": transfers and refunds are
+    // not income.
+    expect(CASH_FLOW_NO_INCOME).toBe(
+      "We didn't find income in these accounts over the last few full months, so there's no monthly average yet. If your pay goes to another bank, connecting it fills this in."
+    );
   });
 });
 

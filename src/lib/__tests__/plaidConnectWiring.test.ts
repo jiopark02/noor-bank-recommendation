@@ -59,6 +59,8 @@ const STATUS = code(read("components/plaid/PlaidExchangeStatus.tsx"));
 const PLAID_LINK = code(read("components/plaid/PlaidLink.tsx"));
 const FLOW = code(read("lib/plaidConnectFlow.ts"));
 const MONEY = code(read("app/money/page.tsx"));
+/** The money screen's linked-bank list, which draws the add button and the list's exchange status. */
+const MANAGER = code(read("app/money/ConnectionManager.tsx"));
 const CONNECTIONS_HOOK = code(read("hooks/usePlaidConnections.ts"));
 
 function between(source: string, file: string, from: string, to: string): string {
@@ -214,8 +216,12 @@ describe("the public token stays in memory", () => {
     for (const card of cards) {
       expect(card).toContain("exchange={bankExchange}");
     }
-    expect(MONEY).toMatch(
-      /<AddBankButton[\s\S]*?onSuccess=\{bankExchange\.onLinkSuccess\}[\s\S]*?\/>/
+    // The add button is drawn by the list, with the exchange the screen hands it.
+    expect(MONEY).not.toContain("<AddBankButton");
+    expect(MONEY).toMatch(/<ConnectionManager[\s\S]*?exchange=\{bankExchange\}[\s\S]*?\/>/);
+    expect(MANAGER).not.toContain("usePlaidExchange(");
+    expect(MANAGER).toMatch(
+      /<AddBankButton[\s\S]*?onSuccess=\{exchange\.onLinkSuccess\}[\s\S]*?\/>/
     );
 
     // The card keeps no token and makes no request of its own.
@@ -252,8 +258,12 @@ describe("the public token stays in memory", () => {
   });
 
   it("one exchange is said once on a tab: the list's status steps aside for the card", () => {
-    expect(MONEY.split("<PlaidExchangeStatus").length - 1).toBe(1);
-    expect(MONEY).toMatch(/\{!shouldShowConnectCard && \(\s*<PlaidExchangeStatus\b/);
+    // The list draws the screen's one status line, and steps aside when the
+    // screen draws the card; the screen tells it which.
+    expect(MONEY).not.toContain("<PlaidExchangeStatus");
+    expect(MONEY).toContain("shouldShowConnectCard={shouldShowConnectCard}");
+    expect(MANAGER.split("<PlaidExchangeStatus").length - 1).toBe(1);
+    expect(MANAGER).toMatch(/\{!shouldShowConnectCard && \(\s*<PlaidExchangeStatus\b/);
     // The card draws its own status, wherever the card is drawn.
     const card = PLAID_LINK.slice(PLAID_LINK.indexOf("export function ConnectBankCard("));
     expect(card.split("<PlaidExchangeStatus").length - 1).toBe(1);
@@ -267,6 +277,7 @@ describe("the public token stays in memory", () => {
     for (const [file, source] of [
       ["PlaidLink", PLAID_LINK],
       ["money", MONEY],
+      ["money ConnectionManager", MANAGER],
     ] as const) {
       for (const passed of source.match(/progressClassName="[^"]*"/g) ?? []) {
         expect(passed, file).not.toMatch(/red/);

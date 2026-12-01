@@ -292,20 +292,32 @@ describe("recurring items", () => {
   });
 
   it("the money screen draws a charge's line only through recurringDateLine", () => {
-    const page = readFileSync(
-      fileURLToPath(new URL("../../app/money/page.tsx", import.meta.url)),
+    // The money screen's tabs take every string from moneyView, which writes
+    // the line under a recurring charge; the tab only places it.
+    const view = readFileSync(
+      fileURLToPath(new URL("../../app/money/moneyView.ts", import.meta.url)),
       "utf8"
     );
-    expect(page).toContain('{item.nextDate && recurringDateLine(item) === "date" && (');
-    expect(page).toContain('{recurringDateLine(item) === "pending" && (');
-    // The pending wording comes from the tested constant, never typed in.
-    expect(page).toContain("{PAYMENT_PENDING_LABEL}");
-    expect(page).not.toContain("Payment pending");
-    // Nothing on the page decides from the payment field itself.
-    expect(page).not.toMatch(/paymentSincePredicted|paidSincePredicted/);
-    // The date line is drawn in one place only.
-    expect(page.match(/Next expected/g) ?? []).toHaveLength(1);
-    expect(page.match(/Was expected/g) ?? []).toHaveLength(1);
+    const spend = readFileSync(
+      fileURLToPath(new URL("../../app/money/SpendTab.tsx", import.meta.url)),
+      "utf8"
+    );
+    expect(view).toContain("const line = recurringDateLine(item);");
+    expect(view).toContain('if (line === "pending") return PAYMENT_PENDING_LABEL;');
+    expect(view).toContain('if (line === "date" && item.nextDate !== null) {');
+    expect(view).toContain("dateLine: recurringRowDateLine(item),");
+    expect(spend).toContain("{item.dateLine}");
+    for (const [file, source] of [["moneyView", view], ["SpendTab", spend]]) {
+      // The pending wording comes from the tested constant, never typed in.
+      expect(source, file).not.toContain("Payment pending");
+      // Nothing on the screen decides from the payment field itself.
+      expect(source, file).not.toMatch(/paymentSincePredicted|paidSincePredicted/);
+      expect(source, file).not.toMatch(/recurringDateLine\(item\) ===/);
+    }
+    // The date line is written in one place only.
+    expect(view.match(/Next expected/g) ?? []).toHaveLength(1);
+    expect(view.match(/Was expected/g) ?? []).toHaveLength(1);
+    expect(spend).not.toMatch(/Next expected|Was expected/);
   });
 
   it("an item without nextDateAssumedToday is a failed read", () => {
@@ -571,14 +583,24 @@ describe("the order recurring charges are drawn in", () => {
   // Red if: a screen draws recurring charges from anything but the parsed
   // body, or puts them in another order on its own.
   it("both screens draw recurring charges only from the parsed body, in its order", () => {
+    const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
     for (const page of ["../../app/dashboard/page.tsx", "../../app/money/page.tsx"]) {
-      const source = readFileSync(fileURLToPath(new URL(page, import.meta.url)), "utf8");
-      expect(source, page).toContain("parseFinanceSummaryResponse(");
-      expect(source, page).toContain("recurringItems: summary ? summary.recurring.items : [],");
-      expect(source, page).not.toMatch(/recurringItems[^\n]*\.(?:sort|reverse)\(/);
-      const draws = source.match(/figures\.recurringItems(?:\.slice\([^)]*\))?\.map\(/g) ?? [];
-      expect(draws.length, page).toBeGreaterThan(0);
+      expect(read(page), page).toContain("parseFinanceSummaryResponse(");
     }
+    const dashboard = read("../../app/dashboard/page.tsx");
+    expect(dashboard).toContain("recurringItems: summary ? summary.recurring.items : [],");
+    expect(dashboard).not.toMatch(/recurringItems[^\n]*\.(?:sort|reverse)\(/);
+    expect((dashboard.match(/figures\.recurringItems(?:\.slice\([^)]*\))?\.map\(/g) ?? []).length).toBeGreaterThan(0);
+    // The money screen: moneyView maps the parsed summary's items as they
+    // came, and the spend tab draws that list as it is given.
+    const view = read("../../app/money/moneyView.ts");
+    const spend = read("../../app/money/SpendTab.tsx");
+    expect(view).toContain("const recurring = summary.recurring;");
+    expect(view).toContain("items: recurring.items.map(");
+    for (const [file, source] of [["moneyView", view], ["SpendTab", spend]]) {
+      expect(source, file).not.toMatch(/items[^\n]*\.(?:sort|reverse)\(/);
+    }
+    expect(spend).toContain("recurring.items.map((item) => (");
   });
 });
 
