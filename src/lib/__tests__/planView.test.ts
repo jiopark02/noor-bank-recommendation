@@ -30,10 +30,25 @@ import {
  * written next to it.
  */
 
-type Connection = { itemId: string; institutionName: string | null; status: "ok" | "login_required" | "syncing" | "failed" };
+type Connection = {
+  itemId: string;
+  institutionName: string | null;
+  status: "ok" | "login_required" | "syncing" | "failed";
+  lastSuccessfulUpdate: string | null;
+};
 
-const ok = (n: number): Connection => ({ itemId: `item-${n}`, institutionName: `Bank ${n}`, status: "ok" });
-const failed = (n: number): Connection => ({ itemId: `item-${n}`, institutionName: `Bank ${n}`, status: "failed" });
+const ok = (n: number): Connection => ({
+  itemId: `item-${n}`,
+  institutionName: `Bank ${n}`,
+  status: "ok",
+  lastSuccessfulUpdate: "2026-11-27T15:00:00Z",
+});
+const failed = (n: number): Connection => ({
+  itemId: `item-${n}`,
+  institutionName: `Bank ${n}`,
+  status: "failed",
+  lastSuccessfulUpdate: null,
+});
 
 function account(over: Partial<PlanAccount> & { accountId: string }): PlanAccount {
   return {

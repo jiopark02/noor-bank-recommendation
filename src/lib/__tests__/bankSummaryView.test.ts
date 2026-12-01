@@ -36,6 +36,7 @@ import type { EngineAccount } from "../financeEngine";
 import type {
   BankConnectionStatus,
   FinanceSummaryResponse,
+  SummaryConnection,
 } from "../plaidEngineAdapter";
 
 /**
@@ -94,27 +95,33 @@ function summary(
   };
 }
 
-const ok = (n: number): BankConnectionStatus => ({
+const ok = (n: number): SummaryConnection => ({
   itemId: `item-${n}`,
   institutionName: `Bank ${n}`,
   status: "ok",
+  lastSuccessfulUpdate: "2026-11-27T15:00:00Z",
 });
 
 /**
  * A summary response. Unless a summary is given, it is the one an engine
  * gives for these connections: shown only when every one was read, and a
- * period that is complete only then.
+ * period that is complete only then. A connection given without a last
+ * update is sent with none, as the route sends a bank it did not read.
  */
 function response(
-  connections: BankConnectionStatus[],
+  connections: Array<BankConnectionStatus & { lastSuccessfulUpdate?: string | null }>,
   s?: ScreenSummary | null
 ): FinanceSummaryResponse {
-  const allRead = connections.every((c) => c.status === "ok");
+  const sent: SummaryConnection[] = connections.map((c) => ({
+    ...c,
+    lastSuccessfulUpdate: c.lastSuccessfulUpdate ?? null,
+  }));
+  const allRead = sent.every((c) => c.status === "ok");
   const computed =
     s !== undefined
       ? s
       : summary({ showable: allRead, completeness: allRead ? "complete" : "unknown" });
-  return { success: true, connections, accounts: [], transactions: [], summary: computed, insights: null };
+  return { success: true, connections: sent, accounts: [], transactions: [], summary: computed, insights: null };
 }
 
 /** A summary that also carries data issues, as an engine reports them. The screens read none. */
@@ -329,7 +336,7 @@ describe("decideBankView — banks the figures leave out", () => {
     n: number,
     status: BankConnectionStatus["status"],
     name: string | null = `Bank ${n}`
-  ): BankConnectionStatus => ({ itemId: `item-${n}`, institutionName: name, status });
+  ): SummaryConnection => ({ itemId: `item-${n}`, institutionName: name, status, lastSuccessfulUpdate: null });
 
   it("one bank not read: figures stay, and the line names it", () => {
     const view = decideBankView({

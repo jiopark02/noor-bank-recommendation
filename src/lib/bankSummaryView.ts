@@ -27,6 +27,9 @@
 //   - A linked bank's status label on the money screen says what the summary
 //     of this load read from that bank; with no summary, or no match for the
 //     bank in it, no label is drawn.
+//   - The date a screen gives its figures is the oldest last update among
+//     the banks read, on the calendar of the time zone the request carried;
+//     a bank read with no last update says so instead of a date.
 // Data issues in the summary (for example, transactions in Plaid's catch-all
 // category) are information about the figures, not a connection problem: they
 // create no action and do not hide safe-to-spend.
@@ -93,6 +96,118 @@ export function formatCalendarDay(isoDate: string): string {
   const date = new Date(isoDate + "T00:00:00Z");
   if (isNaN(date.getTime())) return isoDate;
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+// An instant as the summary sends one: seconds required, a fraction of any
+// length, and a zone of "Z" or ±hh:mm.
+const INSTANT =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+/**
+ * An instant's milliseconds since the epoch, or null for anything else. Read
+ * here rather than by Date.parse, whose handling of a fraction that is not
+ * three digits long differs between browsers. "Z" and an offset that name
+ * the same moment give the same number.
+ */
+export function instantMillis(value: string): number | null {
+  const m = INSTANT.exec(value);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (year < 1000 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  const midnight = new Date(Date.UTC(year, month - 1, day));
+  if (midnight.getUTCMonth() !== month - 1 || midnight.getUTCDate() !== day) return null;
+  const millis = m[7] === undefined ? 0 : Number((m[7] + "00").slice(0, 3));
+  let at = Date.UTC(year, month - 1, day, hour, minute, second, millis);
+  if (m[8] !== undefined) {
+    const offsetHours = Number(m[9]);
+    const offsetMinutes = Number(m[10]);
+    if (offsetHours > 23 || offsetMinutes > 59) return null;
+    const sign = m[8] === "+" ? 1 : -1;
+    at -= sign * (offsetHours * 60 + offsetMinutes) * 60_000;
+  }
+  return at;
+}
+
+/** A calendar day in a time zone: a key to compare days by, and the day as "Nov 27". */
+function dayIn(at: number, timeZone: string | null): { key: string; label: string } {
+  const read = (zone: string) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    }).formatToParts(new Date(at));
+    const part = (type: string) => {
+      for (let i = 0; i < parts.length; i++) if (parts[i].type === type) return parts[i].value;
+      return "";
+    };
+    return {
+      key: `${part("year")}-${part("month")}-${part("day")}`,
+      label: `${part("month")} ${part("day")}`,
+    };
+  };
+  if (timeZone !== null) {
+    try {
+      return read(timeZone);
+    } catch {
+      // A zone this browser does not know: the UTC calendar instead.
+    }
+  }
+  return read("UTC");
+}
+
+/**
+ * An instant as the calendar day it falls on in `timeZone` ("Nov 27"), or
+ * null when it is not an instant. A zone that is null, or that the browser
+ * does not know, reads the day on the UTC calendar.
+ */
+export function formatInstantDay(value: string, timeZone: string | null): string | null {
+  const at = instantMillis(value);
+  return at === null ? null : dayIn(at, timeZone).label;
+}
+
+export const UPDATE_NOT_SENT_YET = "Some banks haven't sent an update yet.";
+
+/**
+ * The one line saying how fresh the figures are, from the banks the summary
+ * read. Banks that were not read are named elsewhere and are not counted.
+ *   - a bank read with no last update (or one that is not an instant) means
+ *     the age of the figures is not known: UPDATE_NOT_SENT_YET;
+ *   - every bank updated on the same day: "Updated Nov 27";
+ *   - otherwise the bank with the oldest update, by name: "Chase updated
+ *     Nov 24". On a tie the first in the summary's order is named.
+ * Days are counted in `timeZone`, the zone the summary request carried.
+ * null when no bank was read.
+ */
+export function connectionsUpdatedLine(
+  connections: ScreenSummaryResponse["connections"],
+  timeZone: string | null
+): string | null {
+  let any = false;
+  let oldest: { at: number; name: string } | null = null;
+  const days: string[] = [];
+  for (let i = 0; i < connections.length; i++) {
+    const c = connections[i];
+    if (c.status !== "ok") continue;
+    any = true;
+    const at = c.lastSuccessfulUpdate === null ? null : instantMillis(c.lastSuccessfulUpdate);
+    if (at === null) return UPDATE_NOT_SENT_YET;
+    const day = dayIn(at, timeZone).key;
+    if (days.indexOf(day) < 0) days.push(day);
+    if (oldest === null || at < oldest.at) {
+      oldest = { at, name: c.institutionName || UNNAMED_BANK };
+    }
+  }
+  if (!any || oldest === null) return null;
+  const label = dayIn(oldest.at, timeZone).label;
+  return days.length === 1 ? `Updated ${label}` : `${oldest.name} updated ${label}`;
 }
 
 /**
@@ -452,6 +567,8 @@ const CONNECTION_FIELDS = {
   itemId: "string",
   institutionName: "string|null",
   status: { oneOf: ["ok", "login_required", "syncing", "failed"] },
+  // When the bank last sent its transactions; null when it is not known.
+  lastSuccessfulUpdate: "string|null",
 } as const;
 
 const COMPLETENESS = { oneOf: ["complete", "possibly_truncated", "unknown"] } as const;

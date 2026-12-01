@@ -38,6 +38,7 @@ function summaryOf(connections: Array<[number, Status]>): ScreenSummaryResponse 
       itemId: `item-${n}`,
       institutionName: `Bank ${n}`,
       status,
+      lastSuccessfulUpdate: null,
     })),
     accounts: [],
     summary: null,
@@ -117,7 +118,9 @@ describe("linkedBankRows — a summary in which no bank was read", () => {
     // and the connections with their statuses.
     const body: unknown = {
       success: true,
-      connections: [{ itemId: "item-1", institutionName: "Bank 1", status: "failed" }],
+      connections: [
+        { itemId: "item-1", institutionName: "Bank 1", status: "failed", lastSuccessfulUpdate: null },
+      ],
       accounts: [],
       summary: null,
       transactions: [],
