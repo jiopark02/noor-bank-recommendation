@@ -16,6 +16,9 @@
 //     is left out of the total and named on its own line.
 //   - A checking or savings account below zero is money owed to the bank, so
 //     it is listed with what the user owes, never as a negative amount owned.
+//   - Accounts listed by group (planAccountGroups) are grouped by the same
+//     rules the total adds them up by, and each group's figure is the total's
+//     own; an overdrawn account listed with cash is not part of the cash.
 //   - A spending bar draws only the parts above zero; every part's amount is
 //     still written out for screen readers.
 //   - The parts listed under a total always add up to that total.
@@ -194,6 +197,32 @@ function isCountedType(type: string): boolean {
   return OWNED_TYPES.indexOf(type) >= 0 || OWED_TYPES.indexOf(type) >= 0;
 }
 
+/**
+ * Where one account goes, by the rules planNetWorth adds up by:
+ *   - no currency, another currency than US dollars, or a type other than
+ *     depository, investment, brokerage, credit or loan: not counted, with
+ *     the reason;
+ *   - checking and savings below zero: overdrawn, money owed to the bank;
+ *   - checking and savings at or above zero, or with no balance: cash;
+ *   - investment and brokerage: investments; credit: credit cards; loan:
+ *     loans.
+ */
+export type PlanAccountKind =
+  | { counted: "cash" | "overdrawn" | "investments" | "credit_cards" | "loans" }
+  | { notCounted: NotCountedReason };
+
+export function planAccountKind(a: PlanAccount): PlanAccountKind {
+  if (a.currency === null) return { notCounted: "currency_unknown" };
+  if (a.currency !== "USD") return { notCounted: "not_usd" };
+  if (!isCountedType(a.type)) return { notCounted: "type_unknown" };
+  if (a.type === "depository") {
+    return { counted: a.currentCents !== null && a.currentCents < 0 ? "overdrawn" : "cash" };
+  }
+  if (a.type === "credit") return { counted: "credit_cards" };
+  if (a.type === "loan") return { counted: "loans" };
+  return { counted: "investments" };
+}
+
 function nonEmpty(value: string | null): value is string {
   return value !== null && value.trim() !== "";
 }
@@ -247,15 +276,9 @@ export function planNetWorth(
   const counted: PlanAccount[] = [];
   for (let i = 0; i < accounts.length; i++) {
     const a = accounts[i];
-    if (a.currency === null) {
-      notCounted.push({ name: a.name, reason: "currency_unknown" });
-    } else if (a.currency !== "USD") {
-      notCounted.push({ name: a.name, reason: "not_usd" });
-    } else if (!isCountedType(a.type)) {
-      notCounted.push({ name: a.name, reason: "type_unknown" });
-    } else {
-      counted.push(a);
-    }
+    const kind = planAccountKind(a);
+    if ("notCounted" in kind) notCounted.push({ name: a.name, reason: kind.notCounted });
+    else counted.push(a);
   }
 
   const banks = banksNotRead(connections);
@@ -317,14 +340,12 @@ export function planNetWorth(
   for (let i = 0; i < others.length; i++) {
     const a = others[i];
     const cents = a.currentCents as number;
-    if (a.type === "depository") {
-      if (cents >= 0) cashCents += cents;
-      else overdrawnCents += -cents;
-    } else if (a.type === "loan") {
-      loansCents += cents;
-    } else {
-      investmentsCents += cents;
-    }
+    const kind = planAccountKind(a);
+    if (!("counted" in kind)) continue;
+    if (kind.counted === "cash") cashCents += cents;
+    else if (kind.counted === "overdrawn") overdrawnCents += -cents;
+    else if (kind.counted === "loans") loansCents += cents;
+    else if (kind.counted === "investments") investmentsCents += cents;
   }
   const ownCents = cashCents + investmentsCents;
   const oweCents = creditCardsCents + loansCents + overdrawnCents;
@@ -425,6 +446,78 @@ export function netWorthComposition(
       parts: oweParts,
     },
   };
+}
+
+// ---- the accounts, grouped ------------------------------------------------------
+
+export type PlanAccountGroupKey = "cash" | "investments" | "credit_cards" | "loans";
+
+export interface PlanAccountGroup {
+  key: PlanAccountGroupKey;
+  label: string;
+  /**
+   * The group's total as planNetWorth added it up, or null when no total was
+   * added up. Cash is the cash total alone: an overdrawn account is listed in
+   * the cash group but owed, so it is never part of this figure.
+   */
+  totalCents: number | null;
+  /** The group's accounts, in the order the summary sent them. */
+  accounts: Array<{ account: PlanAccount; overdrawn: boolean }>;
+}
+
+export interface PlanAccountGroups {
+  /** The groups that hold an account, in the order cash, investments, cards, loans. */
+  groups: PlanAccountGroup[];
+  /** Accounts left out of the total, each with its reason. */
+  notCounted: NotCounted[];
+}
+
+const GROUP_ORDER: Array<{ key: PlanAccountGroupKey; label: string }> = [
+  { key: "cash", label: CASH_LABEL },
+  { key: "investments", label: INVESTMENTS_LABEL },
+  { key: "credit_cards", label: CREDIT_CARDS_LABEL },
+  { key: "loans", label: LOANS_LABEL },
+];
+
+/**
+ * The accounts in the same four groups, and by the same rules
+ * (planAccountKind), that planNetWorth adds up. An overdrawn checking or
+ * savings account is listed with cash, marked overdrawn. Each group's total is
+ * taken from `worth`, never added up again here, so the two never disagree.
+ */
+export function planAccountGroups(accounts: PlanAccount[], worth: PlanNetWorth): PlanAccountGroups {
+  const lists: Record<PlanAccountGroupKey, PlanAccountGroup["accounts"]> = {
+    cash: [],
+    investments: [],
+    credit_cards: [],
+    loans: [],
+  };
+  const notCounted: NotCounted[] = [];
+  for (let i = 0; i < accounts.length; i++) {
+    const a = accounts[i];
+    const kind = planAccountKind(a);
+    if ("notCounted" in kind) {
+      notCounted.push({ name: a.name, reason: kind.notCounted });
+    } else if (kind.counted === "overdrawn") {
+      lists.cash.push({ account: a, overdrawn: true });
+    } else {
+      lists[kind.counted].push({ account: a, overdrawn: false });
+    }
+  }
+  const total = worth.kind === "total" ? worth : null;
+  const totals: Record<PlanAccountGroupKey, number | null> = {
+    cash: total ? total.cashCents : null,
+    investments: total ? total.investmentsCents : null,
+    credit_cards: total ? total.creditCardsCents : null,
+    loans: total ? total.loansCents : null,
+  };
+  const groups: PlanAccountGroup[] = [];
+  for (let i = 0; i < GROUP_ORDER.length; i++) {
+    const { key, label } = GROUP_ORDER[i];
+    if (lists[key].length === 0) continue;
+    groups.push({ key, label, totalCents: totals[key], accounts: lists[key] });
+  }
+  return { groups, notCounted };
 }
 
 // ---- indicators ----------------------------------------------------------------
@@ -656,6 +749,33 @@ export type NetWorthView =
   | { kind: "lines"; lines: string[]; notCounted: string[] }
   | { kind: "hidden"; notCounted: string[] };
 
+/**
+ * What to draw about what the user owns and owes: the sentence and its two
+ * sides when a total was added up, the lines saying what is missing when not,
+ * and the accounts left out of it either way.
+ */
+export function netWorthView(worth: PlanNetWorth): NetWorthView {
+  if (worth.kind === "unavailable") {
+    return { kind: "lines", lines: [NET_WORTH_UNAVAILABLE], notCounted: [] };
+  }
+  const notCounted = worth.notCounted.map(notCountedLine);
+  if (worth.kind === "total") {
+    const sides = netWorthComposition(worth);
+    return {
+      kind: "total",
+      sentence: netWorthSentence(worth.netCents),
+      own: sides.own,
+      owe: sides.owe,
+      notCounted,
+    };
+  }
+  if (worth.kind === "missing") {
+    const lines = netWorthMissingLines(worth);
+    return lines.length > 0 ? { kind: "lines", lines, notCounted } : { kind: "hidden", notCounted };
+  }
+  return { kind: "hidden", notCounted };
+}
+
 export interface PlanScreen {
   /**
    * How fresh the figures are (connectionsUpdatedLine), on the calendar of the
@@ -682,28 +802,7 @@ export function planScreen(
   const chart = planSpendingChart(insights);
   const dataProblem = indicators.dataProblem || chart.kind === "data_problem";
 
-  const worth = planNetWorth(response.connections, accounts, response.summary);
-  let netWorth: NetWorthView;
-  if (worth.kind === "unavailable") {
-    netWorth = { kind: "lines", lines: [NET_WORTH_UNAVAILABLE], notCounted: [] };
-  } else {
-    const notCounted = worth.notCounted.map(notCountedLine);
-    if (worth.kind === "total") {
-      const sides = netWorthComposition(worth);
-      netWorth = {
-        kind: "total",
-        sentence: netWorthSentence(worth.netCents),
-        own: sides.own,
-        owe: sides.owe,
-        notCounted,
-      };
-    } else if (worth.kind === "missing") {
-      const lines = netWorthMissingLines(worth);
-      netWorth = lines.length > 0 ? { kind: "lines", lines, notCounted } : { kind: "hidden", notCounted };
-    } else {
-      netWorth = { kind: "hidden", notCounted };
-    }
-  }
+  const netWorth = netWorthView(planNetWorth(response.connections, accounts, response.summary));
 
   return {
     asOf: connectionsUpdatedLine(response.connections, timeZone) ?? "",

@@ -13,7 +13,10 @@ import {
   cushionSentence,
   netWorthComposition,
   netWorthSentence,
+  netWorthView,
   notCountedLine,
+  planAccountGroups,
+  planAccountKind,
   planIndicators,
   planNetWorth,
   planScreen,
@@ -621,6 +624,90 @@ describe("missing figures", () => {
     const chart = planSpendingChart(zero);
     if (chart.kind !== "rows") throw new Error("expected rows");
     expect(chart.rows[0].srText).toContain("Essentials $0.00");
+  });
+});
+
+// ---- the accounts, grouped ------------------------------------------------------------
+
+describe("planAccountGroups", () => {
+  const mixed = [
+    account({ accountId: "chk", name: "Checking", currentCents: 120000 }),
+    account({ accountId: "sav", name: "Savings", subtype: "savings", currentCents: 300000 }),
+    account({ accountId: "od", name: "Overdrawn checking", currentCents: -4500 }),
+    account({ accountId: "brk", name: "Brokerage", type: "brokerage", subtype: "brokerage", currentCents: 50000 }),
+    account({ accountId: "ira", name: "IRA", type: "investment", subtype: "ira", currentCents: 70000 }),
+    card("visa", 25000, { name: "Visa" }),
+    account({ accountId: "car", name: "Car loan", type: "loan", subtype: "auto", currentCents: 800000 }),
+    account({ accountId: "eur", name: "Euro account", currency: "EUR", currentCents: 1000 }),
+    account({ accountId: "odd", name: "Odd account", type: "other", currentCents: 1000 }),
+  ];
+  const worth = planNetWorth([ok(1)], mixed, summaryFor(mixed));
+
+  // Mutation: planAccountGroups classifies on its own (an overdrawn account
+  // sent to loans, investment and brokerage split, a non-USD account grouped).
+  it("T19: groups the accounts by the same rules the total adds them up by", () => {
+    if (worth.kind !== "total") throw new Error("fixture did not add up");
+    const { groups, notCounted } = planAccountGroups(mixed, worth);
+    expect(groups.map((g) => [g.key, g.label, g.accounts.map((r) => [r.account.accountId, r.overdrawn])])).toEqual([
+      ["cash", "Cash", [["chk", false], ["sav", false], ["od", true]]],
+      ["investments", "Investments", [["brk", false], ["ira", false]]],
+      ["credit_cards", "Credit cards", [["visa", false]]],
+      ["loans", "Loans", [["car", false]]],
+    ]);
+    expect(notCounted).toEqual(worth.notCounted);
+    // Every account in a group is one the total counts, under that group.
+    for (const g of groups) {
+      for (const r of g.accounts) {
+        const kind = planAccountKind(r.account);
+        expect("counted" in kind && kind.counted, r.account.accountId).toBe(r.overdrawn ? "overdrawn" : g.key);
+      }
+    }
+    const sum = (key: string) =>
+      groups
+        .filter((g) => g.key === key)
+        .flatMap((g) => g.accounts.filter((r) => !r.overdrawn).map((r) => r.account.currentCents as number))
+        .reduce((a, b) => a + b, 0);
+    expect(worth.investmentsCents).toBe(sum("investments"));
+    expect(worth.loansCents).toBe(sum("loans"));
+    expect(worth.overdrawnCents).toBe(4500);
+  });
+
+  // Mutation: the overdrawn amount added to the cash group's total.
+  it("the cash group's total is the plan's cash, with the overdrawn account listed but not added", () => {
+    if (worth.kind !== "total") throw new Error("fixture did not add up");
+    const cash = planAccountGroups(mixed, worth).groups.find((g) => g.key === "cash");
+    expect(cash?.totalCents).toBe(worth.cashCents);
+    expect(cash?.totalCents).toBe(420000);
+    expect(cash?.accounts.some((r) => r.overdrawn)).toBe(true);
+    // Each group's figure is the total's own.
+    const totals = Object.fromEntries(planAccountGroups(mixed, worth).groups.map((g) => [g.key, g.totalCents]));
+    expect(totals).toEqual({
+      cash: worth.cashCents,
+      investments: worth.investmentsCents,
+      credit_cards: worth.creditCardsCents,
+      loans: worth.loansCents,
+    });
+  });
+
+  it("has no group totals when no total was added up, and no empty group", () => {
+    const missing = planNetWorth([failed(1)], mixed, summaryFor(mixed));
+    expect(missing.kind).toBe("missing");
+    const { groups } = planAccountGroups(mixed, missing);
+    expect(groups.every((g) => g.totalCents === null)).toBe(true);
+    const onlyCash = [account({ accountId: "chk", currentCents: 100 })];
+    expect(planAccountGroups(onlyCash, planNetWorth([ok(1)], onlyCash, summaryFor(onlyCash))).groups.map((g) => g.key)).toEqual([
+      "cash",
+    ]);
+  });
+
+  it("netWorthView is what the plan screen draws for the same figures", () => {
+    const screen = screenOf([ok(1)], mixed, insights());
+    expect(netWorthView(worth)).toEqual(screen.netWorth);
+    expect(netWorthView({ kind: "unavailable" })).toEqual({
+      kind: "lines",
+      lines: [NET_WORTH_UNAVAILABLE],
+      notCounted: [],
+    });
   });
 });
 
