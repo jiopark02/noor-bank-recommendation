@@ -140,11 +140,14 @@ describe("dashboard household card: separate from the page", () => {
     const loads = slice(PAGE, "useEffect(() => {", "const view = decideBankView(");
     expect(loads.toLowerCase()).not.toContain("household");
 
-    // After the Money block closes, directly in the section.
-    const tail = slice(PAGE, "Open Money", "</section>");
-    expect(tail).toMatch(/<\/motion\.div>\s*<HouseholdCard \/>\s*$/);
+    // The last child of the section, after every money block has closed, so
+    // no money state decides whether it is drawn.
+    expect(PAGE).toMatch(/\)\}\s*<HouseholdCard \/>\s*<\/section>/);
     const cardAt = PAGE.indexOf("<HouseholdCard />");
-    expect(PAGE.lastIndexOf("moneyDisplay", cardAt)).toBeLessThan(PAGE.indexOf("Open Money"));
+    const lastMoneyBlock = PAGE.lastIndexOf("{money.kind", cardAt);
+    expect(lastMoneyBlock).toBeGreaterThan(-1);
+    const between = PAGE.slice(lastMoneyBlock, cardAt);
+    expect(between.split("(").length).toBe(between.split(")").length);
   });
 
   it("T-D2 the card loads through loadHouseholdCard only, with no props, no storage and no sign-out", () => {

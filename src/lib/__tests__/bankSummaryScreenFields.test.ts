@@ -6,7 +6,6 @@ import {
   HIDDEN_SAFE_TO_SPEND_ANSWER,
   orderRecurringItems,
   NO_CASH_ACCOUNT_HINT,
-  NO_CASH_ACCOUNT_LABEL,
   parseFinanceSummaryResponse,
   PAYMENT_PENDING_LABEL,
   pickFields,
@@ -14,7 +13,6 @@ import {
   safeToSpendHiddenReason,
   safeToSpendHorizonPhrase,
   safeToSpendLines,
-  spendableCashCents,
   spendableCashTile,
   SUMMARY_RESPONSE_FIELDS,
   type BankView,
@@ -30,10 +28,10 @@ import {
  * Mutations that turn this file red:
  *   - safeToSpend.horizon or .totals, or a recurring item's monthlyCents,
  *     no longer allowed to be null in the field list          -> null fields
- *   - the spendable-cash tile drawing totals (or 0) when safe-to-spend was
- *     not computed, or `?? 0` anywhere on that path              -> tile
- *   - a missing checking account drawn as a dash, or an unknown balance
- *     drawn as "No checking account linked"                      -> tile
+ *   - the cash behind safe-to-spend given an amount (or 0) when the figure
+ *     was not computed, or `?? 0` anywhere on that path          -> tile
+ *   - a missing checking account read as an unknown balance, or the
+ *     other way round                                            -> tile
  *   - the cash total drawn for any reason but the one where no bank
  *     reported a recurring charge, or not drawn for that one     -> tile
  *   - an unknown monthly amount drawn as $0.00/mo                 -> items
@@ -132,10 +130,9 @@ describe("summary fields that may be null", () => {
   });
 });
 
-describe("the spendable-cash tile", () => {
-  it("shows the cash safe-to-spend was computed from", () => {
+describe("the cash behind safe-to-spend (spendableCashTile)", () => {
+  it("is the cash safe-to-spend was computed from", () => {
     expect(spendableCashTile(screenSummary())).toEqual({ kind: "amount", cents: 100000 });
-    expect(spendableCashCents({ kind: "amount", cents: 100000 })).toBe(100000);
   });
 
   it("with no connection the zero is true", () => {
@@ -145,16 +142,12 @@ describe("the spendable-cash tile", () => {
   it("no checking account says so, with a hint to link one", () => {
     const tile = spendableCashTile(unavailable("no_cash_account"));
     expect(tile).toEqual({ kind: "no_cash_account" });
-    expect(spendableCashCents(tile)).toBeNull();
-    expect(NO_CASH_ACCOUNT_LABEL).toBe("No checking account linked");
     expect(NO_CASH_ACCOUNT_HINT).not.toBe("");
   });
 
-  it("any other reason draws a dash, never an amount", () => {
+  it("any other reason has no amount", () => {
     for (const reason of ["stale_balance", "null_balance", "history_incomplete", "recurring_unavailable", "x"]) {
-      const tile = spendableCashTile(unavailable(reason));
-      expect(tile, reason).toEqual({ kind: "unknown" });
-      expect(formatCentsOrDash(spendableCashCents(tile))).toBe("—");
+      expect(spendableCashTile(unavailable(reason)), reason).toEqual({ kind: "unknown" });
     }
   });
 
@@ -167,10 +160,9 @@ describe("the spendable-cash tile", () => {
   it("a figure held back only because no bank reported a recurring charge shows the cash total", () => {
     const tile = spendableCashTile(unavailable("recurring_empty_unknown", 95000));
     expect(tile).toEqual({ kind: "amount", cents: 95000 });
-    expect(spendableCashCents(tile)).toBe(95000);
   });
 
-  it("that reason with no cash total draws a dash", () => {
+  it("that reason with no cash total has no amount", () => {
     expect(spendableCashTile(unavailable("recurring_empty_unknown", null))).toEqual({ kind: "unknown" });
   });
 
@@ -360,11 +352,11 @@ describe("the safe-to-spend horizon in a sentence", () => {
 });
 
 /*
- * The dashboard's safe-to-spend lines. The figure also sets aside money the
- * summary does not itemize, so the lines carry no breakdown; a listed
- * breakdown would not add up to it. The one other amount is the cushion the
- * figure leaves in the account, passed in from the summary. The dashboard
- * never reads the uncovered-obligations field
+ * The dashboard's safe-to-spend sentence and the note under it. The figure
+ * also sets aside money the summary does not itemize, so the lines carry no
+ * breakdown; a listed breakdown would not add up to it. The one other amount
+ * is the cushion the figure leaves in the account, passed in from the
+ * summary. The dashboard never reads the uncovered-obligations field
  * (dashboardBankReadErrors.test.ts), and the field lists carry neither that
  * field nor the itemized totals.
  *
@@ -390,8 +382,8 @@ describe("the dashboard's safe-to-spend lines", () => {
     for (const horizon of [monthEnd, nextIncome]) {
       const lines = safeToSpendLines(12345, horizon, CUSHION);
       expect(lines.statement).toBe(linesFor(12345, horizon).statement);
-      expect(lines.answer).toBe(
-        "That's what's left after setting aside upcoming bills, card payments, your usual spending and other expected costs, and keeping a $300.00 cushion in your account."
+      expect(lines.note).toBe(
+        "Upcoming bills, card payments, your usual spending and other expected costs are already set aside, and a $300.00 cushion stays in your account."
       );
     }
   });
@@ -400,8 +392,8 @@ describe("the dashboard's safe-to-spend lines", () => {
     for (const horizon of [monthEnd, nextIncome]) {
       const lines = safeToSpendLines(-12345, horizon, CUSHION);
       expect(lines.statement).toBe(linesFor(-12345, horizon).statement);
-      expect(lines.answer).toBe(
-        "That covers upcoming bills, card payments, your usual spending and other expected costs, plus a $300.00 cushion I'd keep in your account."
+      expect(lines.note).toBe(
+        "That covers upcoming bills, card payments, your usual spending and other expected costs, plus a $300.00 cushion kept in your account."
       );
     }
   });
@@ -411,10 +403,10 @@ describe("the dashboard's safe-to-spend lines", () => {
       for (const horizon of [monthEnd, nextIncome]) {
         const lines = safeToSpendLines(amount, horizon, CUSHION);
         expect(amountsIn(lines.statement)).toEqual(["$123.45"]);
-        expect(amountsIn(lines.answer)).toEqual(["$300.00"]);
+        expect(amountsIn(lines.note)).toEqual(["$300.00"]);
       }
     }
-    expect(amountsIn(safeToSpendLines(12345, monthEnd, 75000).answer)).toEqual(["$750.00"]);
+    expect(amountsIn(safeToSpendLines(12345, monthEnd, 75000).note)).toEqual(["$750.00"]);
   });
 
   it("no cushion, 0 or none given, reads as the lines without one", () => {
@@ -422,42 +414,41 @@ describe("the dashboard's safe-to-spend lines", () => {
       for (const horizon of [monthEnd, nextIncome]) {
         expect(safeToSpendLines(amount, horizon, null)).toEqual(linesFor(amount, horizon));
         const lines = safeToSpendLines(amount, horizon, null);
-        expect(lines.answer).not.toContain("cushion");
-        expect(linesFor(amount, horizon).answer).not.toContain("cushion");
+        expect(lines.note).not.toContain("cushion");
+        expect(linesFor(amount, horizon).note).not.toContain("cushion");
       }
     }
   });
 
   it("a figure of 0 or more, through the month's end", () => {
     expect(linesFor(12345, monthEnd)).toEqual({
-      statement: "You have about $123.45 to spend through Nov 30.",
-      answer:
-        "That's what's left after setting aside upcoming bills, card payments, your usual spending and other expected costs.",
+      statement: "You can spend $123.45 through Nov 30.",
+      note:
+        "Upcoming bills, card payments, your usual spending and other expected costs are already set aside.",
     });
-    expect(linesFor(0, monthEnd).statement).toBe("You have about $0.00 to spend through Nov 30.");
+    expect(linesFor(0, monthEnd).statement).toBe("You can spend $0.00 through Nov 30.");
   });
 
   it("a figure of 0 or more, until the next income", () => {
     expect(linesFor(12345, nextIncome)).toEqual({
-      statement: "You have about $123.45 to spend until your next income on Nov 21.",
-      answer:
-        "That's what's left after setting aside upcoming bills, card payments, your usual spending and other expected costs.",
+      statement: "You can spend $123.45 until your next income on Nov 21.",
+      note:
+        "Upcoming bills, card payments, your usual spending and other expected costs are already set aside.",
     });
   });
 
   it("a negative figure, through the month's end, states its absolute value", () => {
     expect(linesFor(-12345, monthEnd)).toEqual({
-      statement:
-        "What I'd set aside through Nov 30 comes to about $123.45 more than your cash.",
-      answer: "That covers upcoming bills, card payments, your usual spending and other expected costs.",
+      statement: "What's set aside through Nov 30 comes to about $123.45 more than your cash.",
+      note: "That covers upcoming bills, card payments, your usual spending and other expected costs.",
     });
   });
 
   it("a negative figure, until the next income, states its absolute value", () => {
     expect(linesFor(-12345, nextIncome)).toEqual({
       statement:
-        "What I'd set aside until your next income on Nov 21 comes to about $123.45 more than your cash.",
-      answer: "That covers upcoming bills, card payments, your usual spending and other expected costs.",
+        "What's set aside until your next income on Nov 21 comes to about $123.45 more than your cash.",
+      note: "That covers upcoming bills, card payments, your usual spending and other expected costs.",
     });
   });
 
@@ -471,7 +462,7 @@ describe("the dashboard's safe-to-spend lines", () => {
     for (const amount of [12345, -12345]) {
       for (const horizon of [monthEnd, nextIncome]) {
         const lines = linesFor(amount, horizon);
-        expect(amountsIn(lines.statement + " " + lines.answer)).toEqual(["$123.45"]);
+        expect(amountsIn(lines.statement + " " + lines.note)).toEqual(["$123.45"]);
       }
     }
   });
@@ -581,16 +572,16 @@ describe("the order recurring charges are drawn in", () => {
   });
 
   // Red if: a screen draws recurring charges from anything but the parsed
-  // body, or puts them in another order on its own.
-  it("both screens draw recurring charges only from the parsed body, in its order", () => {
+  // body, or puts them in another order on its own; or the dashboard draws
+  // them again (the list lives on the money screen only).
+  it("the money screen draws recurring charges only from the parsed body, in its order, and the dashboard draws none", () => {
     const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
     for (const page of ["../../app/dashboard/page.tsx", "../../app/money/page.tsx"]) {
       expect(read(page), page).toContain("parseFinanceSummaryResponse(");
     }
-    const dashboard = read("../../app/dashboard/page.tsx");
-    expect(dashboard).toContain("recurringItems: summary ? summary.recurring.items : [],");
-    expect(dashboard).not.toMatch(/recurringItems[^\n]*\.(?:sort|reverse)\(/);
-    expect((dashboard.match(/figures\.recurringItems(?:\.slice\([^)]*\))?\.map\(/g) ?? []).length).toBeGreaterThan(0);
+    for (const file of ["../../app/dashboard/page.tsx", "../../app/dashboard/dashboardView.ts"]) {
+      expect(read(file), file).not.toMatch(/\brecurring\b/);
+    }
     // The money screen: moneyView maps the parsed summary's items as they
     // came, and the spend tab draws that list as it is given.
     const view = read("../../app/money/moneyView.ts");

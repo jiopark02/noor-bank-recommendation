@@ -9,9 +9,9 @@
 //     brokerage account is below zero, and no two counted accounts look like
 //     the same account seen twice. Otherwise no total is drawn, only what is
 //     missing.
-//   - Credit cards are taken from the summary's own credit entries, the same
-//     figure the dashboard shows, so a card the engine counted once is counted
-//     once here.
+//   - Credit cards are taken from the summary's own credit entries
+//     (creditUsedCents), so a card the engine counted once is counted once
+//     here.
 //   - An account not in US dollars, with no currency, or of an unknown type,
 //     is left out of the total and named on its own line.
 //   - A checking or savings account below zero is money owed to the bank, so

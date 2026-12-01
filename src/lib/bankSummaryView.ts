@@ -46,7 +46,7 @@ import { relinkNoticeMessage, type RelinkNotice } from "./relinkNotice";
 
 /**
  *   ready       - a summary for a connected bank arrived; show its numbers.
- *   none        - no active connection; zeros are true.
+ *   none        - no active connection; no figure is drawn.
  *   unavailable - the load failed, or no bank could be read; numbers unknown.
  *   loading     - connected, no answer yet.
  */
@@ -1199,12 +1199,13 @@ export type SpendableCashTile =
   | { kind: "unknown" };
 
 /**
- * What the "Spendable cash" tile shows. With no summary (no connection) the
- * zero is true. A summary whose safe-to-spend was not computed shows no
- * amount: the cash it would have used is not known to be complete or fresh.
- * The one exception is a figure held back only because no bank reported a
- * recurring charge: the balances are known then, so the tile shows the cash
- * total the summary carries for that case, when it carries one.
+ * The cash behind safe-to-spend. With no summary (no connection) the zero is
+ * true. A summary whose safe-to-spend was not computed has no amount: the
+ * cash it would have used is not known to be complete or fresh. The one
+ * exception is a figure held back only because no bank reported a recurring
+ * charge: the balances are known then, so the amount is the cash total the
+ * summary carries for that case, when it carries one. nextActionCard reads
+ * only whether a checking account is linked from it.
  */
 export function spendableCashTile(summary: ScreenSummary | null): SpendableCashTile {
   if (summary === null) return { kind: "amount", cents: 0 };
@@ -1223,17 +1224,7 @@ export function spendableCashTile(summary: ScreenSummary | null): SpendableCashT
   return { kind: "unknown" };
 }
 
-export const NO_CASH_ACCOUNT_LABEL = "No checking account linked";
 export const NO_CASH_ACCOUNT_HINT = "Link a checking account to see your cash balance.";
-
-/**
- * The tile's amount, or null when it has none to show: formatted with
- * formatCentsOrDash, an unknown amount is a dash. A tile with no checking
- * account shows NO_CASH_ACCOUNT_LABEL in its place.
- */
-export function spendableCashCents(tile: SpendableCashTile): number | null {
-  return tile.kind === "amount" ? tile.cents : null;
-}
 
 /**
  * Why a safe-to-spend figure is not shown, or null when it is.
@@ -1284,8 +1275,8 @@ export function safeToSpendHiddenReason(
 
 /**
  * What the dashboard says when it gives no safe-to-spend figure, by reason.
- * A bank that was not read has its own message on the dashboard, naming
- * what to do for each bank, so it has no entry here.
+ * A bank that was not read has its own sentence (SAFE_TO_SPEND_BANKS_NOT_READ),
+ * drawn below the steps for each bank, so it has no entry here.
  */
 export const HIDDEN_SAFE_TO_SPEND_ANSWER: Readonly<
   Record<Exclude<SafeToSpendHidden, "banks_not_read">, string>
@@ -1300,6 +1291,39 @@ export const HIDDEN_SAFE_TO_SPEND_ANSWER: Readonly<
     "I don't have your full transaction history yet, so I'm not giving a spending number.",
   other: "I can't work out a spending number from these accounts yet.",
 };
+
+/** Said in place of the figure when a bank was not read. */
+export const SAFE_TO_SPEND_BANKS_NOT_READ =
+  "Not every bank synced, so I'm not giving a spending number yet: it could miss a card balance.";
+
+/**
+ *   figure    - draw `statement`, then `note` under it
+ *   held_back - draw `text`, which names no amount
+ *   hidden    - draw nothing: the figures are not ready
+ */
+export type SafeToSpendView =
+  | { kind: "figure"; statement: string; note: string }
+  | { kind: "held_back"; text: string }
+  | { kind: "hidden" };
+
+/**
+ * The dashboard's safe-to-spend block. A figure is stated only when
+ * safeToSpendHiddenReason says it may be shown and the engine sent an amount;
+ * a figure the engine computed without an amount is held back with the
+ * general sentence, never stated as $0.00.
+ */
+export function safeToSpendView(view: BankView, summary: ScreenSummary | null): SafeToSpendView {
+  if (view.figures !== "ready" || summary === null) return { kind: "hidden" };
+  const reason = safeToSpendHiddenReason(view, summary);
+  if (reason === "banks_not_read") return { kind: "held_back", text: SAFE_TO_SPEND_BANKS_NOT_READ };
+  if (reason !== null) return { kind: "held_back", text: HIDDEN_SAFE_TO_SPEND_ANSWER[reason] };
+  const s = summary.safeToSpend;
+  if (s.amountCents === null || s.horizon === null || s.totals === null) {
+    return { kind: "held_back", text: HIDDEN_SAFE_TO_SPEND_ANSWER.other };
+  }
+  const lines = safeToSpendLines(s.amountCents, s.horizon, s.totals.cushionFloorCents);
+  return { kind: "figure", statement: lines.statement, note: lines.note };
+}
 
 /** Plain code-unit order, the same on every platform and in every locale. */
 function compareText(a: string, b: string): number {
@@ -1361,40 +1385,40 @@ export function recurringDateLine(item: {
 }
 
 /**
- * The dashboard's safe-to-spend lines, after its greeting. What the figure
- * sets aside is named in words, never itemized, because the parts the summary
- * carries do not add up to it. A negative figure is the shortfall, stated as
- * its absolute value.
+ * The dashboard's safe-to-spend sentence and the line under it. What the
+ * figure sets aside is named in words, never itemized, because the parts the
+ * summary carries do not add up to it. A negative figure is the shortfall,
+ * stated as its absolute value.
  *
  * The figure is what is left after a cushion is kept in the account, and the
- * answer says so with the cushion's amount, the only other amount in the
+ * note says so with the cushion's amount, the only other amount in the
  * lines. That amount is the one the figure was computed with, passed in; it
- * is never written here. With no cushion (0, or none given) the answer names
+ * is never written here. With no cushion (0, or none given) the note names
  * none.
  */
 export function safeToSpendLines(
   amountCents: number,
   horizon: { to: string; rule: string },
   cushionFloorCents: number | null
-): { statement: string; answer: string } {
+): { statement: string; note: string } {
   const reach = safeToSpendHorizonPhrase(horizon);
   const cushion =
     cushionFloorCents !== null && cushionFloorCents > 0 ? formatCents(cushionFloorCents) : null;
   if (amountCents >= 0) {
     return {
-      statement: `You have about ${formatCents(amountCents)} to spend ${reach}.`,
-      answer:
-        "That's what's left after setting aside upcoming bills, card payments, your usual spending and other expected costs" +
-        (cushion === null ? "." : `, and keeping a ${cushion} cushion in your account.`),
+      statement: `You can spend ${formatCents(amountCents)} ${reach}.`,
+      note:
+        "Upcoming bills, card payments, your usual spending and other expected costs are already set aside" +
+        (cushion === null ? "." : `, and a ${cushion} cushion stays in your account.`),
     };
   }
   return {
-    statement: `What I'd set aside ${reach} comes to about ${formatCents(
+    statement: `What's set aside ${reach} comes to about ${formatCents(
       -amountCents
     )} more than your cash.`,
-    answer:
+    note:
       "That covers upcoming bills, card payments, your usual spending and other expected costs" +
-      (cushion === null ? "." : `, plus a ${cushion} cushion I'd keep in your account.`),
+      (cushion === null ? "." : `, plus a ${cushion} cushion kept in your account.`),
   };
 }
 
@@ -1418,7 +1442,7 @@ export function safeToSpendHorizonPhrase(horizon: { to: string; rule: string }):
  */
 export type NextActionCard = { kind: "hidden" } | { kind: "line"; text: string };
 
-/** A bank was not read: the steps for each bank are drawn with the figures. */
+/** A bank was not read: the steps for each bank are drawn below this line. */
 export const NEXT_ACTION_BANK_NEEDS_ATTENTION =
   "A bank connection needs your attention. See the steps below.";
 export const NEXT_ACTION_NOT_ENOUGH_DATA =
@@ -1442,9 +1466,8 @@ export const NEXT_ACTION_NOTHING_TO_MOVE =
  *     worded from what the screen already decided, never decided again here:
  *     a bank that was not read (view.actions) points at the steps drawn for
  *     each bank. With every bank read, the line asks for a checking account
- *     exactly when the spendable-cash tile does (spendableCashTile), so the
- *     two never disagree about whether one is linked; any other reason gets
- *     the general line.
+ *     exactly when spendableCashTile finds none linked; any other reason
+ *     gets the general line.
  *   - Every other step is drawn only with an amount above zero.
  *   - A step whose amount comes from the balances behind safe-to-spend is
  *     drawn only where the safe-to-spend figure itself may be: with the
@@ -1508,4 +1531,39 @@ export function nextActionCard(
     default:
       return hidden;
   }
+}
+
+/** A link drawn under the next-step line: where the user can see the step. */
+export interface NextStepLink {
+  href: string;
+  label: string;
+}
+
+/**
+ * The one link under each kind of next step. A link only goes somewhere: it
+ * changes nothing, and every move it points to is the user's own. A step with
+ * nothing to do has none.
+ */
+export const NEXT_STEP_LINKS: Readonly<
+  Record<(typeof NEXT_ACTION_KINDS)[number], NextStepLink | null>
+> = {
+  fix_connection: { href: "/money", label: "Reconnect" },
+  cover_bills: { href: "/money", label: "See your accounts" },
+  move_to_checking: { href: "/money", label: "See your accounts" },
+  move_to_emergency: { href: "/money", label: "See your accounts" },
+  pay_card: { href: "/money", label: "See your cards" },
+  review_recurring: { href: "/money", label: "See recurring charges" },
+  safe_spend: null,
+};
+
+/**
+ * The link for a next-step line: null unless nextActionCard drew a line for
+ * this step, and null for a step with nothing to do.
+ */
+export function nextStepLink(
+  card: NextActionCard,
+  next: ScreenNextAction | null
+): NextStepLink | null {
+  if (card.kind !== "line" || next === null || next.pick === null) return null;
+  return NEXT_STEP_LINKS[next.pick.kind];
 }

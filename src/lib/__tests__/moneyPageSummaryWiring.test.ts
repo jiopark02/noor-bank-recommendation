@@ -381,7 +381,8 @@ describe("the field lists name only fields that are read", () => {
       view.slice(0, listStart) +
       view.slice(listEnd) +
       MONEY.map(([, s]) => s).join("\n") +
-      read("../../app/dashboard/page.tsx");
+      read("../../app/dashboard/page.tsx") +
+      read("../../app/dashboard/dashboardView.ts");
 
     const names = new Set<string>();
     const walk = (node: unknown) => {
