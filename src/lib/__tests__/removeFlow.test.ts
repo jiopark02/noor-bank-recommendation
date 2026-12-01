@@ -2,6 +2,9 @@ import { describe, it, expect } from "vitest";
 import {
   BANK_REMOVED,
   REMOVE_IDLE,
+  REMOVE_STILL_RUNNING,
+  bankRemovedLine,
+  removedBankName,
   removeFailureNotice,
   removeFlowAsk,
   removeFlowCancel,
@@ -75,6 +78,55 @@ describe("removeFlow", () => {
     }
     // No server sentence: nothing is made up for a bank that is still there.
     expect(removeFailureNotice("a", null, [{ itemId: "a" }])).toBeNull();
+  });
+
+  // F7 — mutation: bankRemovedLine returns BANK_REMOVED whatever the name, or
+  // removeFailureNotice stops passing the name to it.
+  it("a bank found gone is named by the name of the row confirmed; with no name, 'This bank'", () => {
+    const failed = "We couldn't disconnect this bank. Please try again in a moment.";
+    const others = [{ itemId: "b", institutionName: "Other", status: "active" }];
+    expect(removeFailureNotice("a", failed, others, { institutionName: "Chase" })).toBe("Chase was removed.");
+    expect(removeFailureNotice("a", failed, [], { institutionName: "Chase", timedOut: true })).toBe(
+      "Chase was removed."
+    );
+    for (const name of [null, undefined, "", "   ", 7]) {
+      expect(removeFailureNotice("a", failed, others, { institutionName: name }), String(name)).toBe(BANK_REMOVED);
+      expect(bankRemovedLine(name), String(name)).toBe("This bank was removed.");
+    }
+  });
+
+  // F7 — mutation: removedBankName reads another row, or returns a blank name.
+  it("the name is read from the confirmed bank's row in the list the screen drew", () => {
+    const list = [
+      { itemId: "a", institutionName: "Chase" },
+      { itemId: "b", institutionName: "Amex" },
+      { itemId: "c", institutionName: " " },
+    ];
+    expect(removedBankName(list, "b")).toBe("Amex");
+    expect(removedBankName(list, "a")).toBe("Chase");
+    expect(removedBankName(list, "c")).toBeNull();
+    expect(removedBankName(list, "z")).toBeNull();
+    expect(removedBankName([], "a")).toBeNull();
+  });
+
+  // F1 — mutation: the timeout ignored (the server sentence kept for a request
+  // the screen's limit cut off), or the still-running line used for an answer
+  // the server gave.
+  it("a removal the screen stopped waiting for is never called failed unless the bank is found gone", () => {
+    const fallback = "We couldn't disconnect this bank. Please try again in a moment.";
+    const server = "We couldn't reach your bank. Please try again.";
+    const timedOut = { institutionName: "Chase", timedOut: true };
+    // Still listed, list unreadable, or a row that cannot be compared.
+    expect(removeFailureNotice("a", fallback, [{ itemId: "a" }], timedOut)).toBe(REMOVE_STILL_RUNNING);
+    expect(removeFailureNotice("a", fallback, null, timedOut)).toBe(REMOVE_STILL_RUNNING);
+    expect(removeFailureNotice("a", fallback, [{}], timedOut)).toBe(REMOVE_STILL_RUNNING);
+    expect(REMOVE_STILL_RUNNING).toBe(
+      "This is taking longer than usual. It may still finish — check back in a few minutes."
+    );
+    // An answer from the server keeps its own sentence.
+    const answered = { institutionName: "Chase", timedOut: false };
+    expect(removeFailureNotice("a", server, [{ itemId: "a" }], answered)).toBe(server);
+    expect(removeFailureNotice("a", server, null, answered)).toBe(server);
   });
 
   it("the bank in the confirm step or being removed is the one its row shows", () => {

@@ -62,14 +62,15 @@ import ConnectionManager from "./ConnectionManager";
 import DebtTab from "./DebtTab";
 import SpendTab from "./SpendTab";
 import {
-  BANK_REMOVED,
   REMOVE_IDLE,
+  bankRemovedLine,
   removeFlowAsk,
   removeFlowCancel,
   removeFlowConfirm,
   removeFailureNotice,
   removeFlowDone,
   removeLocked,
+  removedBankName,
   type RemoveFlow,
 } from "./removeFlow";
 
@@ -406,6 +407,9 @@ export default function MoneyPage() {
   const handleRemoveConnection = useCallback(async () => {
     const step = removeFlowConfirm(removeFlowRef.current);
     if (step.request === null) return;
+    // The confirmed row's name, read from the list this press was made on,
+    // before the request: the row is gone once the removal goes through.
+    const removedName = removedBankName(plaidConnections.connections, step.request);
     setRemoveFlow(step.next);
     setRemoveNotice(null);
     try {
@@ -417,13 +421,17 @@ export default function MoneyPage() {
         // The server's wording, rendered as-is. It has already picked between
         // "try again" and "this one is on us"; do not re-derive that here.
         // It is drawn only once the list has been read again: a bank the
-        // list no longer holds was removed after all, and removeFailureNotice
-        // says so instead. The decision reads the list this read returned,
-        // never the list the screen last drew.
+        // list no longer holds was removed after all, and a request the
+        // screen's limit cut off may still finish; removeFailureNotice alone
+        // decides which line. The decision reads the list this read
+        // returned, never the list the screen last drew.
         const relisted = await refetchConnections();
-        const notice = removeFailureNotice(step.request, result.message, relisted);
+        const notice = removeFailureNotice(step.request, result.message, relisted, {
+          institutionName: removedName,
+          timedOut: result.timedOut,
+        });
         setRemoveNotice(notice);
-        removed = notice === BANK_REMOVED;
+        removed = notice === bankRemovedLine(removedName);
       }
       // A bank that is gone, however it was learned, takes its sharing
       // question with it.
@@ -611,10 +619,13 @@ export default function MoneyPage() {
         </div>
       )}
 
-      {/* With no bank left the list under the accounts tab is not drawn, so
-          the line about the last removal is drawn here instead. */}
-      {plaidConnections.connections.length === 0 && removeNotice !== null && (
-        <p className="mb-4 font-ui text-[14px] text-ui-ink">{removeNotice}</p>
+      {/* The line about the last removal, drawn here only: outside the tabs,
+          so it shows on whichever tab is open when the removal ends, and
+          whether or not any bank is left. */}
+      {removeNotice !== null && (
+        <p className="mb-4 font-ui text-[14px] text-ui-ink" role="status">
+          {removeNotice}
+        </p>
       )}
 
       {shouldShowConnectCard && (
@@ -655,7 +666,6 @@ export default function MoneyPage() {
               rows={linkedBankRows(plaidConnections.connections, bank)}
               removeFlow={removeFlow}
               locked={removing}
-              removeNotice={removeNotice}
               onAskRemove={handleAskRemove}
               onCancelRemove={handleCancelRemove}
               onConfirmRemove={handleRemoveConnection}

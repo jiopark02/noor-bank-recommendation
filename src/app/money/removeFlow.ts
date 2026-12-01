@@ -9,7 +9,8 @@
 //     the screen locks its other bank controls on removeLocked.
 //   - A removal that did not answer as done is checked against the list read
 //     again: a bank no longer listed was removed after all, and the screen
-//     says so instead of keeping the failure sentence.
+//     says so, by name, instead of keeping the failure sentence. One the
+//     screen stopped waiting for is never called failed: it may still finish.
 // =============================================================================
 
 /**
@@ -54,26 +55,61 @@ export function removeLocked(flow: RemoveFlow): boolean {
   return flow.kind === "removing";
 }
 
-/** Said when a removal that did not answer as done turns out to have gone through. */
+/**
+ * Said when a removal that did not answer as done turns out to have gone
+ * through, and the removed bank has no name to give.
+ */
 export const BANK_REMOVED = "This bank was removed.";
 
 /**
- * The line under the bank list after a removal that did not answer as done.
- * `relisted` is the connection list read again after it: null when that read
- * failed. A request that ended without an answer may still have gone through
- * on the server, so:
- *   - the list read again holds no row for the bank: it was removed, say so;
- *   - the bank is still listed, or the list could not be read, or a row in it
- *     has no item id to compare: the server's (or the fallback) sentence stays.
+ * Said when the screen stopped waiting for a removal (its limit ran out) and
+ * the bank cannot be shown to be gone: the route may still finish it, so it
+ * is not called a failure.
+ */
+export const REMOVE_STILL_RUNNING =
+  "This is taking longer than usual. It may still finish — check back in a few minutes.";
+
+/**
+ * "Chase was removed.", naming the bank the user confirmed; BANK_REMOVED when
+ * it has no name (null, not a string, or blank).
+ */
+export function bankRemovedLine(institutionName: unknown): string {
+  return typeof institutionName === "string" && institutionName.trim() !== ""
+    ? `${institutionName.trim()} was removed.`
+    : BANK_REMOVED;
+}
+
+/** What the removal request itself reported, beside the list read again. */
+export interface RemoveFailureContext {
+  /** The confirmed bank's name, taken from its row before the request went out. */
+  institutionName?: unknown;
+  /** True when the screen's limit cut the request off before any answer was read. */
+  timedOut?: boolean;
+}
+
+/**
+ * The line about a removal that did not answer as done. This is the one place
+ * that decides it. `relisted` is the connection list read again after it:
+ * null when that read failed. A request that ended without an answer may
+ * still have gone through on the server, so:
+ *   - the list read again holds no row for the bank: it was removed, say so,
+ *     with its name (bankRemovedLine);
+ *   - otherwise (the bank is still listed, the list could not be read, or a
+ *     row in it has no item id to compare), a request the screen's limit cut
+ *     off may still finish: REMOVE_STILL_RUNNING, never a failure;
+ *   - otherwise the server answered, and its sentence (or the fallback) stays.
  * The answer comes only from the list passed in, never from what the screen
- * last drew.
+ * last drew. A caller tells "removed" from the other lines by comparing with
+ * bankRemovedLine of the same name.
  */
 export function removeFailureNotice(
   itemId: string,
   failureMessage: string | null,
-  relisted: ReadonlyArray<unknown> | null
+  relisted: ReadonlyArray<unknown> | null,
+  context: RemoveFailureContext = {}
 ): string | null {
-  if (relisted === null) return failureMessage;
+  const notGone = context.timedOut === true ? REMOVE_STILL_RUNNING : failureMessage;
+  if (relisted === null) return notGone;
   let readable = true;
   let listed = false;
   for (let i = 0; i < relisted.length; i++) {
@@ -83,8 +119,25 @@ export function removeFailureNotice(
     if (typeof rowItemId !== "string") readable = false;
     else if (rowItemId === itemId) listed = true;
   }
-  if (listed || !readable) return failureMessage;
-  return BANK_REMOVED;
+  if (listed || !readable) return notGone;
+  return bankRemovedLine(context.institutionName);
+}
+
+/**
+ * The name of the bank `itemId` in the list the screen drew, read before its
+ * removal goes out (the row goes with the removal). null when it is not
+ * listed or has no name.
+ */
+export function removedBankName(
+  connections: ReadonlyArray<{ itemId: string; institutionName?: unknown }>,
+  itemId: string
+): string | null {
+  for (let i = 0; i < connections.length; i++) {
+    if (connections[i].itemId !== itemId) continue;
+    const name = connections[i].institutionName;
+    return typeof name === "string" && name.trim() !== "" ? name : null;
+  }
+  return null;
 }
 
 /** The bank in the confirm step or being removed, for its row's controls. */

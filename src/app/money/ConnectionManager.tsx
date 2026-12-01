@@ -12,8 +12,6 @@ interface ConnectionManagerProps {
   removeFlow: RemoveFlow;
   /** A removal is running: every control here is locked. */
   locked: boolean;
-  /** Why the last removal did not go through, in the server's words. */
-  removeNotice: string | null;
   onAskRemove: (itemId: string) => void;
   onCancelRemove: () => void;
   /** Removes the bank being confirmed; it takes no bank, so it can remove no other. */
@@ -32,13 +30,13 @@ interface ConnectionManagerProps {
  * this load said about it, a remove control that asks once more before it
  * removes, and the button to add another bank. While a removal runs, every
  * control here is drawn disabled. It holds no state and makes no request: the
- * screen owns both.
+ * screen owns both. The line about the last removal is not drawn here: the
+ * screen draws it once, outside the tabs.
  */
 export default function ConnectionManager({
   rows,
   removeFlow,
   locked,
-  removeNotice,
   onAskRemove,
   onCancelRemove,
   onConfirmRemove,
@@ -102,10 +100,6 @@ export default function ConnectionManager({
           </li>
         ))}
       </ul>
-
-      {removeNotice !== null && (
-        <p className="mt-2 text-[13px] text-ui-ink">{removeNotice}</p>
-      )}
 
       <div className="mt-4">
         {/* Keyed on the count so the button remounts when a bank is added or

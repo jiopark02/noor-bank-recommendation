@@ -74,7 +74,7 @@ describe("removing a bank on the money screen", () => {
   it("T4: while a removal runs, removing, confirming, cancelling, re-linking and adding a bank are locked", () => {
     expect(PAGE).toContain("const removing = removeLocked(removeFlow);");
     expect(PAGE).toContain("locked={removing}");
-    const rows = between(MANAGER, "{rows.map((row) => (", "{removeNotice !== null && (");
+    const rows = between(MANAGER, "{rows.map((row) => (", "</ul>");
     expect(rows.match(/disabled=\{locked\}/g) ?? []).toHaveLength(3);
     expect(rows).toMatch(/onClick=\{onConfirmRemove\}\s+disabled=\{locked\}/);
     expect(rows).toMatch(/onClick=\{onCancelRemove\}\s+disabled=\{locked\}/);
@@ -100,9 +100,9 @@ describe("removing a bank on the money screen", () => {
     // In a removal, one bump covers both ways the bank can be gone: the
     // route answered done, or the list read again no longer holds it.
     expect(REMOVE).toContain("let removed = result.ok;");
-    expect(REMOVE).toContain("removed = notice === BANK_REMOVED;");
+    expect(REMOVE).toContain("removed = notice === bankRemovedLine(removedName);");
     expect(REMOVE).toMatch(/if \(removed\) setSharePromptKey\(\(k\) => k \+ 1\);\s*await fetchData\(\);\s*\} finally \{/);
-    expect(REMOVE.indexOf("removed = notice === BANK_REMOVED;")).toBeLessThan(
+    expect(REMOVE.indexOf("removed = notice === bankRemovedLine(removedName);")).toBeLessThan(
       REMOVE.indexOf("if (removed) setSharePromptKey")
     );
     expect(PAGE.match(/setSharePromptKey\(\(k\) => k \+ 1\);/g) ?? []).toHaveLength(3);
@@ -114,7 +114,7 @@ describe("removing a bank on the money screen", () => {
   it("after a failed removal, the line is decided by the list read again, then the figures are read", () => {
     const failed = REMOVE.slice(REMOVE.indexOf("if (!result.ok) {"), REMOVE.indexOf("} finally {"));
     expect(failed).toMatch(
-      /const relisted = await refetchConnections\(\);\s*const notice = removeFailureNotice\(step\.request, result\.message, relisted\);\s*setRemoveNotice\(notice\);/
+      /const relisted = await refetchConnections\(\);\s*const notice = removeFailureNotice\(step\.request, result\.message, relisted, \{\s*institutionName: removedName,\s*timedOut: result\.timedOut,\s*\}\);\s*setRemoveNotice\(notice\);/
     );
     expect(failed).toContain("await fetchData();");
     expect(failed).not.toContain("setRemoveNotice(result.message)");
@@ -137,14 +137,42 @@ describe("removing a bank on the money screen", () => {
     expect(PAGE).toContain("const refetchConnections = plaidConnections.refetch;");
   });
 
-  // Mutation: the line about a removal drawn only in the list, which is not
-  // drawn once no bank is left; or kept after a new bank is connected.
-  it("the line about a removal shows with no bank left, and goes when a new bank is connected", () => {
-    expect(PAGE).toMatch(
-      /\{plaidConnections\.connections\.length === 0 && removeNotice !== null && \(\s*<p[^>]*>\{removeNotice\}<\/p>/
-    );
-    expect(PAGE).toContain("removeNotice={removeNotice}");
+  // F6 — mutation: the line drawn inside a tab (or in the list under the
+  // accounts tab), drawn only with no bank left, drawn twice, or kept after a
+  // new bank is connected.
+  it("the line about a removal is drawn once, outside the tabs, whether or not a bank is left", () => {
+    expect(PAGE).toMatch(/\{removeNotice !== null && \(\s*<p[^>]*>\s*\{removeNotice\}\s*<\/p>/);
+    expect(PAGE.match(/\{removeNotice\}/g) ?? []).toHaveLength(1);
+    expect(PAGE).not.toMatch(/connections\.length === 0 && removeNotice/);
+    const drawn = PAGE.indexOf("{removeNotice}");
+    expect(drawn).toBeLessThan(PAGE.indexOf('role="tablist"'));
+    expect(drawn).toBeLessThan(PAGE.indexOf('{activeTab === "accounts" && ('));
+    expect(PAGE).not.toContain("removeNotice={removeNotice}");
+    expect(MANAGER).not.toContain("removeNotice");
     const exchange = between(PAGE, "const handleExchangeConnected = useCallback(", "const bankExchange = usePlaidExchange({");
     expect(exchange).toContain("setRemoveNotice(null);");
+  });
+
+  // F7 — mutation: the name read after the request (the row is gone by then),
+  // or from somewhere other than the confirmed bank.
+  it("the removed bank's name is read from the confirmed row before the request goes out", () => {
+    expect(REMOVE).toContain("const removedName = removedBankName(plaidConnections.connections, step.request);");
+    expect(REMOVE.indexOf("removedBankName(")).toBeLessThan(REMOVE.indexOf(".disconnect("));
+    expect(REMOVE.indexOf("if (step.request === null) return;")).toBeLessThan(REMOVE.indexOf("removedBankName("));
+  });
+
+  // F1 — mutation: timedOut set true on an answered failure, or left out of
+  // the catch, or taken from anything but the request's own aborted signal.
+  it("the removal result says it timed out only when the screen's limit cut the request off", () => {
+    const hook = read("../../hooks/usePlaidConnections.ts");
+    expect(hook).toMatch(/export interface DisconnectResult \{\s*ok: boolean;\s*message: string \| null;\s*timedOut: boolean;\s*\}/);
+    const disconnect = between(hook, "const disconnect = useCallback(", "const relink = useCallback(");
+    expect(disconnect).toContain("sent.signal = signal;");
+    const caught = disconnect.slice(disconnect.indexOf("} catch (err) {"));
+    expect(caught).toContain("timedOut: sent.signal !== null && sent.signal.aborted,");
+    const beforeCatch = disconnect.slice(0, disconnect.indexOf("} catch (err) {"));
+    expect(beforeCatch.match(/timedOut: false/g) ?? []).toHaveLength(3);
+    expect(beforeCatch).not.toContain("timedOut: true");
+    expect(beforeCatch).not.toContain(".aborted");
   });
 });

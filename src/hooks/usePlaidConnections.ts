@@ -30,10 +30,15 @@ export interface PlaidConnection {
  * different messages — one that asks the user to retry, one that says the fault
  * is ours and deliberately does not — and the caller must not try to reconstruct
  * that distinction from a status or a `code`. Render the string.
+ *
+ * `timedOut` is true only when the request was cut off by the screen's limit
+ * before an answer was read. The route may still finish after that, so the
+ * caller must not call such a removal failed; `message` is then the fallback.
  */
 export interface DisconnectResult {
   ok: boolean;
   message: string | null;
+  timedOut: boolean;
 }
 
 /** Used only when the server sent no message at all (or the fetch failed). */
@@ -143,9 +148,12 @@ export function usePlaidConnections(userId: string | null) {
   const disconnect = useCallback(
     async (itemId: string): Promise<DisconnectResult> => {
       if (!userId) {
-        return { ok: false, message: "Please log in first" };
+        return { ok: false, message: "Please log in first", timedOut: false };
       }
 
+      // The signal of this request: it is aborted only by the screen's limit,
+      // so an aborted signal in the catch below means the limit cut it off.
+      const sent: { signal: AbortSignal | null } = { signal: null };
       try {
         const plaidHeaders = buildJsonAuthorizedHeaders(
           await getSupabaseBearerHeaders()
@@ -157,6 +165,7 @@ export function usePlaidConnections(userId: string | null) {
         const response = await withFetchTimeout(
           BANK_SCREEN_FETCH_TIMEOUT_MS,
           async (signal) => {
+            sent.signal = signal;
             const res = await fetch("/api/plaid/disconnect", {
               method: "POST",
               headers: plaidHeaders,
@@ -175,6 +184,7 @@ export function usePlaidConnections(userId: string | null) {
           return {
             ok: false,
             message: readErrorMessage(payload) || DISCONNECT_FALLBACK_MESSAGE,
+            timedOut: false,
           };
         }
 
@@ -194,12 +204,16 @@ export function usePlaidConnections(userId: string | null) {
         // shows the user whether the removal really happened.
         await fetchConnections();
 
-        return { ok: true, message: null };
+        return { ok: true, message: null, timedOut: false };
       } catch (err) {
-        // A transport failure, or a response with no JSON body (an unhandled
-        // 500 answers with neither `error` nor `code`).
+        // A transport failure, a response with no JSON body (an unhandled
+        // 500 answers with neither `error` nor `code`), or the screen's limit.
         console.error("Error disconnecting bank:", err);
-        return { ok: false, message: DISCONNECT_FALLBACK_MESSAGE };
+        return {
+          ok: false,
+          message: DISCONNECT_FALLBACK_MESSAGE,
+          timedOut: sent.signal !== null && sent.signal.aborted,
+        };
       }
     },
     [userId, fetchConnections]

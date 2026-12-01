@@ -413,7 +413,7 @@ describe("the field lists name only fields that are read", () => {
  *   - the remove control drawn only for a row with (or without) a label
  */
 describe("money screen: linked banks", () => {
-  const LINKED = sliceOf(MANAGER, "ConnectionManager.tsx", "Linked banks</h2>", "{removeNotice !== null && (");
+  const LINKED = sliceOf(MANAGER, "ConnectionManager.tsx", "Linked banks</h2>", "</ul>");
 
   it("takes rows and labels from linkedBankRows over the summary of this load", () => {
     expect(PAGE).toContain("rows={linkedBankRows(plaidConnections.connections, bank)}");
