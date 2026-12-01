@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
@@ -224,6 +224,11 @@ describe("money screen reads the finance summary", () => {
     expect(VIEW).toMatch(/import \{[^}]*\bnetWorthView\b[^}]*\} from "@\/lib\/planView";/);
     expect(VIEW).toMatch(/import \{[^}]*\bplanAccountGroups\b[^}]*\} from "@\/lib\/planView";/);
     for (const [file, source] of DRAWING) expect(source, file).not.toMatch(/\bplanNetWorth\(/);
+  });
+
+  // F10 — mutation: src/lib/categoryIcons.ts brought back with no importer.
+  it("keeps no orphaned category icon module", () => {
+    expect(existsSync(fileURLToPath(new URL("../categoryIcons.ts", import.meta.url)))).toBe(false);
   });
 
   it("drops the previous answer before the request", () => {
