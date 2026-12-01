@@ -17,6 +17,11 @@ import type { NextRequest } from "next/server";
  *   - every row failing to decrypt answered as banks failing        -> "every row failing to decrypt"
  *   - the empty-case wording changed                                -> no active connection
  *   - completeness not taken from the connection statuses           -> partial failure
+ *   - a connection's last update sent before the engine contract,
+ *     or for a bank that was not read                               -> "sends each bank's last update …",
+ *                                                                      "a bank needing re-login …"
+ *   - a bank's last update taken from its neighbour (the pairing
+ *     shifted by one, or another connection's value used)           -> "pairs each bank with its own …"
  *   - a summary computed when no bank was read                      -> nothing read
  *   - the body's timeZone ignored, or today taken twice             -> user's today
  *   - the time zone value written to the log                        -> user's today / fallback
@@ -47,6 +52,8 @@ const state = {
   plaidConfigured: true,
   connections: [] as Array<Record<string, unknown>> | null,
   failItems: {} as Record<string, string>,
+  /** Per item id, what /item/get reports as the last update; absent means the default. */
+  lastUpdate: {} as Record<string, unknown>,
   connectionReads: 0,
   connectionReadUserIds: [] as string[],
   plaidCalls: 0,
@@ -127,10 +134,12 @@ function itemOf(token: string): string {
 vi.mock("@/lib/plaid", () => ({
   isPlaidConfigured: () => state.plaidConfigured,
   plaidClient: {
-    async itemGet() {
+    async itemGet(req: { access_token: string }) {
       state.plaidCalls += 1;
+      const item = itemOf(req.access_token);
+      const last = item in state.lastUpdate ? state.lastUpdate[item] : "2026-11-11T03:00:00Z";
       return {
-        data: { status: { transactions: { last_successful_update: "2026-11-11T03:00:00Z" } } },
+        data: { status: { transactions: { last_successful_update: last } } },
       };
     },
     async accountsGet(req: { access_token: string }) {
@@ -230,6 +239,7 @@ beforeEach(() => {
   state.plaidConfigured = true;
   state.connections = [conn(1)];
   state.failItems = {};
+  state.lastUpdate = {};
   state.connectionReads = 0;
   state.connectionReadUserIds = [];
   state.plaidCalls = 0;
@@ -295,8 +305,13 @@ describe("POST /api/finance/summary — connection reads", () => {
     const res = await post();
     expect(res.status).toBe(200);
     expect(res.json.connections).toEqual([
-      { itemId: "item-1", institutionName: "Bank 1", status: "ok" },
-      { itemId: "item-2", institutionName: "Bank 2", status: "failed" },
+      {
+        itemId: "item-1",
+        institutionName: "Bank 1",
+        status: "ok",
+        lastSuccessfulUpdate: "2026-11-11T03:00:00Z",
+      },
+      { itemId: "item-2", institutionName: "Bank 2", status: "failed", lastSuccessfulUpdate: null },
     ]);
     expect(res.json.accounts.map((a: { accountId: string }) => a.accountId)).toEqual(["chk-1"]);
     expect(res.json.summary).not.toBeNull();
@@ -357,7 +372,12 @@ describe("POST /api/finance/summary — response", () => {
     // unknown, so safe-to-spend is not shown.
     expect(res.json.summary.coverage).toEqual({ safeToSpendShowable: false });
     expect(res.json.connections).toEqual([
-      { itemId: "item-1", institutionName: "Bank 1", status: "ok" },
+      {
+        itemId: "item-1",
+        institutionName: "Bank 1",
+        status: "ok",
+        lastSuccessfulUpdate: "2026-11-11T03:00:00Z",
+      },
     ]);
     expect(res.json.accounts[0]).toMatchObject({
       accountId: "chk-1",
@@ -403,11 +423,76 @@ describe("POST /api/finance/summary — response", () => {
     const res = await post();
     expect(res.status).toBe(200);
     expect(res.json.connections).toEqual([
-      { itemId: "item-1", institutionName: "Bank 1", status: "ok" },
-      { itemId: "item-2", institutionName: "Bank 2", status: "login_required" },
+      {
+        itemId: "item-1",
+        institutionName: "Bank 1",
+        status: "ok",
+        lastSuccessfulUpdate: "2026-11-11T03:00:00Z",
+      },
+      {
+        itemId: "item-2",
+        institutionName: "Bank 2",
+        status: "login_required",
+        lastSuccessfulUpdate: null,
+      },
     ]);
     expect(res.json.summary.cashFlow.period.completeness).toBe("unknown");
     expect(res.json.accounts.map((a: { accountId: string }) => a.accountId)).toEqual(["chk-1"]);
+  });
+
+  it("sends each bank's last update as the engine was given it: an offset kept, a value the engine refuses as null", async () => {
+    state.connections = [conn(1), conn(2), conn(3)];
+    state.lastUpdate = {
+      "item-1": "2026-11-10T18:30:00-08:00",
+      // No seconds: the engine's instant needs them.
+      "item-2": "2026-11-11T03:00Z",
+      "item-3": "",
+    };
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(
+      res.json.connections.map((c: { lastSuccessfulUpdate: unknown }) => c.lastSuccessfulUpdate)
+    ).toEqual(["2026-11-10T18:30:00-08:00", null, null]);
+    // The same values the engine was given, connection by connection.
+    expect(
+      state.engineInputs[0].connections.map((c: { lastSuccessfulUpdate: unknown }) => c.lastSuccessfulUpdate)
+    ).toEqual(["2026-11-10T18:30:00-08:00", null, null]);
+  });
+
+  it("pairs each bank with its own last update when a bank in the middle was not read", async () => {
+    state.lastUpdate = {
+      "item-1": "2026-11-21T03:00:00Z",
+      "item-2": "2026-11-22T03:00:00Z",
+      "item-3": "2026-11-23T03:00:00Z",
+    };
+    const middleNotRead = [
+      // The bank's own read fails: its Item still reports an update.
+      () => {
+        state.connections = [conn(1), conn(2), conn(3)];
+        state.failItems = { "item-2": "INTERNAL_SERVER_ERROR" };
+      },
+      // The bank's token will not decrypt: nothing is asked of Plaid for it.
+      () => {
+        state.connections = [conn(1), { ...conn(2), access_token: "not-ciphertext" }, conn(3)];
+        state.failItems = {};
+      },
+    ];
+    for (const arrange of middleNotRead) {
+      arrange();
+      const res = await post();
+      expect(res.status).toBe(200);
+      expect(
+        res.json.connections.map((c: { itemId: string; status: string; lastSuccessfulUpdate: unknown }) => [
+          c.itemId,
+          c.status,
+          c.lastSuccessfulUpdate,
+        ])
+      ).toEqual([
+        ["item-1", "ok", "2026-11-21T03:00:00Z"],
+        ["item-2", "failed", null],
+        ["item-3", "ok", "2026-11-23T03:00:00Z"],
+      ]);
+    }
   });
 
   it("counts dates from the user's today when the request names a usable time zone", async () => {

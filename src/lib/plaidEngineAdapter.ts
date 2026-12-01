@@ -128,6 +128,17 @@ export interface BankConnectionStatus {
   status: BankConnectionState;
 }
 
+/**
+ * A connection as the finance summary sends it: its status, plus when the
+ * bank last sent its transactions. `lastSuccessfulUpdate` is the value the
+ * engine was given, after the engine contract (an instant with seconds and a
+ * zone of "Z" or ±hh:mm), and null when the bank sent none, the Item read
+ * failed, the value did not pass the contract, or the connection was not
+ * read. Only the summary route builds this; every other reader of a bank read
+ * gets the status alone.
+ */
+export type SummaryConnection = BankConnectionStatus & { lastSuccessfulUpdate: string | null };
+
 export interface DisplayAccount {
   accountId: string;
   itemId: string;
@@ -249,7 +260,7 @@ export interface RouteInsights {
 /** Body of a successful POST /api/finance/summary. */
 export interface FinanceSummaryResponse {
   success: true;
-  connections: BankConnectionStatus[];
+  connections: SummaryConnection[];
   accounts: DisplayAccount[];
   /**
    * The transactions dated inside the cash-flow period (the screens'
@@ -1353,7 +1364,10 @@ export function applyEngineContract(connections: ContractConnection[]): {
 export interface BankRead {
   /** Per connection, for the screens: which bank, and whether it was read. */
   connections: BankConnectionStatus[];
-  /** Per connection, for the engine, in the same order. */
+  /**
+   * Per connection, for the engine, in the same order; the one built from the
+   * i-th row is keyed connectionKeyOf(i), which summaryConnections pairs by.
+   */
   engineConnections: EngineConnection[];
   accounts: ReadAccount[];
   transactions: ReadTransaction[];
@@ -1497,6 +1511,45 @@ export async function readBankData(
 }
 
 // ---- engine input and display -------------------------------------------------
+
+/**
+ * The read's connections as the finance summary sends them, in the same
+ * order: each status with the last update the engine was given for that
+ * connection. A connection that was not read carries null.
+ *
+ * The status at position i and the engine connection keyed
+ * connectionKeyOf(i) come from the same stored row (readBankData builds both
+ * from that row's read). The engine connection is found by that key, never by
+ * its own position, and a status with no engine connection of its key, or a
+ * read whose two lists differ in length, carries null: a value is never taken
+ * from another connection. Such a read is logged once, with counts only.
+ */
+export function summaryConnections(read: BankRead): SummaryConnection[] {
+  const byKey = new Map<string, EngineConnection>();
+  for (let i = 0; i < read.engineConnections.length; i++) {
+    byKey.set(read.engineConnections[i].connectionKey, read.engineConnections[i]);
+  }
+  const sameLength = read.connections.length === read.engineConnections.length;
+  let unpaired = 0;
+  const out = read.connections.map((status, i): SummaryConnection => {
+    const engine = sameLength ? byKey.get(connectionKeyOf(i)) : undefined;
+    if (engine === undefined) unpaired += 1;
+    return {
+      itemId: status.itemId,
+      institutionName: status.institutionName,
+      status: status.status,
+      lastSuccessfulUpdate:
+        status.status === "ok" && engine !== undefined ? engine.lastSuccessfulUpdate : null,
+    };
+  });
+  if (unpaired > 0) {
+    console.error(
+      `[finance-summary] last_update_unpaired=${unpaired} connections=${read.connections.length} ` +
+        `engine_connections=${read.engineConnections.length}`
+    );
+  }
+  return out;
+}
 
 export function toDisplayAccount(a: ReadAccount): DisplayAccount {
   return {
