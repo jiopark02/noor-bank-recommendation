@@ -402,7 +402,7 @@ export interface DebtRow {
 }
 
 export interface DebtTabValue {
-  /** What the user owes in total, or what keeps it from being added up. */
+  /** What the user owes in total, or what keeps it from being added up; empty when emptyLine is set. */
   totalLines: string[];
   cards: DebtRow[];
   loans: DebtRow[];
@@ -483,13 +483,16 @@ export function debtTab(
       }
     }
     const anyDebt = cards.length > 0 || loans.length > 0;
+    const emptyLine = anyDebt || overdrawnRows.length > 0 || planAccounts === null ? null : NO_DEBT_LINKED;
     return {
-      totalLines,
+      // With nothing owed linked, the empty line says so alone: no "$0.00 in
+      // total" beside it.
+      totalLines: emptyLine === null ? totalLines : [],
       cards,
       loans,
       overdrawn: overdrawnRows.length > 0 ? { title: OVERDRAWN_LABEL, rows: overdrawnRows } : null,
       ratesLine: anyDebt ? RATES_NOT_AVAILABLE : null,
-      emptyLine: anyDebt || overdrawnRows.length > 0 || planAccounts === null ? null : NO_DEBT_LINKED,
+      emptyLine,
     };
   });
 }

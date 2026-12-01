@@ -53,7 +53,7 @@ export default function PlanContent() {
 
   return (
     <div className="font-ui">
-      <p className="mt-1 text-[13px] text-ui-muted">{screen.asOf}</p>
+      {screen.asOf !== "" && <p className="mt-1 text-[13px] text-ui-muted">{screen.asOf}</p>}
 
       {screen.topNote !== null && (
         <p className="mt-6 rounded-ui-lg bg-ui-surface px-4 py-3 text-[14px] text-ui-ink">

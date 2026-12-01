@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  UPDATE_NOT_SENT_YET,
+  UPDATE_TIME_UNKNOWN,
   connectionsUpdatedLine,
   formatInstantDay,
   instantMillis,
@@ -98,10 +98,12 @@ describe("connectionsUpdatedLine", () => {
   it("says the update is not known when a bank that was read sent none", () => {
     expect(
       connectionsUpdatedLine([bank("Chase", "2026-11-27T15:00:00Z"), bank("Amex", null)], "UTC")
-    ).toBe(UPDATE_NOT_SENT_YET);
-    expect(UPDATE_NOT_SENT_YET).toBe("Some banks haven't sent an update yet.");
+    ).toBe(UPDATE_TIME_UNKNOWN);
+    // F2 — mutation: the sentence names a cause again (the bank's).
+    expect(UPDATE_TIME_UNKNOWN).toBe("We don't have an update time for every bank.");
+    expect(UPDATE_TIME_UNKNOWN).not.toMatch(/sent|haven't/);
     // A value that is not an instant is no better than none.
-    expect(connectionsUpdatedLine([bank("Chase", "Nov 27")], "UTC")).toBe(UPDATE_NOT_SENT_YET);
+    expect(connectionsUpdatedLine([bank("Chase", "Nov 27")], "UTC")).toBe(UPDATE_TIME_UNKNOWN);
   });
 
   it("does not count banks that were not read", () => {

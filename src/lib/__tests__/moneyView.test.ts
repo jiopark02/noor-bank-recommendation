@@ -440,4 +440,17 @@ describe("debtTab", () => {
     expect(none.ratesLine).toBeNull();
     expect(none.emptyLine).toBe(NO_DEBT_LINKED);
   });
+
+  // F4 — mutation: totalLines kept beside the empty line ("You owe $0.00 in
+  // total." with "No credit cards or loans are linked.").
+  it("with nothing owed linked, says so alone, with no zero total", () => {
+    const none = ready(debtTab(READY, response(), [ACCOUNTS[0]], insights()));
+    expect(none.emptyLine).toBe(NO_DEBT_LINKED);
+    expect(none.totalLines).toEqual([]);
+    expect(strings(none).filter((s) => /in total/.test(s))).toEqual([]);
+    // Something owed: the total stays and no empty line is said.
+    const owed = ready(debtTab(READY, response(), ACCOUNTS, insights()));
+    expect(owed.emptyLine).toBeNull();
+    expect(owed.totalLines).toEqual(["You owe $8,295.00 in total."]);
+  });
 });

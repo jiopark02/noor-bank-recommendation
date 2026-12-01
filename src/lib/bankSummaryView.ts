@@ -173,13 +173,18 @@ export function formatInstantDay(value: string, timeZone: string | null): string
   return at === null ? null : dayIn(at, timeZone).label;
 }
 
-export const UPDATE_NOT_SENT_YET = "Some banks haven't sent an update yet.";
+/**
+ * Said when a bank that was read has no last update time. The cause is not
+ * known here (the bank sent none, our read of it failed, or the value was
+ * dropped on the way), so the sentence names none.
+ */
+export const UPDATE_TIME_UNKNOWN = "We don't have an update time for every bank.";
 
 /**
  * The one line saying how fresh the figures are, from the banks the summary
  * read. Banks that were not read are named elsewhere and are not counted.
  *   - a bank read with no last update (or one that is not an instant) means
- *     the age of the figures is not known: UPDATE_NOT_SENT_YET;
+ *     the age of the figures is not known: UPDATE_TIME_UNKNOWN;
  *   - every bank updated on the same day: "Updated Nov 27";
  *   - otherwise the bank with the oldest update, by name: "Chase updated
  *     Nov 24". On a tie the first in the summary's order is named.
@@ -198,7 +203,7 @@ export function connectionsUpdatedLine(
     if (c.status !== "ok") continue;
     any = true;
     const at = c.lastSuccessfulUpdate === null ? null : instantMillis(c.lastSuccessfulUpdate);
-    if (at === null) return UPDATE_NOT_SENT_YET;
+    if (at === null) return UPDATE_TIME_UNKNOWN;
     const day = dayIn(at, timeZone).key;
     if (days.indexOf(day) < 0) days.push(day);
     if (oldest === null || at < oldest.at) {

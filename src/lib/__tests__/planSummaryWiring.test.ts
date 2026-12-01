@@ -113,6 +113,13 @@ describe("the plan screen's summary read", () => {
     expect(CHARTS).not.toMatch(/\.json\(\)|\bfetch\(/);
   });
 
+  // F9 — mutation: the date line drawn without its condition, so a screen with
+  // no bank read draws an empty paragraph.
+  it("W9: the date line is drawn only when there is one", () => {
+    expect(count(CONTENT, "{screen.asOf}")).toBe(1);
+    expect(CONTENT).toMatch(/\{screen\.asOf !== "" && <p[^>]*>\{screen\.asOf\}<\/p>\}/);
+  });
+
   // Mutation: the spending bar maps row.segments instead of row.bars.
   it("W8: the spending bar draws only the parts planView marks as drawn", () => {
     expect(count(CHARTS, "row.bars.map(")).toBe(1);
