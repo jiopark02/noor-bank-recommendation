@@ -582,6 +582,8 @@ const TRANSACTION_FIELDS = {
   name: "string",
   merchantName: "string|null",
   category: { listOf: "string" },
+  // Plaid's primary personal finance category, such as "FOOD_AND_DRINK".
+  pfcPrimary: "string|null",
 } as const;
 
 /**
@@ -1101,6 +1103,21 @@ export function parseSummaryInsights(body: unknown): ScreenInsights | null {
   if (!picked.ok) return null;
   const insights = picked.value as ScreenInsights;
   return insightsPairsHold(insights) ? insights : null;
+}
+
+const CATEGORY_CODE = /^[A-Z][A-Z_]{0,63}$/;
+
+/**
+ * A transaction's primary category as words: "FOOD_AND_DRINK" reads "Food and
+ * drink". null when the bank gave none, or gave something that is not such a
+ * code, so no raw value is drawn.
+ */
+export function transactionCategoryLabel(txn: { pfcPrimary: string | null }): string | null {
+  const code = txn.pfcPrimary;
+  if (code === null || !CATEGORY_CODE.test(code)) return null;
+  const words = code.toLowerCase().split("_").filter((w) => w !== "").join(" ");
+  if (words === "") return null;
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** Shown in place of the transaction list when the list could not be read. */
