@@ -483,11 +483,18 @@ export function debtTab(
       }
     }
     const anyDebt = cards.length > 0 || loans.length > 0;
-    const emptyLine = anyDebt || overdrawnRows.length > 0 || planAccounts === null ? null : NO_DEBT_LINKED;
+    // A total that owes something is never said beside "nothing linked": the
+    // amount owed is said alone. Without a total the empty line stays.
+    const totalOwes = worth.kind === "total" && worth.oweCents > 0;
+    const emptyLine =
+      anyDebt || overdrawnRows.length > 0 || planAccounts === null || totalOwes ? null : NO_DEBT_LINKED;
+    // With nothing owed linked and a total worked out to zero owed, the empty
+    // line says so alone: no "$0.00 in total" beside it. A line saying why no
+    // total could be worked out ("No balance reported for …") stays beside the
+    // empty line.
+    const zeroTotalBesideEmpty = emptyLine !== null && worth.kind === "total" && worth.oweCents === 0;
     return {
-      // With nothing owed linked, the empty line says so alone: no "$0.00 in
-      // total" beside it.
-      totalLines: emptyLine === null ? totalLines : [],
+      totalLines: zeroTotalBesideEmpty ? [] : totalLines,
       cards,
       loans,
       overdrawn: overdrawnRows.length > 0 ? { title: OVERDRAWN_LABEL, rows: overdrawnRows } : null,

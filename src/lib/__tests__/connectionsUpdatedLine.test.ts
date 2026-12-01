@@ -100,7 +100,7 @@ describe("connectionsUpdatedLine", () => {
       connectionsUpdatedLine([bank("Chase", "2026-11-27T15:00:00Z"), bank("Amex", null)], "UTC")
     ).toBe(UPDATE_TIME_UNKNOWN);
     // F2 — mutation: the sentence names a cause again (the bank's).
-    expect(UPDATE_TIME_UNKNOWN).toBe("We don't have an update time for every bank.");
+    expect(UPDATE_TIME_UNKNOWN).toBe("We don't have an update time yet.");
     expect(UPDATE_TIME_UNKNOWN).not.toMatch(/sent|haven't/);
     // A value that is not an instant is no better than none.
     expect(connectionsUpdatedLine([bank("Chase", "Nov 27")], "UTC")).toBe(UPDATE_TIME_UNKNOWN);

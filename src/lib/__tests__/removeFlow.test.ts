@@ -121,7 +121,7 @@ describe("removeFlow", () => {
     expect(removeFailureNotice("a", fallback, null, timedOut)).toBe(REMOVE_STILL_RUNNING);
     expect(removeFailureNotice("a", fallback, [{}], timedOut)).toBe(REMOVE_STILL_RUNNING);
     expect(REMOVE_STILL_RUNNING).toBe(
-      "This is taking longer than usual. It may still finish — check back in a few minutes."
+      "This is taking longer than usual. Refresh this page in a few minutes to see whether it finished."
     );
     // An answer from the server keeps its own sentence.
     const answered = { institutionName: "Chase", timedOut: false };

@@ -436,7 +436,9 @@ describe("debtTab", () => {
     const value = ready(debtTab(READY, response(), ACCOUNTS, insights()));
     expect(strings(value).filter((s) => s === RATES_NOT_AVAILABLE)).toHaveLength(1);
     const cashOnly = [ACCOUNTS[0]];
-    const none = ready(debtTab(READY, response(), cashOnly, insights()));
+    const none = ready(
+      debtTab(READY, response({ summary: summary({ creditUtilization: { accounts: [] } }) }), cashOnly, insights())
+    );
     expect(none.ratesLine).toBeNull();
     expect(none.emptyLine).toBe(NO_DEBT_LINKED);
   });
@@ -444,7 +446,9 @@ describe("debtTab", () => {
   // F4 — mutation: totalLines kept beside the empty line ("You owe $0.00 in
   // total." with "No credit cards or loans are linked.").
   it("with nothing owed linked, says so alone, with no zero total", () => {
-    const none = ready(debtTab(READY, response(), [ACCOUNTS[0]], insights()));
+    // Nothing owed in the summary either: no card balance reported.
+    const noCardUse = response({ summary: summary({ creditUtilization: { accounts: [] } }) });
+    const none = ready(debtTab(READY, noCardUse, [ACCOUNTS[0]], insights()));
     expect(none.emptyLine).toBe(NO_DEBT_LINKED);
     expect(none.totalLines).toEqual([]);
     expect(strings(none).filter((s) => /in total/.test(s))).toEqual([]);
@@ -452,5 +456,29 @@ describe("debtTab", () => {
     const owed = ready(debtTab(READY, response(), ACCOUNTS, insights()));
     expect(owed.emptyLine).toBeNull();
     expect(owed.totalLines).toEqual(["You owe $8,295.00 in total."]);
+  });
+
+  // Mutation: the total lines emptied whenever the empty line is said, a line
+  // saying why no total could be worked out included.
+  it("with nothing owed linked and a balance not reported, the reason stays beside the empty line", () => {
+    const noBalance = [
+      ACCOUNTS[0],
+      planAccount({ accountId: "sav", name: "Savings", subtype: "savings", currentCents: null }),
+    ];
+    const value = ready(debtTab(READY, response(), noBalance, insights()));
+    expect(value.emptyLine).toBe(NO_DEBT_LINKED);
+    expect(value.totalLines).toEqual(["No balance reported for Savings."]);
+    expect(value.cards).toEqual([]);
+    expect(value.loans).toEqual([]);
+    expect(value.overdrawn).toBeNull();
+  });
+
+  // Mutation: the owed check dropped from the empty line's condition.
+  it("with no card or loan listed but a total that owes something, says the total alone", () => {
+    // The summary counts $250.00 of card use; the list holds only checking.
+    const value = ready(debtTab(READY, response(), [ACCOUNTS[0]], insights()));
+    expect(value.totalLines).toEqual(["You owe $250.00 in total."]);
+    expect(value.emptyLine).toBeNull();
+    expect(strings(value)).not.toContain(NO_DEBT_LINKED);
   });
 });

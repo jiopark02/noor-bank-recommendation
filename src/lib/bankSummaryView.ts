@@ -176,9 +176,11 @@ export function formatInstantDay(value: string, timeZone: string | null): string
 /**
  * Said when a bank that was read has no last update time. The cause is not
  * known here (the bank sent none, our read of it failed, or the value was
- * dropped on the way), so the sentence names none.
+ * dropped on the way), so the sentence names none. It is said whether one
+ * bank or several were read, so it does not count banks. Money and Plan both
+ * show it.
  */
-export const UPDATE_TIME_UNKNOWN = "We don't have an update time for every bank.";
+export const UPDATE_TIME_UNKNOWN = "We don't have an update time yet.";
 
 /**
  * The one line saying how fresh the figures are, from the banks the summary

@@ -159,9 +159,11 @@ export function usePlaidConnections(userId: string | null) {
           await getSupabaseBearerHeaders()
         );
         // The request and its body read run under the screens' limit, so a
-        // removal that never answers ends as a failed removal instead of a
-        // row left on "Removing…". The route may still finish after the limit,
-        // so a removal that ended this way may in fact have gone through.
+        // removal that never answers ends instead of leaving a row on
+        // "Removing…". A removal the limit cut off is reported with
+        // `timedOut: true`, and the screen does not call it a failure: the
+        // route may still finish after the limit, so it may in fact have gone
+        // through.
         const response = await withFetchTimeout(
           BANK_SCREEN_FETCH_TIMEOUT_MS,
           async (signal) => {

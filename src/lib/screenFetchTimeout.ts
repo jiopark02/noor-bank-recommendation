@@ -8,7 +8,9 @@
 // removal. A request that never answers used to leave the screen on its
 // loading state for good. Each of those requests now runs under one limit,
 // after which it is aborted and the screen shows the error state it already
-// has for a failed request.
+// has for a failed request — except a removal: one the limit cut off is not
+// called a failure, since the route may still finish it, and the screen says
+// it is taking longer than usual.
 // =============================================================================
 
 /**
