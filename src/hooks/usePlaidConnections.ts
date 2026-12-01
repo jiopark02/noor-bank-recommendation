@@ -58,13 +58,19 @@ export function usePlaidConnections(userId: string | null) {
   // Fetch existing connections from the DB (authoritative source), not
   // localStorage — so connection state survives a localStorage purge
   // (logout / shared-device cleanup / a new device).
-  const fetchConnections = useCallback(async () => {
+  //
+  // Also returns what this read found, for a caller that must decide from
+  // the list as the server answered it rather than from state that has not
+  // re-rendered yet: the list, or null when the read failed or its answer
+  // carried no list. The list is returned even when a later read has started,
+  // since it is still what the server held when it answered.
+  const fetchConnections = useCallback(async (): Promise<PlaidConnection[] | null> => {
     const token = requestGate.begin();
     if (!userId) {
       setConnections([]);
       setError(null);
       setIsLoading(false);
-      return;
+      return null;
     }
 
     setIsLoading(true);
@@ -94,13 +100,18 @@ export function usePlaidConnections(userId: string | null) {
         );
       }
 
-      const list = Array.isArray(payload.connections)
+      const answeredList = Array.isArray(payload.connections);
+      const list = answeredList
         ? (payload.connections as PlaidConnection[])
         : [];
-      if (!requestGate.isCurrent(token)) return;
+      // An answer with no list is drawn as empty, as before, but is not
+      // reported to the caller as one.
+      const found = answeredList ? list : null;
+      if (!requestGate.isCurrent(token)) return found;
       setConnections(list);
+      return found;
     } catch (err) {
-      if (!requestGate.isCurrent(token)) return;
+      if (!requestGate.isCurrent(token)) return null;
       // Distinguish a transient load failure from "no connections": set an
       // error and DO NOT collapse to an empty/disconnected state, so callers
       // don't surface the connect card (which would push the user to re-link and
@@ -109,6 +120,7 @@ export function usePlaidConnections(userId: string | null) {
       setError(
         err instanceof Error ? err.message : "Failed to load bank connections"
       );
+      return null;
     } finally {
       if (requestGate.isCurrent(token)) setIsLoading(false);
     }

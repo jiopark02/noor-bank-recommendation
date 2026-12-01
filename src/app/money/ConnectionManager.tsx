@@ -3,19 +3,21 @@
 import { AddBankButton, BankMonogram, PlaidExchangeStatus } from "@/components/plaid";
 import type { PlaidExchangeView } from "@/components/plaid/usePlaidExchange";
 import type { LinkedBankRow } from "@/lib/bankSummaryView";
+import { removeFlowItem, type RemoveFlow } from "./removeFlow";
 
 interface ConnectionManagerProps {
   /** One row per listed connection (linkedBankRows), each with its status label or none. */
   rows: LinkedBankRow[];
-  /** The bank whose removal is waiting for the user to confirm. */
-  confirmingItemId: string | null;
-  /** The bank whose removal request is running. */
-  removingItemId: string | null;
+  /** Where the removal of a bank stands: asked about, running, or neither. */
+  removeFlow: RemoveFlow;
+  /** A removal is running: every control here is locked. */
+  locked: boolean;
   /** Why the last removal did not go through, in the server's words. */
   removeNotice: string | null;
   onAskRemove: (itemId: string) => void;
   onCancelRemove: () => void;
-  onConfirmRemove: (itemId: string) => void;
+  /** Removes the bank being confirmed; it takes no bank, so it can remove no other. */
+  onConfirmRemove: () => void;
   userId: string;
   /** Every connection in the list, whatever its status. */
   connectionCount: number;
@@ -28,13 +30,14 @@ interface ConnectionManagerProps {
 /**
  * The linked banks under the accounts tab: each bank with what the summary of
  * this load said about it, a remove control that asks once more before it
- * removes, and the button to add another bank. It holds no state and makes no
- * request: the screen owns both.
+ * removes, and the button to add another bank. While a removal runs, every
+ * control here is drawn disabled. It holds no state and makes no request: the
+ * screen owns both.
  */
 export default function ConnectionManager({
   rows,
-  confirmingItemId,
-  removingItemId,
+  removeFlow,
+  locked,
   removeNotice,
   onAskRemove,
   onCancelRemove,
@@ -44,6 +47,7 @@ export default function ConnectionManager({
   exchange,
   shouldShowConnectCard,
 }: ConnectionManagerProps) {
+  const confirmingItemId = removeFlowItem(removeFlow);
   return (
     <section className="mt-10 font-ui">
       <h2 className="font-display text-[20px] text-ui-ink">Linked banks</h2>
@@ -70,16 +74,16 @@ export default function ConnectionManager({
               <div className="flex items-center gap-2 flex-shrink-0">
                 <button
                   type="button"
-                  onClick={() => onConfirmRemove(row.itemId)}
-                  disabled={removingItemId === row.itemId}
+                  onClick={onConfirmRemove}
+                  disabled={locked}
                   className="min-h-[44px] px-3 rounded-ui-sm text-[14px] text-ui-ink border border-ui-line disabled:opacity-50"
                 >
-                  {removingItemId === row.itemId ? "Removing…" : "Confirm"}
+                  {locked ? "Removing…" : "Confirm"}
                 </button>
                 <button
                   type="button"
                   onClick={onCancelRemove}
-                  disabled={removingItemId === row.itemId}
+                  disabled={locked}
                   className="min-h-[44px] px-3 rounded-ui-sm text-[14px] text-ui-muted disabled:opacity-50"
                 >
                   Cancel
@@ -89,7 +93,8 @@ export default function ConnectionManager({
               <button
                 type="button"
                 onClick={() => onAskRemove(row.itemId)}
-                className="min-h-[44px] px-3 rounded-ui-sm text-[14px] text-ui-ink border border-ui-line flex-shrink-0"
+                disabled={locked}
+                className="min-h-[44px] px-3 rounded-ui-sm text-[14px] text-ui-ink border border-ui-line flex-shrink-0 disabled:opacity-50"
               >
                 Remove permanently
               </button>
@@ -112,7 +117,7 @@ export default function ConnectionManager({
           userId={userId}
           connectionCount={connectionCount}
           onSuccess={exchange.onLinkSuccess}
-          disabled={exchange.phase === "exchanging"}
+          disabled={exchange.phase === "exchanging" || locked}
         />
         {/* The connect card says the same exchange when it is drawn (no active
             connection), so this line is left out then: one exchange, one

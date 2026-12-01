@@ -441,9 +441,11 @@ describe("money screen: linked banks", () => {
     // them, makes the controls conditional on anything but the confirm step.
     expect(rest).not.toContain("&&");
     expect(rest.match(/ \? \(| : \(/g) ?? []).toHaveLength(2);
+    // Locked only while a removal runs (moneyRemoveWiring.test.ts, T4).
     expect(rest).toMatch(
-      /\) : \(\s*<button\s+type="button"\s+onClick=\{\(\) => onAskRemove\(row\.itemId\)\}\s+className="[^"]*"\s*>\s*Remove permanently/
+      /\) : \(\s*<button\s+type="button"\s+onClick=\{\(\) => onAskRemove\(row\.itemId\)\}\s+disabled=\{locked\}\s+className="[^"]*"\s*>\s*Remove permanently/
     );
-    expect(rest).toContain("onConfirmRemove(row.itemId)");
+    // Confirming removes the bank the confirm step names; it takes none of its own.
+    expect(rest).toMatch(/onClick=\{onConfirmRemove\}/);
   });
 });

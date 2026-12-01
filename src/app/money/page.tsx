@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { PageLayout } from "@/components/layout";
 import SharePrompt from "@/app/settings/household/SharePrompt";
@@ -61,6 +61,17 @@ import CashFlowTab from "./CashFlowTab";
 import ConnectionManager from "./ConnectionManager";
 import DebtTab from "./DebtTab";
 import SpendTab from "./SpendTab";
+import {
+  BANK_REMOVED,
+  REMOVE_IDLE,
+  removeFlowAsk,
+  removeFlowCancel,
+  removeFlowConfirm,
+  removeFailureNotice,
+  removeFlowDone,
+  removeLocked,
+  type RemoveFlow,
+} from "./removeFlow";
 
 type TabId = "accounts" | "cash_flow" | "spend" | "debt";
 
@@ -135,11 +146,15 @@ export default function MoneyPage() {
   // bank only; it is not a failed load, and the figures and other banks' lines
   // stay.
   const [relinkNotice, setRelinkNotice] = useState<RelinkNotice | null>(null);
-  // Connection management (under the accounts tab): inline-confirm remove.
-  const [confirmingRemoveItemId, setConfirmingRemoveItemId] = useState<
-    string | null
-  >(null);
-  const [removingItemId, setRemovingItemId] = useState<string | null>(null);
+  // Removing a bank, step by step (removeFlow): asked, confirmed, running.
+  // The ref holds the same value for the handlers, so a second press made
+  // before the screen re-renders reads the step the first press left.
+  const [removeFlow, setRemoveFlowState] = useState<RemoveFlow>(REMOVE_IDLE);
+  const removeFlowRef = useRef<RemoveFlow>(REMOVE_IDLE);
+  const setRemoveFlow = useCallback((next: RemoveFlow) => {
+    removeFlowRef.current = next;
+    setRemoveFlowState(next);
+  }, []);
   // A failed removal had no channel to the user at all before this: the hook
   // set its shared `error`,
   // which this page reads only as a boolean, so the bank silently stayed in the
@@ -320,6 +335,8 @@ export default function MoneyPage() {
   // returned. The hook does not throw; the catch is for a broken contract.
   const handleRelink = useCallback(
     async (itemId: string) => {
+      // No re-link starts while a bank is being removed.
+      if (removeLocked(removeFlowRef.current)) return;
       try {
         setRelinkItemId(itemId);
         setRelinkToken(null);
@@ -346,10 +363,12 @@ export default function MoneyPage() {
   // public token Link hands back here is deliberately not sent anywhere.
   //
   // fetchData() is called explicitly because a re-link leaves hasActive
-  // unchanged, so the hasActive-dependent fetch effect would not re-run.
+  // unchanged, so the hasActive-dependent fetch effect would not re-run. The
+  // share prompt reads again too: the bank it asks about may be this one.
   const handleRelinkSuccess = useCallback(async () => {
     setRelinkToken(null);
     handleBankConnected();
+    setSharePromptKey((k) => k + 1);
     await fetchData();
   }, [handleBankConnected, fetchData]);
 
@@ -368,33 +387,60 @@ export default function MoneyPage() {
     [relinkItemId]
   );
 
-  // Remove a single connection. The route now revokes the Plaid Item first and
-  // deletes the row only if that succeeded, so a failure means the bank is still
-  // connected — the list will still show it after the refetch, and the notice
-  // below is what explains why.
+  // Remove the bank being confirmed, and only that one: removeFlowConfirm
+  // names it, and gives no bank at all unless the confirm step is showing, so
+  // no press can send a request the user did not confirm. While it runs, the
+  // other bank controls are locked (removeLocked).
   //
-  // The hook re-fetches connections on success; we ALSO call fetchData()
-  // explicitly because removing one of several banks leaves hasActive unchanged,
-  // so the hasActive-dependent fetch effect would not re-run on its own.
-  const handleRemoveConnection = useCallback(
-    async (itemId: string) => {
-      setRemovingItemId(itemId);
-      setRemoveNotice(null);
-      try {
-        const result = await plaidConnections.disconnect(itemId);
-        if (result.ok) {
-          await fetchData();
-        } else {
-          // The server's wording, rendered as-is. It has already picked between
-          // "try again" and "this one is on us"; do not re-derive that here.
-          setRemoveNotice(result.message);
-        }
-      } finally {
-        setRemovingItemId(null);
-        setConfirmingRemoveItemId(null);
+  // The route revokes the Plaid Item first and deletes the row only if that
+  // succeeded. A failure answered by the server means the bank is still
+  // connected, and the notice says why. A request that ended without an
+  // answer (the screen's limit, a dropped connection) may have gone through
+  // on the server anyway, so after any failure the list and the figures are
+  // read again: the list then shows whether the bank is still there.
+  //
+  // On success the hook re-fetches connections; fetchData() is ALSO called
+  // because removing one of several banks leaves hasActive unchanged, so the
+  // hasActive-dependent fetch effect would not re-run on its own. The share
+  // prompt reads again: the bank it asks about may be the one removed.
+  const handleRemoveConnection = useCallback(async () => {
+    const step = removeFlowConfirm(removeFlowRef.current);
+    if (step.request === null) return;
+    setRemoveFlow(step.next);
+    setRemoveNotice(null);
+    try {
+      const result = await plaidConnections.disconnect(step.request);
+      // Whether the bank is gone: the route said so, or the list read again
+      // after a failed answer no longer holds it.
+      let removed = result.ok;
+      if (!result.ok) {
+        // The server's wording, rendered as-is. It has already picked between
+        // "try again" and "this one is on us"; do not re-derive that here.
+        // It is drawn only once the list has been read again: a bank the
+        // list no longer holds was removed after all, and removeFailureNotice
+        // says so instead. The decision reads the list this read returned,
+        // never the list the screen last drew.
+        const relisted = await refetchConnections();
+        const notice = removeFailureNotice(step.request, result.message, relisted);
+        setRemoveNotice(notice);
+        removed = notice === BANK_REMOVED;
       }
-    },
-    [plaidConnections, fetchData]
+      // A bank that is gone, however it was learned, takes its sharing
+      // question with it.
+      if (removed) setSharePromptKey((k) => k + 1);
+      await fetchData();
+    } finally {
+      setRemoveFlow(removeFlowDone());
+    }
+  }, [plaidConnections, fetchData, refetchConnections, setRemoveFlow]);
+
+  const handleAskRemove = useCallback(
+    (itemId: string) => setRemoveFlow(removeFlowAsk(removeFlowRef.current, itemId)),
+    [setRemoveFlow]
+  );
+  const handleCancelRemove = useCallback(
+    () => setRemoveFlow(removeFlowCancel(removeFlowRef.current)),
+    [setRemoveFlow]
   );
 
   // A new bank, from the empty-state card or from the compact button in the
@@ -407,6 +453,8 @@ export default function MoneyPage() {
   // hasActive unchanged, so the hasActive-dependent fetch effect would not
   // re-run on its own.
   const handleExchangeConnected = useCallback(() => {
+    // A line about an earlier removal is not about the list a new bank makes.
+    setRemoveNotice(null);
     handleBankConnected();
     void fetchData();
     setSharePromptKey((k) => k + 1);
@@ -439,6 +487,8 @@ export default function MoneyPage() {
     response: bank,
   });
   const moneyDisplay: MoneyDisplayState = view.figures;
+  // While a bank is being removed, no other bank control starts anything.
+  const removing = removeLocked(removeFlow);
   // The failed-load box draws one fixed sentence, never the server's words.
   const loadFailedMessage = moneyLoadFailedLine(moneyDisplay, error);
   const updatedLine = moneyUpdatedLine(view, bank, sentTimeZone);
@@ -521,7 +571,7 @@ export default function MoneyPage() {
                 !(relinkToken && relinkItemId === action.itemId) && (
                   <button
                     onClick={() => handleRelink(action.itemId)}
-                    disabled={isPreparingRelink}
+                    disabled={isPreparingRelink || removing}
                     className="mt-2 min-h-[44px] rounded-ui-lg bg-ui-ink px-4 text-[14px] text-white disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {isPreparingRelink && relinkItemId === action.itemId
@@ -539,7 +589,8 @@ export default function MoneyPage() {
                       linkTokenOverride={relinkToken}
                       onSuccess={handleRelinkSuccess}
                       onExit={handleRelinkExit}
-                      className="min-h-[44px] rounded-ui-lg bg-ui-ink px-4 text-[14px] text-white"
+                      disabled={removing}
+                      className="min-h-[44px] rounded-ui-lg bg-ui-ink px-4 text-[14px] text-white disabled:opacity-60"
                     >
                       Complete bank re-link
                     </PlaidLinkButton>
@@ -558,6 +609,12 @@ export default function MoneyPage() {
             )
           )}
         </div>
+      )}
+
+      {/* With no bank left the list under the accounts tab is not drawn, so
+          the line about the last removal is drawn here instead. */}
+      {plaidConnections.connections.length === 0 && removeNotice !== null && (
+        <p className="mb-4 font-ui text-[14px] text-ui-ink">{removeNotice}</p>
       )}
 
       {shouldShowConnectCard && (
@@ -596,11 +653,11 @@ export default function MoneyPage() {
           {userId && plaidConnections.connections.length > 0 && (
             <ConnectionManager
               rows={linkedBankRows(plaidConnections.connections, bank)}
-              confirmingItemId={confirmingRemoveItemId}
-              removingItemId={removingItemId}
+              removeFlow={removeFlow}
+              locked={removing}
               removeNotice={removeNotice}
-              onAskRemove={setConfirmingRemoveItemId}
-              onCancelRemove={() => setConfirmingRemoveItemId(null)}
+              onAskRemove={handleAskRemove}
+              onCancelRemove={handleCancelRemove}
               onConfirmRemove={handleRemoveConnection}
               userId={userId}
               connectionCount={plaidConnections.connections.length}
