@@ -10,9 +10,15 @@ import {
   NET_WORTH_UNAVAILABLE,
   NOT_ENOUGH_HISTORY,
   PLAN_DATA_PROBLEM_NOTE,
+  SPENDING_NONE,
+  SPENDING_NONE_IN_MONTHS,
+  SPENDING_REFUNDS_EXCEEDED,
+  SPENDING_REFUNDS_EXCEEDED_IN_MONTHS,
+  SPENDING_REFUNDS_MATCHED,
   cushionSentence,
   netWorthComposition,
   netWorthSentence,
+  netWorthTotalSentence,
   netWorthView,
   notCountedLine,
   planAccountGroups,
@@ -22,7 +28,9 @@ import {
   planScreen,
   planSpendingChart,
   planSummaryAnswer,
+  selectedSpendingRow,
   type PlanAccount,
+  type SpendingChart,
   type PlanNetWorth,
   type PlanScreen,
 } from "../planView";
@@ -215,8 +223,17 @@ describe("planNetWorth", () => {
       expect(netWorthSentence(r.netCents)).toContain(formatCents(Math.abs(r.netCents)));
       const sides = netWorthComposition(r);
       expect(sides.own.heading).toBe(`You own ${formatCents(r.ownCents)}`);
-      expect(sides.owe.heading).toBe(`You owe ${formatCents(r.oweCents)}`);
-      expect(sides.own.parts.map((p) => p.amount)).toEqual([formatCents(r.cashCents), formatCents(r.investmentsCents)]);
+      // Nothing owed means no owe side (T34).
+      if (r.oweCents === 0) expect(sides.owe).toBeNull();
+      else expect(sides.owe?.heading).toBe(`You owe ${formatCents(r.oweCents)}`);
+      // A kind is listed when an account of that kind is counted or its amount is not zero.
+      const ownKinds: Array<[boolean, number]> = [
+        [r.held.cash, r.cashCents],
+        [r.held.investments, r.investmentsCents],
+      ];
+      expect(sides.own.parts.map((p) => p.amount)).toEqual(
+        ownKinds.filter(([held, cents]) => held || cents !== 0).map(([, cents]) => formatCents(cents))
+      );
     }
   });
 
@@ -334,9 +351,9 @@ describe("planNetWorth", () => {
     const r = total(totalFor([account({ accountId: "chk", currentCents: -5000 }), account({ accountId: "sav", subtype: "savings", currentCents: 100000 }), card("visa", 20000)]));
     expect(r).toMatchObject({ cashCents: 100000, overdrawnCents: 5000, ownCents: 100000, oweCents: 25000, netCents: 75000 });
     expect(netWorthSentence(r.netCents)).toBe("You own $750.00 more than you owe.");
+    // No loan account is counted and the loan amount is zero, so Loans is not listed.
     expect(netWorthComposition(r).owe.parts.map((p) => [p.label, p.amount])).toEqual([
       ["Credit cards", "$200.00"],
-      ["Loans", "$0.00"],
       ["Overdrawn accounts", "$50.00"],
     ]);
   });
@@ -357,7 +374,92 @@ describe("planNetWorth", () => {
     const alone = total(totalFor([account({ accountId: "chk", currentCents: -5000 })]));
     expect(netWorthSentence(alone.netCents)).toBe("You owe $50.00 more than you own.");
     const none = total(totalFor([account({ accountId: "chk", currentCents: 5000 })]));
-    expect(netWorthComposition(none).owe.parts.map((p) => p.label)).not.toContain("Overdrawn accounts");
+    // Nothing is owed, so there is no owe side to list an overdrawn line in.
+    expect(netWorthComposition(none).owe).toBeNull();
+  });
+
+  // Mutation: the owe side is left out only when the amount owed is below zero.
+  it("T34: the owe side is drawn only when the user owes something", () => {
+    const nothingOwed = [
+      [account({ accountId: "chk", currentCents: 32000 })],
+      // A counted card with a $0.00 balance still owes nothing.
+      [account({ accountId: "chk", currentCents: 32000 }), card("visa", 0)],
+    ];
+    for (const accounts of nothingOwed) {
+      const r = total(totalFor(accounts));
+      expect(r.oweCents).toBe(0);
+      expect(netWorthComposition(r).owe).toBeNull();
+      const screen = screenOf([ok(1)], accounts, insights());
+      if (screen.netWorth.kind !== "total") throw new Error("expected a total");
+      expect(screen.netWorth.owe).toBeNull();
+      expect(strings(screen).filter((s) => s.indexOf("You owe") === 0)).toEqual([]);
+    }
+    const owing = total(totalFor([account({ accountId: "chk", currentCents: 32000 }), card("visa", 1)]));
+    expect(netWorthComposition(owing).owe).toMatchObject({ heading: "You owe $0.01", cents: 1 });
+  });
+
+  // Mutation: the own side's form is chosen the other way round.
+  it("T37: with no owe side the own side is its parts only; beside an owe side it keeps its heading and bar", () => {
+    const alone = [account({ accountId: "chk", currentCents: 32000 })];
+    const screen = screenOf([ok(1)], alone, insights());
+    if (screen.netWorth.kind !== "total") throw new Error("expected a total");
+    expect(screen.netWorth.owe).toBeNull();
+    expect(screen.netWorth.own).toEqual({ kind: "parts", parts: [{ label: "Cash", amount: "$320.00" }] });
+    expect(strings(screen.netWorth).filter((s) => s.indexOf("You own $320.00") === 0)).toEqual(["You own $320.00."]);
+
+    const owing = [account({ accountId: "chk", currentCents: 52000 }), card("visa", 20000)];
+    const both = screenOf([ok(1)], owing, insights());
+    if (both.netWorth.kind !== "total") throw new Error("expected a total");
+    expect(both.netWorth.owe).not.toBeNull();
+    if (both.netWorth.own.kind !== "side") throw new Error("expected the own side with its heading and bar");
+    expect(both.netWorth.own.side).toMatchObject({ heading: "You own $520.00", barPercent: 100 });
+    expect(both.netWorth.own.side.parts).toEqual([{ label: "Cash", amount: "$520.00" }]);
+  });
+
+  // Mutation: the branch for owing nothing is removed.
+  it("T35: owing nothing reads as what the user owns, alone", () => {
+    for (const accounts of [
+      [account({ accountId: "chk", currentCents: 32000 })],
+      [account({ accountId: "chk", currentCents: 32000 }), card("visa", 0)],
+    ]) {
+      const r = total(totalFor(accounts));
+      expect(netWorthTotalSentence(r)).toBe("You own $320.00.");
+      const screen = screenOf([ok(1)], accounts, insights());
+      if (screen.netWorth.kind !== "total") throw new Error("expected a total");
+      expect(screen.netWorth.sentence).toBe("You own $320.00.");
+    }
+  });
+
+  // Mutation: the branch is taken whenever the amount owed is zero or more.
+  it("T36: owing something keeps the sentence as it was, a net of zero or below included", () => {
+    const some = total(totalFor([account({ accountId: "chk", currentCents: 52000 }), card("visa", 20000)]));
+    expect(netWorthTotalSentence(some)).toBe("You own $320.00 more than you owe.");
+    const below = total(totalFor([account({ accountId: "chk", currentCents: 10000 }), card("visa", 15000)]));
+    expect(netWorthTotalSentence(below)).toBe("You owe $50.00 more than you own.");
+    const even = total(totalFor([account({ accountId: "chk", currentCents: 10000 }), card("visa", 10000)]));
+    expect(netWorthTotalSentence(even)).toBe("You own $0.00 more than you owe.");
+    for (const r of [some, below, even]) expect(netWorthTotalSentence(r)).toBe(netWorthSentence(r.netCents));
+  });
+
+  // Mutations: the owing-nothing branch narrowed back to a net above zero; an
+  // own side with no part handed to the screen as an empty list.
+  it("owing nothing with nothing owned reads as owning $0.00, with no empty list under it", () => {
+    const empty = total(totalFor([account({ accountId: "chk", currentCents: 0 })]));
+    expect(empty.oweCents).toBe(0);
+    expect(empty.netCents).toBe(0);
+    expect(netWorthTotalSentence(empty)).toBe("You own $0.00.");
+    const withCash = screenOf([ok(1)], [account({ accountId: "chk", currentCents: 0 })], insights());
+    if (withCash.netWorth.kind !== "total") throw new Error("expected a total");
+    expect(withCash.netWorth.sentence).toBe("You own $0.00.");
+    expect(withCash.netWorth.own).toEqual({ kind: "parts", parts: [{ label: "Cash", amount: "$0.00" }] });
+
+    // Only a card at $0.00 is counted: nothing owned and nothing owed, and no
+    // part to list on the own side.
+    const cardOnly = screenOf([ok(1)], [card("visa", 0)], insights());
+    if (cardOnly.netWorth.kind !== "total") throw new Error("expected a total");
+    expect(cardOnly.netWorth.sentence).toBe("You own $0.00.");
+    expect(cardOnly.netWorth.owe).toBeNull();
+    expect(cardOnly.netWorth.own).toEqual({ kind: "none" });
   });
 
   // Mutation: the below-zero check on loans, investments and brokerage is removed.
@@ -437,7 +539,8 @@ describe("planIndicators and the spending chart", () => {
       const chart = insights();
       chart.monthlyFlow.months = { value: null, missing: c.reason };
       expect(planSpendingChart(chart).kind, `months ${c.reason}`).toBe(c.chart);
-      expect(planIndicators(chart).dataProblem, `months ${c.reason}`).toBe(c.problem);
+      // The monthly rows are drawn on the spend tab, not on this screen.
+      expect(planIndicators(chart).dataProblem, `months ${c.reason}`).toBe(false);
     }
     const top = insights();
     top.monthlyFlow.average = { value: null, missing: "data_problem" };
@@ -520,6 +623,22 @@ describe("planIndicators and the spending chart", () => {
     }
   });
 
+  // T14 (data). Mutations: planScreen handing the plan screen a chart again;
+  // the chart's data problem turning this screen's note on again, from
+  // planScreen or from planIndicators. The chart is drawn on the money
+  // screen's spend tab, which says so itself.
+  it("T14: the plan screen is given no spending chart, and its months' data problem alone shows no note", () => {
+    const i = insights();
+    i.monthlyFlow.months = { value: months(["2026-09", "2026-10"]), missing: null };
+    expect("chart" in screenOf([ok(1)], [account({ accountId: "chk", currentCents: 1000 })], i)).toBe(false);
+    const broken = insights();
+    broken.monthlyFlow.months = { value: null, missing: "data_problem" };
+    expect(planSpendingChart(broken).kind).toBe("data_problem");
+    expect(planIndicators(broken).flow.length).toBeGreaterThan(0);
+    expect(planIndicators(broken).cushion.length).toBeGreaterThan(0);
+    expect(screenOf([ok(1)], [account({ accountId: "chk", currentCents: 1000 })], broken).topNote).toBeNull();
+  });
+
   // Mutation: the singular branch is removed.
   it("T23: one full month reads in the singular", () => {
     const one = insights();
@@ -551,7 +670,9 @@ describe("planIndicators and the spending chart", () => {
       }
       expect(row.segments).toHaveLength(4);
     }
-    expect(chart.rows[0].srText).toBe("Sep 2026: Essentials $1,000.00, One-off costs $0.00, Flexible -$20.00, Loan payments $100.00.");
+    expect(chart.rows[0].srText).toBe(
+      "Sep 2026: Essentials $1,000.00, One-off costs $0.00, Flexible $20.00 back, Loan payments $100.00."
+    );
     expect(chart.rows[1].srText).toBe("Oct 2026: Essentials $0.00, One-off costs $0.00, Flexible $0.00, Loan payments $0.00.");
   });
 
@@ -579,6 +700,136 @@ describe("planIndicators and the spending chart", () => {
     const one = insights();
     one.emergencyFund = { value: { currentCents: 300000, monthsCoveredTimes100: 100, monthsMissing: null }, missing: null };
     expect(planIndicators(one).cushion).toEqual(["Your savings would cover 1.0 month of essential spending."]);
+  });
+});
+
+// ---- the spending chart: refunds, the axis and the chosen month ----------------------
+
+describe("planSpendingChart with refunds larger than spending", () => {
+  type Month = { month: string; essentialCents: number; lumpyCents: number; discretionaryCents: number; debtPaymentsCents: number };
+  const chartOf = (value: Month[]): SpendingChart => {
+    const i = insights();
+    i.monthlyFlow.months = { value, missing: null };
+    return planSpendingChart(i);
+  };
+  const rowsOf = (value: Month[]) => {
+    const chart = chartOf(value);
+    if (chart.kind !== "rows") throw new Error(`expected rows, got ${chart.kind}`);
+    return chart;
+  };
+  // Every month's net sum is below zero, but each has a series above zero.
+  const allNegative: Month[] = [
+    { month: "2026-09", essentialCents: 20000, lumpyCents: 0, discretionaryCents: -50000, debtPaymentsCents: 0 },
+    { month: "2026-10", essentialCents: 11746, lumpyCents: 5000, discretionaryCents: -55000, debtPaymentsCents: 0 },
+  ];
+  // A month whose series above zero sum to more than its net sum.
+  const mixed: Month[] = [
+    { month: "2026-09", essentialCents: 10000, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
+    { month: "2026-10", essentialCents: 60000, lumpyCents: 30000, discretionaryCents: -40000, debtPaymentsCents: 10000 },
+  ];
+
+  // Mutation: the axis is the largest net sum again.
+  it("T29: months whose net sums are all below zero still draw their series above zero", () => {
+    const chart = rowsOf(allNegative);
+    expect(chart.rows[0].bars.map((b) => b.key)).toEqual(["essentialCents"]);
+    expect(chart.rows[1].bars.map((b) => b.key)).toEqual(["essentialCents", "lumpyCents"]);
+    // The tallest month's drawn series fill the axis.
+    expect(chart.rows[0].bars[0].percent).toBe(100);
+    for (const row of chart.rows) for (const bar of row.bars) expect(bar.percent).toBeGreaterThan(0);
+  });
+
+  // Mutation: a month's heights are divided by its net sum.
+  it("T30: a month's heights together never pass 100", () => {
+    for (const value of [allNegative, mixed, months(["2026-08", "2026-09", "2026-10"])]) {
+      const chart = rowsOf(value);
+      for (const row of chart.rows) {
+        const height = row.bars.reduce((n, b) => n + b.percent, 0);
+        expect(height, row.month).toBeLessThanOrEqual(100 + 1e-9);
+      }
+    }
+    const tallest = rowsOf(mixed).rows[1];
+    expect(tallest.bars.reduce((n, b) => n + b.percent, 0)).toBeCloseTo(100, 9);
+  });
+
+  // Mutation: the month's total is formatCents of its net sum.
+  it("T31: no amount in the chart or its detail carries a minus sign", () => {
+    for (const value of [allNegative, mixed]) {
+      const chart = rowsOf(value);
+      const texts: string[] = [];
+      for (const row of chart.rows) {
+        texts.push(row.total, row.srText, row.label, row.shortLabel);
+        for (const line of row.detail) texts.push(line.label, line.amount);
+      }
+      expect(texts.filter((t) => t.indexOf("-$") >= 0)).toEqual([]);
+    }
+    const negative = rowsOf(allNegative);
+    expect(negative.rows.map((r) => r.total)).toEqual([SPENDING_REFUNDS_EXCEEDED, SPENDING_REFUNDS_EXCEEDED]);
+    expect(negative.rows[1].detail).toEqual([
+      { key: "essentialCents", label: "Essentials", amount: "$117.46" },
+      { key: "lumpyCents", label: "One-off costs", amount: "$50.00" },
+      { key: "discretionaryCents", label: "Flexible", amount: "$550.00 back" },
+    ]);
+    const positive = rowsOf(mixed);
+    expect(positive.rows[1].total).toBe("$600.00");
+    expect(positive.rows[0].total).toBe("$100.00");
+    // A net sum of exactly zero is a sentence too, never $0.00.
+    const zero = rowsOf([
+      { month: "2026-09", essentialCents: 5000, lumpyCents: 0, discretionaryCents: -5000, debtPaymentsCents: 0 },
+      { month: "2026-10", essentialCents: 0, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
+    ]);
+    expect(zero.rows.map((r) => r.total)).toEqual([SPENDING_REFUNDS_MATCHED, SPENDING_NONE]);
+    expect(zero.rows[1].detail).toEqual([]);
+  });
+
+  // Mutations: a series below zero written without its amount, or with its
+  // signed amount; the word after it dropped.
+  it("a month's detail lines, read with \"back\" as a minus, add up to its total", () => {
+    const row = rowsOf(mixed).rows[1];
+    expect(row.total).toBe("$600.00");
+    expect(row.detail).toEqual([
+      { key: "essentialCents", label: "Essentials", amount: "$600.00" },
+      { key: "lumpyCents", label: "One-off costs", amount: "$300.00" },
+      { key: "discretionaryCents", label: "Flexible", amount: "$400.00 back" },
+      { key: "debtPaymentsCents", label: "Loan payments", amount: "$100.00" },
+    ]);
+    const signed = row.detail.map((line) => {
+      const m = /^\$([\d,]+)\.(\d{2})( back)?$/.exec(line.amount);
+      if (m === null) throw new Error(`not an amount: ${line.amount}`);
+      const cents = Number(m[1].replace(/,/g, "")) * 100 + Number(m[2]);
+      return m[3] ? -cents : cents;
+    });
+    expect(signed.reduce((n, c) => n + c, 0)).toBe(row.totalCents);
+    expect(row.srText).toBe(
+      "Oct 2026: Essentials $600.00, One-off costs $300.00, Flexible $400.00 back, Loan payments $100.00."
+    );
+    for (const text of [row.srText, ...row.detail.map((l) => l.amount)]) expect(text).not.toContain("-$");
+  });
+
+  // Mutations: the branch for nothing to draw is removed; the two sentences
+  // swapped; one sentence for both cases.
+  it("T32: months with nothing above zero give one sentence in place of the chart, by why", () => {
+    const refunds: Month[] = [
+      { month: "2026-09", essentialCents: 0, lumpyCents: 0, discretionaryCents: -2000, debtPaymentsCents: 0 },
+      { month: "2026-10", essentialCents: 0, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
+    ];
+    expect(chartOf(refunds)).toEqual({ kind: "no_spending", line: SPENDING_REFUNDS_EXCEEDED_IN_MONTHS });
+    expect(SPENDING_REFUNDS_EXCEEDED_IN_MONTHS).toBe("Refunds were more than spending in these months.");
+    const zero: Month[] = [
+      { month: "2026-09", essentialCents: 0, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
+      { month: "2026-10", essentialCents: 0, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
+    ];
+    expect(chartOf(zero)).toEqual({ kind: "no_spending", line: SPENDING_NONE_IN_MONTHS });
+    expect(SPENDING_NONE_IN_MONTHS).toBe("No spending in these months.");
+  });
+
+  // Mutation: the month chosen first is the oldest.
+  it("T33: the latest month is chosen first, and a month no longer shown falls back to it", () => {
+    const chart = rowsOf(months(["2026-10", "2026-08", "2026-09"]));
+    expect(chart.selected).toBe("2026-10");
+    expect(selectedSpendingRow(chart.rows, chart.selected).month).toBe("2026-10");
+    expect(selectedSpendingRow(chart.rows, "2026-08").month).toBe("2026-08");
+    expect(selectedSpendingRow(chart.rows, "2025-01").month).toBe("2026-10");
+    expect(chart.rows.map((r) => r.shortLabel)).toEqual(["Aug", "Sep", "Oct"]);
   });
 });
 

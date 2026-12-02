@@ -35,7 +35,7 @@ Elevation
 Type
 - Display: Newsreader, regular or medium, upright only. Used for page titles (30px), lead sentences (24–28px) and block titles (20px). Nothing else.
 - UI: Schibsted Grotesk for everything else — numbers, lists, labels, buttons, tabs. Body 15px, secondary 13–14px, small labels 12px, tab labels 11px.
-- All numbers use tabular figures.
+- Numbers use the UI face's default figures, never tabular figures: its tabular set widens the comma and period to a digit's width. Amounts carry the `ui-amount` class, the one place their figures are set.
 - Lead sentences stay one weight. Do not bold or color a word or number inside a sentence.
 
 Spacing and touch
@@ -45,9 +45,9 @@ Spacing and touch
 ## Screen rules
 
 - Bottom tabs: Dashboard, AI, Money, Plan. Settings opens from the top-right of Dashboard and Plan.
-- Dashboard top: the next move, large, with equal-size choices. When a move depends on an account whose connection is broken, its main button asks to reconnect instead.
-- Money: Accounts, Cash flow, Spend, Debt. Lists live in Money; the overall shape lives in Plan. The same table never appears on two screens.
-- Plan: one page. One sentence, two small charts, plain-sentence indicators, one check-in button.
+- Dashboard top: one status card, a dot and one line, large. When the status carries a savings-cushion line, pressing the line opens it. Only when money is short does the card add a single link to where the move can be made; it only goes somewhere and changes nothing.
+- Money: Accounts, Cash flow, Spend, Debt. Lists live in Money; the overall shape lives in Plan. The same table never appears on two screens; a preview of up to three rows that links to the full list is allowed.
+- Plan: one page. One sentence, one small chart, plain-sentence indicators, one check-in button.
 - AI: the person's messages sit in black bubbles; NOOR's replies are plain text without a bubble.
 - A breakdown is listed only if its parts add up to the total it explains.
 

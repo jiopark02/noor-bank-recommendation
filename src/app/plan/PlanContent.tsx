@@ -4,15 +4,12 @@ import { usePlanSummary } from "@/hooks/usePlanSummary";
 import {
   CUSHION_BLOCK_TITLE,
   FLOW_BLOCK_TITLE,
-  NOT_ENOUGH_HISTORY,
   PLAN_LOAD_FAILED,
   PLAN_NO_CONNECTION,
   PLAN_TRY_AGAIN,
-  SPENDING_CHART_NOTE,
-  SPENDING_CHART_TITLE,
   planScreen,
 } from "@/lib/planView";
-import { BalanceSide, SpendingBars } from "./PlanCharts";
+import { BalanceSide } from "./PlanCharts";
 
 /**
  * The plan screen's figures. Mounted only after the page has confirmed the
@@ -49,7 +46,7 @@ export default function PlanContent() {
   }
 
   const screen = planScreen(state, state.timeZone);
-  const { netWorth, indicators, chart } = screen;
+  const { netWorth, indicators } = screen;
 
   return (
     <div className="font-ui">
@@ -65,8 +62,18 @@ export default function PlanContent() {
         {netWorth.kind === "total" && (
           <>
             <p className="font-display text-[24px] leading-snug text-ui-ink">{netWorth.sentence}</p>
-            <BalanceSide side={netWorth.own} fill="own" />
-            <BalanceSide side={netWorth.owe} fill="owe" />
+            {netWorth.own.kind === "side" && <BalanceSide side={netWorth.own.side} fill="own" />}
+            {netWorth.own.kind === "parts" && (
+              <dl className="mt-5">
+                {netWorth.own.parts.map((part) => (
+                  <div key={part.label} className="flex justify-between py-1 font-ui text-[14px]">
+                    <dt className="text-ui-muted">{part.label}</dt>
+                    <dd className="text-ui-ink ui-amount">{part.amount}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            {netWorth.owe !== null && <BalanceSide side={netWorth.owe} fill="owe" />}
           </>
         )}
         {netWorth.kind === "lines" &&
@@ -86,24 +93,10 @@ export default function PlanContent() {
         <section className="mt-10">
           <h2 className="font-display text-[20px] text-ui-ink">{FLOW_BLOCK_TITLE}</h2>
           {indicators.flow.map((line) => (
-            <p key={line} className="mt-2 text-[15px] text-ui-ink tabular-nums">
+            <p key={line} className="mt-2 text-[15px] text-ui-ink">
               {line}
             </p>
           ))}
-        </section>
-      )}
-
-      {(chart.kind === "rows" || chart.kind === "not_enough_history") && (
-        <section className="mt-10">
-          <h2 className="font-display text-[20px] text-ui-ink">{SPENDING_CHART_TITLE}</h2>
-          {chart.kind === "rows" ? (
-            <>
-              <SpendingBars rows={chart.rows} />
-              <p className="mt-3 text-[13px] text-ui-muted">{SPENDING_CHART_NOTE}</p>
-            </>
-          ) : (
-            <p className="mt-2 text-[15px] text-ui-ink">{NOT_ENOUGH_HISTORY}</p>
-          )}
         </section>
       )}
 
@@ -111,7 +104,7 @@ export default function PlanContent() {
         <section className="mt-10">
           <h2 className="font-display text-[20px] text-ui-ink">{CUSHION_BLOCK_TITLE}</h2>
           {indicators.cushion.map((line) => (
-            <p key={line} className="mt-2 text-[15px] text-ui-ink tabular-nums">
+            <p key={line} className="mt-2 text-[15px] text-ui-ink">
               {line}
             </p>
           ))}

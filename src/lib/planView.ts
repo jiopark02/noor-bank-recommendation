@@ -9,9 +9,9 @@
 //     brokerage account is below zero, and no two counted accounts look like
 //     the same account seen twice. Otherwise no total is drawn, only what is
 //     missing.
-//   - Credit cards are taken from the summary's own credit entries, the same
-//     figure the dashboard shows, so a card the engine counted once is counted
-//     once here.
+//   - Credit cards are taken from the summary's own credit entries
+//     (creditUsedCents), so a card the engine counted once is counted once
+//     here.
 //   - An account not in US dollars, with no currency, or of an unknown type,
 //     is left out of the total and named on its own line.
 //   - A checking or savings account below zero is money owed to the bank, so
@@ -58,6 +58,26 @@ export const FLOW_BLOCK_TITLE = "Money in and out";
 export const CUSHION_BLOCK_TITLE = "Savings cushion";
 export const SPENDING_CHART_TITLE = "Spending by month";
 export const SPENDING_CHART_NOTE = "Uncategorized spending isn't included.";
+/** In place of the spending chart when its months could not be used. */
+export const SPENDING_CHART_DATA_PROBLEM = "We couldn't work out your monthly spending from your bank data.";
+/** A month whose refunds were larger than its spending. */
+export const SPENDING_REFUNDS_EXCEEDED = "Refunds were more than spending";
+/**
+ * Written after the amount of a series whose refunds were larger than its
+ * spending, so the amount itself carries no minus sign.
+ */
+export const SPENDING_BACK = "back";
+/** A month whose refunds and spending came to exactly the same. */
+export const SPENDING_REFUNDS_MATCHED = "Refunds matched spending";
+/** A month with nothing spent and nothing refunded. */
+export const SPENDING_NONE = "No spending";
+/** Every series of every month shown is zero, so there is no bar to draw. */
+export const SPENDING_NONE_IN_MONTHS = "No spending in these months.";
+/**
+ * No month shown has a series above zero, but some series is below zero:
+ * refunds were larger than the spending they came with.
+ */
+export const SPENDING_REFUNDS_EXCEEDED_IN_MONTHS = "Refunds were more than spending in these months.";
 
 export const CASH_LABEL = "Cash";
 export const INVESTMENTS_LABEL = "Investments";
@@ -171,6 +191,8 @@ export type PlanNetWorth =
       ownCents: number;
       oweCents: number;
       netCents: number;
+      /** Whether any counted account is of each kind, so a kind with none draws no line. */
+      held: { cash: boolean; investments: boolean; creditCards: boolean; loans: boolean };
       notCounted: NotCounted[];
     }
   | {
@@ -337,15 +359,26 @@ export function planNetWorth(
   let investmentsCents = 0;
   let overdrawnCents = 0;
   let loansCents = 0;
+  const held = { cash: false, investments: false, creditCards: false, loans: false };
+  for (let i = 0; i < counted.length; i++) {
+    if (counted[i].type === "credit") held.creditCards = true;
+  }
   for (let i = 0; i < others.length; i++) {
     const a = others[i];
     const cents = a.currentCents as number;
     const kind = planAccountKind(a);
     if (!("counted" in kind)) continue;
-    if (kind.counted === "cash") cashCents += cents;
-    else if (kind.counted === "overdrawn") overdrawnCents += -cents;
-    else if (kind.counted === "loans") loansCents += cents;
-    else if (kind.counted === "investments") investmentsCents += cents;
+    if (kind.counted === "cash") {
+      cashCents += cents;
+      held.cash = true;
+    } else if (kind.counted === "overdrawn") overdrawnCents += -cents;
+    else if (kind.counted === "loans") {
+      loansCents += cents;
+      held.loans = true;
+    } else if (kind.counted === "investments") {
+      investmentsCents += cents;
+      held.investments = true;
+    }
   }
   const ownCents = cashCents + investmentsCents;
   const oweCents = creditCardsCents + loansCents + overdrawnCents;
@@ -359,6 +392,7 @@ export function planNetWorth(
     ownCents,
     oweCents,
     netCents: ownCents - oweCents,
+    held,
     notCounted,
   };
 }
@@ -368,6 +402,18 @@ export function netWorthSentence(netCents: number): string {
   return netCents >= 0
     ? `You own ${formatCents(netCents)} more than you owe.`
     : `You owe ${formatCents(-netCents)} more than you own.`;
+}
+
+/**
+ * The sentence for a total. When nothing is owed there is nothing to compare
+ * against, so it says only what the user owns, $0.00 included; otherwise it
+ * is netWorthSentence. With nothing owed the net is what the user owns and
+ * never below zero: an overdrawn balance is owed, and an investment below
+ * zero gives no total.
+ */
+export function netWorthTotalSentence(total: Extract<PlanNetWorth, { kind: "total" }>): string {
+  if (total.oweCents === 0) return `You own ${formatCents(total.netCents)}.`;
+  return netWorthSentence(total.netCents);
 }
 
 export function notCountedLine(item: NotCounted): string {
@@ -415,36 +461,51 @@ export interface CompositionSide {
 }
 
 /**
- * The two sides under the sentence, each with its parts and its bar. The
- * overdrawn line is listed only when something is overdrawn.
+ * The two sides under the sentence, each with its parts and its bar. A kind
+ * is listed when an account of that kind is counted or its amount is not 0,
+ * so the parts still add up to their side; an account of that kind with a
+ * balance of $0.00 keeps its line. The overdrawn line is listed only when
+ * something is overdrawn. When the user owes nothing, a counted card or loan
+ * at $0.00 included, there is no owe side at all (null), so no heading, bar
+ * or line is drawn for it.
  */
 export function netWorthComposition(
   total: Extract<PlanNetWorth, { kind: "total" }>
-): { own: CompositionSide; owe: CompositionSide } {
+): { own: CompositionSide; owe: CompositionSide | null } {
   const scale = Math.max(total.ownCents, total.oweCents, 0);
   const bar = (cents: number) => (scale === 0 ? 0 : (Math.max(0, cents) / scale) * 100);
   const part = (label: string, cents: number): CompositionPart => ({
     label,
     amount: formatCents(cents),
   });
-  const oweParts = [
-    part(CREDIT_CARDS_LABEL, total.creditCardsCents),
-    part(LOANS_LABEL, total.loansCents),
-  ];
+  const listed = (isHeld: boolean, cents: number) => isHeld || cents !== 0;
+  const ownParts: CompositionPart[] = [];
+  if (listed(total.held.cash, total.cashCents)) ownParts.push(part(CASH_LABEL, total.cashCents));
+  if (listed(total.held.investments, total.investmentsCents)) {
+    ownParts.push(part(INVESTMENTS_LABEL, total.investmentsCents));
+  }
+  const oweParts: CompositionPart[] = [];
+  if (listed(total.held.creditCards, total.creditCardsCents)) {
+    oweParts.push(part(CREDIT_CARDS_LABEL, total.creditCardsCents));
+  }
+  if (listed(total.held.loans, total.loansCents)) oweParts.push(part(LOANS_LABEL, total.loansCents));
   if (total.overdrawnCents > 0) oweParts.push(part(OVERDRAWN_LABEL, total.overdrawnCents));
   return {
     own: {
       heading: `You own ${formatCents(total.ownCents)}`,
       cents: total.ownCents,
       barPercent: bar(total.ownCents),
-      parts: [part(CASH_LABEL, total.cashCents), part(INVESTMENTS_LABEL, total.investmentsCents)],
+      parts: ownParts,
     },
-    owe: {
-      heading: `You owe ${formatCents(total.oweCents)}`,
-      cents: total.oweCents,
-      barPercent: bar(total.oweCents),
-      parts: oweParts,
-    },
+    owe:
+      total.oweCents === 0
+        ? null
+        : {
+            heading: `You owe ${formatCents(total.oweCents)}`,
+            cents: total.oweCents,
+            barPercent: bar(total.oweCents),
+            parts: oweParts,
+          },
   };
 }
 
@@ -624,8 +685,8 @@ export function planIndicators(insights: ScreenInsights | null): PlanIndicators 
     dataProblem = true;
   }
 
-  if (sectionView(insights.monthlyFlow.months).kind === "data_problem") dataProblem = true;
-
+  // The monthly spending rows are not read here: they are drawn on the money
+  // screen's spend tab, which says itself when they could not be used.
   return { dataProblem, flow, cushion };
 }
 
@@ -634,30 +695,72 @@ export function planIndicators(insights: ScreenInsights | null): PlanIndicators 
 export interface SpendingSegment {
   key: SpendingSeriesKey;
   label: string;
+  /**
+   * The series' net amount for the month: spending minus refunds within the
+   * series, so it is below zero when the refunds were larger.
+   */
   cents: number;
-  /** Width against the largest month, 0 to 100. */
+  /**
+   * Height against the chart's axis, 0 to 100. The axis is the largest sum,
+   * over the months shown, of a month's series above zero; a series at or
+   * below zero is 0. A month's heights together never pass 100.
+   */
   percent: number;
+}
+
+/** One line of a month's detail: a series and what it came to, in words. */
+export interface SpendingDetailLine {
+  key: SpendingSeriesKey;
+  label: string;
+  /**
+   * The series' net sum as a positive amount; when the refunds were larger,
+   * its size followed by SPENDING_BACK ("$400.00 back"). Read with that word
+   * as a minus, a month's lines add up to its net sum.
+   */
+  amount: string;
 }
 
 export interface SpendingRow {
   month: string;
+  /** "Oct 2026". */
   label: string;
+  /** "Oct", under the month's bar. */
+  shortLabel: string;
+  /** The net sum of the month's series; below zero when refunds were larger. */
   totalCents: number;
+  /**
+   * The month's spending as a positive amount, or, when its net sum is zero
+   * or below, a sentence in its place. Never a minus sign.
+   */
   total: string;
   /** Every series of the month, zero and below included. */
   segments: SpendingSegment[];
   /**
-   * The parts of the bar that are drawn: the segments above zero with a width
-   * above zero, in series order. A part at or below zero is not drawn at all,
-   * so no outline is left for it.
+   * The parts of the bar that are drawn: the segments above zero with a
+   * height above zero, in series order, the first at the bottom. A part at or
+   * below zero is not drawn at all, so no outline is left for it.
    */
   bars: SpendingSegment[];
-  /** The month's four amounts in words, for screen readers. */
+  /** The month's detail: one line per series whose net sum is not zero. */
+  detail: SpendingDetailLine[];
+  /** The month's four series in words, for screen readers. */
   srText: string;
 }
 
+/**
+ *   rows        - draw a bar per month; `selected` is the month chosen first
+ *                 (the latest)
+ *   no_spending - there are months, but nothing above zero to draw: `line`
+ *                 in place of the chart
+ *   data_problem       - the months could not be used, or there are no
+ *                        insights: SPENDING_CHART_DATA_PROBLEM in place of
+ *                        the chart
+ *   not_enough_history - NOT_ENOUGH_HISTORY in place of the chart
+ *   hidden             - the months do not apply: nothing is drawn
+ */
 export type SpendingChart =
-  | { kind: "rows"; rows: SpendingRow[] }
+  | { kind: "rows"; rows: SpendingRow[]; selected: string }
+  | { kind: "no_spending"; line: string }
   | { kind: "data_problem" }
   | { kind: "not_enough_history" }
   | { kind: "hidden" };
@@ -673,6 +776,30 @@ export function formatMonth(month: string): string {
   return date.toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 }
 
+/** "2026-10" as "Oct", read on the UTC axis; anything else as given. */
+export function formatMonthShort(month: string): string {
+  const m = MONTH.exec(month);
+  if (!m) return month;
+  const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1));
+  if (isNaN(date.getTime())) return month;
+  return date.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
+}
+
+/** A month's net sum in words: a positive amount, else a sentence. */
+function monthTotalText(totalCents: number, segments: SpendingSegment[]): string {
+  if (totalCents > 0) return formatCents(totalCents);
+  if (totalCents < 0) return SPENDING_REFUNDS_EXCEEDED;
+  return segments.some((s) => s.cents !== 0) ? SPENDING_REFUNDS_MATCHED : SPENDING_NONE;
+}
+
+/**
+ * A series' net sum in words, never with a minus sign: the amount at or
+ * above zero, else its size followed by SPENDING_BACK.
+ */
+function seriesAmountText(cents: number): string {
+  return cents >= 0 ? formatCents(cents) : `${formatCents(-cents)} ${SPENDING_BACK}`;
+}
+
 /** The latest full months of spending, oldest first, each stacked by series. */
 export function planSpendingChart(insights: ScreenInsights | null): SpendingChart {
   if (insights === null) return { kind: "data_problem" };
@@ -685,13 +812,29 @@ export function planSpendingChart(insights: ScreenInsights | null): SpendingChar
     .sort((a, b) => (a.month < b.month ? -1 : a.month > b.month ? 1 : 0))
     .slice(-SPENDING_CHART_MONTHS);
 
+  // The axis is the tallest bar: the largest sum of a month's series above
+  // zero. A series below zero is refunds larger than spending; it is not
+  // drawn and does not shorten the month's other series.
   let scale = 0;
+  let anyNotZero = false;
   const totals = latest.map((row) => {
     let total = 0;
-    for (let i = 0; i < SPENDING_SERIES.length; i++) total += row[SPENDING_SERIES[i].key];
-    scale = Math.max(scale, total);
+    let drawn = 0;
+    for (let i = 0; i < SPENDING_SERIES.length; i++) {
+      const cents = row[SPENDING_SERIES[i].key];
+      total += cents;
+      if (cents > 0) drawn += cents;
+      if (cents !== 0) anyNotZero = true;
+    }
+    scale = Math.max(scale, drawn);
     return total;
   });
+  if (scale <= 0) {
+    return {
+      kind: "no_spending",
+      line: anyNotZero ? SPENDING_REFUNDS_EXCEEDED_IN_MONTHS : SPENDING_NONE_IN_MONTHS,
+    };
+  }
 
   const rows = latest.map((row, index): SpendingRow => {
     const label = formatMonth(row.month);
@@ -700,20 +843,41 @@ export function planSpendingChart(insights: ScreenInsights | null): SpendingChar
         key: s.key,
         label: s.label,
         cents: row[s.key],
-        percent: scale <= 0 ? 0 : (Math.max(0, row[s.key]) / scale) * 100,
+        percent: (Math.max(0, row[s.key]) / scale) * 100,
       })
     );
+    const detail = segments
+      .filter((s) => s.cents !== 0)
+      .map(
+        (s): SpendingDetailLine => ({
+          key: s.key,
+          label: s.label,
+          amount: seriesAmountText(s.cents),
+        })
+      );
+    const spoken = segments.map((s) => `${s.label} ${seriesAmountText(s.cents)}`);
     return {
       month: row.month,
       label,
+      shortLabel: formatMonthShort(row.month),
       totalCents: totals[index],
-      total: formatCents(totals[index]),
+      total: monthTotalText(totals[index], segments),
       segments,
       bars: segments.filter((s) => s.cents > 0 && s.percent > 0),
-      srText: `${label}: ${segments.map((s) => `${s.label} ${formatCents(s.cents)}`).join(", ")}.`,
+      detail,
+      srText: `${label}: ${spoken.join(", ")}.`,
     };
   });
-  return { kind: "rows", rows };
+  return { kind: "rows", rows, selected: rows[rows.length - 1].month };
+}
+
+/**
+ * The row the chart's detail shows for a chosen month: that month's row, or
+ * the latest when the chosen month is no longer among the rows.
+ */
+export function selectedSpendingRow(rows: SpendingRow[], month: string): SpendingRow {
+  for (let i = 0; i < rows.length; i++) if (rows[i].month === month) return rows[i];
+  return rows[rows.length - 1];
 }
 
 // ---- the top line -------------------------------------------------------------------
@@ -738,12 +902,32 @@ export function planTopNote(
 
 // ---- the whole screen ---------------------------------------------------------------
 
+/**
+ * How the own side is drawn:
+ *   side  - its heading, its bar and its parts, beside an owe side
+ *   parts - its parts only, when there is no owe side: the sentence already
+ *           gives the total, and a bar with nothing to compare against says
+ *           nothing
+ *   none  - no owe side and no part to list (only cards at $0.00 were
+ *           counted, say): nothing is drawn under the sentence
+ */
+export type OwnSideView =
+  | { kind: "side"; side: CompositionSide }
+  | { kind: "parts"; parts: CompositionPart[] }
+  | { kind: "none" };
+
+function ownSideView(sides: { own: CompositionSide; owe: CompositionSide | null }): OwnSideView {
+  if (sides.owe !== null) return { kind: "side", side: sides.own };
+  return sides.own.parts.length > 0 ? { kind: "parts", parts: sides.own.parts } : { kind: "none" };
+}
+
 export type NetWorthView =
   | {
       kind: "total";
       sentence: string;
-      own: CompositionSide;
-      owe: CompositionSide;
+      own: OwnSideView;
+      /** Null when the user owes nothing: the owe side is not drawn. */
+      owe: CompositionSide | null;
       notCounted: string[];
     }
   | { kind: "lines"; lines: string[]; notCounted: string[] }
@@ -763,8 +947,8 @@ export function netWorthView(worth: PlanNetWorth): NetWorthView {
     const sides = netWorthComposition(worth);
     return {
       kind: "total",
-      sentence: netWorthSentence(worth.netCents),
-      own: sides.own,
+      sentence: netWorthTotalSentence(worth),
+      own: ownSideView(sides),
       owe: sides.owe,
       notCounted,
     };
@@ -776,6 +960,31 @@ export function netWorthView(worth: PlanNetWorth): NetWorthView {
   return { kind: "hidden", notCounted };
 }
 
+export const NET_WORTH_LABEL = "Net worth";
+
+/**
+ * What the user owns and owes as one number: the plan screen's total
+ * (planNetWorth's netCents), formatted once, with its sign. When no total was
+ * added up, the plan screen's lines saying what is missing, never $0.
+ *   amount - draw `label`, then `amount`
+ *   lines  - draw each of `lines`
+ *   hidden - draw nothing of the figure
+ * `notCounted` names the accounts the figure leaves out, in every kind.
+ */
+export type NetWorthFigure =
+  | { kind: "amount"; label: string; amount: string; notCounted: string[] }
+  | { kind: "lines"; lines: string[]; notCounted: string[] }
+  | { kind: "hidden"; notCounted: string[] };
+
+export function netWorthFigure(worth: PlanNetWorth): NetWorthFigure {
+  const view = netWorthView(worth);
+  if (worth.kind === "total") {
+    return { kind: "amount", label: NET_WORTH_LABEL, amount: formatCents(worth.netCents), notCounted: view.notCounted };
+  }
+  if (view.kind === "lines") return { kind: "lines", lines: view.lines, notCounted: view.notCounted };
+  return { kind: "hidden", notCounted: view.notCounted };
+}
+
 export interface PlanScreen {
   /**
    * How fresh the figures are (connectionsUpdatedLine), on the calendar of the
@@ -785,7 +994,6 @@ export interface PlanScreen {
   topNote: string | null;
   netWorth: NetWorthView;
   indicators: PlanIndicators;
-  chart: SpendingChart;
 }
 
 /**
@@ -798,17 +1006,16 @@ export function planScreen(
   timeZone: string | null
 ): PlanScreen {
   const { response, accounts, insights } = answer;
+  // Only the sections this screen draws turn its note on; the monthly
+  // spending chart is on the money screen's spend tab.
   const indicators = planIndicators(insights);
-  const chart = planSpendingChart(insights);
-  const dataProblem = indicators.dataProblem || chart.kind === "data_problem";
 
   const netWorth = netWorthView(planNetWorth(response.connections, accounts, response.summary));
 
   return {
     asOf: connectionsUpdatedLine(response.connections, timeZone) ?? "",
-    topNote: planTopNote(response.connections, dataProblem),
+    topNote: planTopNote(response.connections, indicators.dataProblem),
     netWorth,
     indicators,
-    chart,
   };
 }

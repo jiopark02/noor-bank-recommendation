@@ -47,7 +47,7 @@ export default function ConnectionManager({
 }: ConnectionManagerProps) {
   const confirmingItemId = removeFlowItem(removeFlow);
   return (
-    <section className="mt-10 font-ui">
+    <section className="mt-6 font-ui">
       <h2 className="font-display text-[20px] text-ui-ink">Linked banks</h2>
       <ul className="mt-3 rounded-ui-lg border border-ui-line">
         {/* One row per listed connection. The status line says what the
@@ -92,7 +92,7 @@ export default function ConnectionManager({
                 type="button"
                 onClick={() => onAskRemove(row.itemId)}
                 disabled={locked}
-                className="min-h-[44px] px-3 rounded-ui-sm text-[14px] text-ui-ink border border-ui-line flex-shrink-0 disabled:opacity-50"
+                className="min-h-[44px] px-1 text-[13px] text-ui-muted underline underline-offset-2 flex-shrink-0 disabled:opacity-50"
               >
                 Remove permanently
               </button>

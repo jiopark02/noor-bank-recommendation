@@ -49,6 +49,24 @@ function body(owners: unknown): Record<string, unknown> {
 }
 
 describe("shared accounts list", () => {
+  // T9 (folded line). Mutation: the folded line naming an amount, or
+  // counting banks while accounts are shown.
+  it("folds into one line that counts accounts, or banks when none shows an account, and names no amount", () => {
+    const one = sharedAccountsView([READABLE]);
+    expect(one.kind === "list" && one.folded).toBe("1 account shared with you");
+    const two = sharedAccountsView([
+      { ...READABLE, connections: [READABLE.connections[0], READABLE.connections[0]] },
+    ]);
+    expect(two.kind === "list" && two.folded).toBe("2 accounts shared with you");
+    const unreadable = sharedAccountsView([
+      { firstName: "Alex", connections: [{ institutionName: "First Bank", readable: false, accounts: [] }] },
+    ]);
+    expect(unreadable.kind === "list" && unreadable.folded).toBe("1 bank shared with you");
+    for (const view of [one, two, unreadable]) {
+      expect(view.kind === "list" && view.folded).not.toMatch(/\$|·/);
+    }
+  });
+
   it("C1 an unreadable connection shows the sentence and no account line, never $0.00", () => {
     const owners = readSharedAccounts(
       body([
@@ -130,7 +148,7 @@ describe("shared accounts list", () => {
     expect(card.available).toBe(`${HOUSEHOLD_UI.sharedAccountsAvailable} —`);
     expect(card.detail).toBe("Credit");
     expect(savings.current).toBe("$0.00");
-    expect(savings.detail).toBe("Savings · ****9");
+    expect(savings.detail).toBe("Savings, ****9");
     expect(view.owners[0].owner).toBe(HOUSEHOLD_UI.sharedAccountsFrom(null));
     expect(view.owners[0].banks[0].bank).toBe(HOUSEHOLD_UI.sharedAccountsUnnamedBank);
   });
@@ -144,7 +162,7 @@ describe("shared accounts list", () => {
     expect(view.owners[0].banks[0].accounts[0]).toEqual({
       key: "o0-b0-a0",
       name: "Everyday Checking",
-      detail: "Checking · ****1234",
+      detail: "Checking, ****1234",
       current: "$1,523.40",
       available: "Available $1,500.00",
     });
@@ -200,7 +218,7 @@ describe("shared accounts list", () => {
   });
 
   it("G2 a blank subtype falls back to the type, an empty type to Account, and a blank mask is not shown", () => {
-    expect(oneAccount({ subtype: "", type: "credit" }).detail).toBe("Credit · ****1234");
+    expect(oneAccount({ subtype: "", type: "credit" }).detail).toBe("Credit, ****1234");
     expect(oneAccount({ subtype: "  ", type: "credit", mask: null }).detail).toBe("Credit");
     expect(oneAccount({ subtype: null, type: "", mask: null }).detail).toBe("Account");
     expect(oneAccount({ subtype: null, type: "", mask: "  " }).detail).toBe("Account");

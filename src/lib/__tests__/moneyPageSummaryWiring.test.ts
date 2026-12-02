@@ -381,7 +381,8 @@ describe("the field lists name only fields that are read", () => {
       view.slice(0, listStart) +
       view.slice(listEnd) +
       MONEY.map(([, s]) => s).join("\n") +
-      read("../../app/dashboard/page.tsx");
+      read("../../app/dashboard/page.tsx") +
+      read("../../app/dashboard/dashboardView.ts");
 
     const names = new Set<string>();
     const walk = (node: unknown) => {
@@ -452,5 +453,16 @@ describe("money screen: linked banks", () => {
     );
     // Confirming removes the bank the confirm step names; it takes none of its own.
     expect(rest).toMatch(/onClick=\{onConfirmRemove\}/);
+  });
+
+  // Mutation: the remove control drawn as a bordered button again, or
+  // without its 44px height.
+  it("draws the remove control as a quiet text button in the row, still 44px tall", () => {
+    const remove = /disabled=\{locked\}\s+className="([^"]*)"\s*>\s*Remove permanently/.exec(LINKED);
+    expect(remove).not.toBeNull();
+    const classes = (remove as RegExpExecArray)[1].split(/\s+/);
+    expect(classes).toContain("min-h-[44px]");
+    expect(classes).toContain("text-ui-muted");
+    expect(classes.filter((c) => /^border|^rounded|^bg-/.test(c))).toEqual([]);
   });
 });

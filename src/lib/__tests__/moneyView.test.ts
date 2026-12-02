@@ -3,6 +3,7 @@ import {
   NOT_ENOUGH_HISTORY,
   PLAN_DATA_PROBLEM_NOTE,
   planNetWorth,
+  planSpendingChart,
   type PlanAccount,
 } from "../planView";
 import {
@@ -27,9 +28,32 @@ import {
   debtTab,
   moneyLoadFailedLine,
   moneyUpdatedLine,
+  spendChart,
   spendTab,
   type TabView,
 } from "../../app/money/moneyView";
+
+// T15 (data). Mutation: the spend tab's chart built from anything but the
+// plan screen's chart function over the same insights.
+describe("T15: the spend tab's chart is the plan screen's chart, unchanged", () => {
+  it("equals planSpendingChart for months, too little history, and no insights", () => {
+    const withMonths = insights();
+    withMonths.monthlyFlow.months = {
+      value: [
+        { month: "2026-09", essentialCents: 100000, lumpyCents: 0, discretionaryCents: 5000, debtPaymentsCents: 10000 },
+        { month: "2026-10", essentialCents: 90000, lumpyCents: 2000, discretionaryCents: 0, debtPaymentsCents: 10000 },
+      ],
+      missing: null,
+    };
+    const short = insights();
+    short.monthlyFlow.months = { value: null, missing: "not_enough_history" };
+    for (const input of [withMonths, short, null]) {
+      expect(spendChart(input)).toEqual(planSpendingChart(input));
+    }
+    expect(spendChart(short).kind).toBe("not_enough_history");
+    expect(spendChart(null).kind).toBe("data_problem");
+  });
+});
 
 /**
  * What the money screen's four tabs show, decided from a summary response.

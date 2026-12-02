@@ -1,24 +1,52 @@
 "use client";
 
+import {
+  NOT_ENOUGH_HISTORY,
+  SPENDING_CHART_DATA_PROBLEM,
+  SPENDING_CHART_NOTE,
+  SPENDING_CHART_TITLE,
+  type SpendingChart,
+} from "@/lib/planView";
 import type { SpendTabValue, TabView } from "./moneyView";
+import { SpendingBars } from "./SpendingBars";
 import { TabState } from "./TabState";
 
 /**
- * The spend tab: recurring charges, then the display window's transactions.
- * Every string comes from spendTab; this file only lays them out.
+ * The spend tab: spending by month, then recurring charges, then the display
+ * window's transactions. Every string comes from spendTab and spendChart;
+ * this file only lays them out.
  */
-export default function SpendTab({ tab }: { tab: TabView<SpendTabValue> }) {
+export default function SpendTab({ tab, chart }: { tab: TabView<SpendTabValue>; chart: SpendingChart }) {
   if (tab.kind !== "ready") return <TabState tab={tab} />;
   const value = tab.value;
   const recurring = value.recurring;
 
   return (
     <div className="font-ui">
-      <section className="mt-6">
+      {chart.kind !== "hidden" && (
+        <section className="mt-6">
+          <h2 className="font-display text-[20px] text-ui-ink">{SPENDING_CHART_TITLE}</h2>
+          {chart.kind === "rows" && (
+            <>
+              <SpendingBars rows={chart.rows} selected={chart.selected} />
+              <p className="mt-3 text-[13px] text-ui-muted">{SPENDING_CHART_NOTE}</p>
+            </>
+          )}
+          {chart.kind === "no_spending" && <p className="mt-2 text-[15px] text-ui-ink">{chart.line}</p>}
+          {chart.kind === "not_enough_history" && (
+            <p className="mt-2 text-[15px] text-ui-ink">{NOT_ENOUGH_HISTORY}</p>
+          )}
+          {chart.kind === "data_problem" && (
+            <p className="mt-2 text-[15px] text-ui-ink">{SPENDING_CHART_DATA_PROBLEM}</p>
+          )}
+        </section>
+      )}
+
+      <section className="mt-10">
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="font-display text-[20px] text-ui-ink">Recurring charges</h2>
           {recurring.kind === "items" && (
-            <p className="text-[15px] text-ui-ink tabular-nums">{recurring.total}</p>
+            <p className="text-[15px] text-ui-ink ui-amount">{recurring.total}</p>
           )}
         </div>
         {recurring.kind === "unknown" &&
@@ -43,7 +71,7 @@ export default function SpendTab({ tab }: { tab: TabView<SpendTabValue> }) {
                     <p className="text-[13px] text-ui-muted">{item.dateLine}</p>
                   )}
                 </div>
-                <p className="text-[15px] text-ui-ink tabular-nums flex-shrink-0">{item.amount}</p>
+                <p className="text-[15px] text-ui-ink ui-amount flex-shrink-0">{item.amount}</p>
               </li>
             ))}
           </ul>
@@ -73,7 +101,7 @@ export default function SpendTab({ tab }: { tab: TabView<SpendTabValue> }) {
                   <p className="text-[15px] text-ui-ink truncate">{row.name}</p>
                   <p className="text-[13px] text-ui-muted">{row.detail}</p>
                 </div>
-                <p className="text-[15px] text-ui-ink tabular-nums flex-shrink-0">{row.amount}</p>
+                <p className="text-[15px] text-ui-ink ui-amount flex-shrink-0">{row.amount}</p>
               </li>
             ))}
           </ul>

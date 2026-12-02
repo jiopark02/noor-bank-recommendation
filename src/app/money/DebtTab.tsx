@@ -17,9 +17,9 @@ function Rows({ rows }: { rows: DebtRow[] }) {
             {row.detail !== null && <p className="text-[13px] text-ui-muted truncate">{row.detail}</p>}
           </div>
           <div className="text-right flex-shrink-0">
-            <p className="text-[15px] text-ui-ink tabular-nums">{row.amount}</p>
+            <p className="text-[15px] text-ui-ink ui-amount">{row.amount}</p>
             {row.notes.map((note) => (
-              <p key={note} className="text-[13px] text-ui-muted tabular-nums">
+              <p key={note} className="text-[13px] text-ui-muted">
                 {note}
               </p>
             ))}

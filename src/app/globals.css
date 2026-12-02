@@ -2,6 +2,29 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Type for the redesigned screens (DESIGN.md, Type).
+   The UI face's tabular figures (font-feature 'tnum') also widen its comma
+   and period to a digit's width, which opens gaps such as "$43 , 200 . 00".
+   So no screen sets tabular-nums: amounts use ui-amount, the one place their
+   figures are set, and sentences use the face's default figures.
+   The UI face's regular weight reads thin at body sizes, so text set in it
+   starts one step up; the display face stays regular. Both sit in the
+   components layer, so a weight utility on an element still wins. */
+@layer components {
+  .font-ui {
+    font-weight: 500;
+  }
+
+  .font-display {
+    font-weight: 400;
+  }
+
+  .ui-amount {
+    font-family: var(--font-ui), 'Helvetica Neue', Helvetica, sans-serif;
+    font-variant-numeric: normal;
+  }
+}
+
 /* Inter, served from the repository so neither the build nor the browser
    requests a font from another host. These faces are the stylesheet Google
    Fonts serves for Inter at the weights declared below (to macOS, iOS and

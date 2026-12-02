@@ -120,9 +120,37 @@ describe("the plan screen's summary read", () => {
     expect(CONTENT).toMatch(/\{screen\.asOf !== "" && <p[^>]*>\{screen\.asOf\}<\/p>\}/);
   });
 
-  // Mutation: the spending bar maps row.segments instead of row.bars.
+  // Mutation: the spending bar maps row.segments instead of row.bars. The bar
+  // is drawn on the money screen's spend tab now.
   it("W8: the spending bar draws only the parts planView marks as drawn", () => {
-    expect(count(CHARTS, "row.bars.map(")).toBe(1);
-    expect(CHARTS).not.toContain("row.segments");
+    const bars = read("../../app/money/SpendingBars.tsx");
+    expect(count(bars, "row.bars.map(")).toBe(1);
+    expect(bars).not.toContain("row.segments");
+  });
+
+  // Mutation: the owe side drawn without its condition, so a null side is
+  // handed to BalanceSide.
+  it("W10: the owe side is drawn only when planView gives one", () => {
+    expect(count(CONTENT, "<BalanceSide side={netWorth.owe}")).toBe(1);
+    expect(CONTENT).toContain('{netWorth.owe !== null && <BalanceSide side={netWorth.owe} fill="owe" />}');
+  });
+
+  // Mutation: the own side drawn with its heading and bar whatever its form,
+  // or its parts not drawn when it has no heading.
+  it("W11: the own side is drawn in the form planView gives", () => {
+    expect(CONTENT).toContain('{netWorth.own.kind === "side" && <BalanceSide side={netWorth.own.side} fill="own" />}');
+    expect(CONTENT).toContain('{netWorth.own.kind === "parts" && (');
+    expect(CONTENT).toContain("netWorth.own.parts.map(");
+    expect(count(CONTENT, "<BalanceSide side={netWorth.own")).toBe(1);
+  });
+
+  // T14. Mutations: the spending chart's section put back on the plan
+  // screen, or planScreen handing it a chart again.
+  it("T14: the plan screen draws no spending-by-month chart", () => {
+    for (const [name, source] of [["PlanContent", CONTENT], ["PlanCharts", CHARTS], ["page", PAGE]]) {
+      expect(source, name).not.toMatch(
+        /SpendingBars|SPENDING_CHART_TITLE|SPENDING_CHART_NOTE|SPENDING_SERIES|planSpendingChart|\bchart\b/
+      );
+    }
   });
 });

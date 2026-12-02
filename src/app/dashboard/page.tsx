@@ -1,11 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { PageLayout } from "@/components/layout";
 import HouseholdCard from "./HouseholdCard";
+import StatusCard from "./StatusCard";
+import { COMING_UP_TITLE, dashboardMoney } from "./dashboardView";
 import { buildJsonAuthorizedHeaders } from "@/lib/supabaseAuthHeaders";
 import { getSupabaseBearerHeaders, readSession } from "@/lib/supabase-browser";
 import {
@@ -27,31 +29,14 @@ import {
   withFetchTimeout,
 } from "@/lib/screenFetchTimeout";
 import {
-  DISPLAY_WINDOW_LABEL,
   browserTimeZone,
-  creditUsedCents,
   decideBankView,
-  describeBankAction,
-  formatCents,
-  formatCentsOrDash,
-  HIDDEN_SAFE_TO_SPEND_ANSWER,
-  formatMonthlyOrUnknown,
-  formatSpending,
-  missingBanksNote,
-  nextActionCard,
   parseFinanceSummaryResponse,
   parseSummaryNextAction,
-  safeToSpendHiddenReason,
-  safeToSpendLines,
-  spendableCashCents,
-  spendableCashTile,
-  summaryPeriodNote,
-  NO_CASH_ACCOUNT_HINT,
-  NO_CASH_ACCOUNT_LABEL,
-  type MoneyDisplayState,
   type ScreenNextAction,
   type ScreenSummaryResponse,
 } from "@/lib/bankSummaryView";
+import { parsePlanAccounts, type PlanAccount } from "@/lib/planView";
 
 const CONNECTIONS_LOAD_FAILED = "Failed to load bank connections";
 const BANK_DATA_LOAD_FAILED =
@@ -85,44 +70,6 @@ function isPlainRecord(value: unknown): boolean {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-const QUICK_PROMPTS = [
-  "How much can I spend this week?",
-  "Am I on track this month?",
-];
-
-
-// What the money figures can honestly show right now is decided by
-// decideBankView (bankSummaryView.ts). Only "ready" and "none" may render a
-// dollar amount. An unknown figure must not look like a real $0.
-function MoneyFigure({
-  state,
-  children,
-}: {
-  state: MoneyDisplayState;
-  children: React.ReactNode;
-}) {
-  if (state === "loading") {
-    return (
-      <>
-        <span
-          aria-hidden="true"
-          className="inline-block w-24 h-[0.75em] rounded bg-gray-200 animate-pulse align-middle"
-        />
-        <span className="sr-only">Loading</span>
-      </>
-    );
-  }
-  if (state === "unavailable") {
-    return (
-      <>
-        <span aria-hidden="true">—</span>
-        <span className="sr-only">Unavailable</span>
-      </>
-    );
-  }
-  return <>{children}</>;
-}
-
 export default function HomePage() {
   const router = useRouter();
   const [userId, setUserId] = useState<string | null>(null);
@@ -135,15 +82,23 @@ export default function HomePage() {
   const [hasMoneyData, setHasMoneyData] = useState(false);
   const [moneyError, setMoneyError] = useState<string | null>(null);
   const [hasBankConnection, setHasBankConnection] = useState(false);
-  const [userName, setUserName] = useState("there");
-  const [promptDraft, setPromptDraft] = useState("");
+  // The mount effect still records the profile's first name; this screen
+  // draws none.
+  const [, setUserName] = useState("there");
   // The summary route's answer for this visit. Every amount on this screen
-  // comes from it; the screen only formats. Typed by the fields bankSummaryView
-  // checks, so a field read here that is not checked there is a type error.
+  // comes from it, through dashboardView; the page formats nothing. Typed by
+  // the fields bankSummaryView checks, so a field read here that is not
+  // checked there is a type error.
   const [bank, setBank] = useState<ScreenSummaryResponse | null>(null);
   // The next step the same answer carries, checked apart from the figures:
   // null when the answer has none or it could not be read.
   const [nextAction, setNextAction] = useState<ScreenNextAction | null>(null);
+  // The same answer's account list, for what the user owns and owes: null
+  // when it did not fit its fields.
+  const [planAccounts, setPlanAccounts] = useState<PlanAccount[] | null>(null);
+  // The time zone the summary request carried, so the update line counts
+  // days on the calendar the server counted in.
+  const [sentTimeZone, setSentTimeZone] = useState<string | null>(null);
 
   useEffect(() => {
     // Bank data is never kept in browser storage; every figure comes from the
@@ -290,6 +245,7 @@ export default function HomePage() {
     if (!userId || !hasBankConnection) {
       setBank(null);
       setNextAction(null);
+      setPlanAccounts(null);
       return;
     }
 
@@ -299,11 +255,14 @@ export default function HomePage() {
     setMoneyError(null);
     setBank(null);
     setNextAction(null);
+    setPlanAccounts(null);
 
     try {
       const plaidHeaders = buildJsonAuthorizedHeaders(
         await getSupabaseBearerHeaders()
       );
+      // Read once: the zone sent is the zone the update line counts in.
+      const timeZone = browserTimeZone();
 
       // The request and its body read run under the screen's limit, so a
       // summary that never answers ends as a failed load, not on the loading
@@ -314,7 +273,7 @@ export default function HomePage() {
           {
             method: "POST",
             headers: plaidHeaders,
-            body: JSON.stringify({ timeZone: browserTimeZone() }),
+            body: JSON.stringify({ timeZone }),
             signal,
           },
           BANK_DATA_LOAD_FAILED
@@ -338,6 +297,11 @@ export default function HomePage() {
         // Read from the same body, after the figures: a next step that could
         // not be read is null here and changes nothing above.
         setNextAction(parseSummaryNextAction(body));
+        // The same body's accounts, checked by their own list: a list that
+        // does not fit is null, which the net-worth line says it could not
+        // work out.
+        setPlanAccounts(parsePlanAccounts(body));
+        setSentTimeZone(timeZone);
         setHasMoneyData(true);
       });
     } catch (err) {
@@ -353,6 +317,7 @@ export default function HomePage() {
         setHasBankConnection(false);
         setBank(null);
         setNextAction(null);
+        setPlanAccounts(null);
       } else {
         setMoneyError(message);
       }
@@ -370,121 +335,17 @@ export default function HomePage() {
     fetchState: moneyError ? "failed" : hasMoneyData ? "loaded" : "loading",
     response: bank,
   });
-  const moneyDisplay: MoneyDisplayState = view.figures;
-  const summary = view.figures === "ready" && bank ? bank.summary : null;
-  const missingNote = missingBanksNote(view.missingFrom);
-  const periodNote = summaryPeriodNote(view, bank);
-  // Whether a next step is drawn, and its sentence, are decided by
-  // nextActionCard; the page draws the text it returns and nothing else.
-  const nextStep = nextActionCard(view, summary, nextAction);
-
-  // Engine figures as they arrived. With no connection the zeros are true.
-  // The spendable-cash amount is null (a dash) when safe-to-spend was not
-  // computed; with no checking account the tile names that instead.
-  const cashTile = spendableCashTile(summary);
-  const noCashAccount = cashTile.kind === "no_cash_account";
-  const figures = {
-    cash: spendableCashCents(cashTile),
-    creditUsed: summary ? creditUsedCents(summary) : 0,
-    income: summary ? summary.cashFlow.incomeCents : 0,
-    spending: summary ? summary.cashFlow.spendingNetCents : 0,
-    recurringMonthly: summary ? summary.recurring.totalMonthlyCents : 0,
-    recurringItems: summary ? summary.recurring.items : [],
-  };
-
-  const aiSummary = useMemo(() => {
-    const question = "How much can I safely spend this month?";
-
-    // Keyed on the display state rather than an in-flight flag: between the
-    // connection check and the start of the sync there is a render with no
-    // request running, and it must not read as "connected, no history yet".
-    if (moneyDisplay === "loading") {
-      return {
-        opening: "Syncing your bank data now. I'll have your numbers in a moment.",
-        question,
-        answer:
-          "I'm updating your balances and recent transactions before giving a number.",
-      };
-    }
-
-    if (moneyError) {
-      return {
-        opening: "I couldn't read your latest bank data.",
-        question,
-        // A failed read, not a broken connection: re-link advice comes only
-        // from a connection status in the summary, never from a failed load.
-        answer:
-          "I couldn't load your bank data right now. Try refreshing in a moment.",
-      };
-    }
-
-    if (!hasBankConnection) {
-      return {
-        opening:
-          "Connect your bank account on the Money page and I'll work out what you can spend from your real balances.",
-        question,
-        answer: "I need a connected account before I can give you a number.",
-      };
-    }
-
-    const fixes = view.actions.map(describeBankAction).join(" ");
-
-    if (!summary) {
-      return {
-        opening: "I couldn't read any of your banks just now.",
-        question,
-        answer: fixes || "Try refreshing in a moment.",
-      };
-    }
-
-    const hidden = safeToSpendHiddenReason(view, summary);
-    if (!view.showSafeToSpend) {
-      if (hidden === "banks_not_read") {
-        return {
-          opening: `Good day, ${userName}. Not every bank synced, so I'm not giving a spending number yet: it could miss a card balance.`,
-          question,
-          answer: `${fixes} Once that's fixed I'll include every account.`,
-        };
-      }
-      return {
-        opening: `Good day, ${userName}.`,
-        question,
-        answer: HIDDEN_SAFE_TO_SPEND_ANSWER[hidden ?? "other"],
-      };
-    }
-
-    const s = summary.safeToSpend;
-    if (hidden !== null || s.horizon === null || s.totals === null) {
-      return {
-        opening: `Good day, ${userName}.`,
-        question,
-        answer:
-          HIDDEN_SAFE_TO_SPEND_ANSWER[
-            hidden === null || hidden === "banks_not_read" ? "other" : hidden
-          ],
-      };
-    }
-
-    const lines = safeToSpendLines(s.amountCents ?? 0, s.horizon, s.totals.cushionFloorCents);
-    return {
-      opening: `Good day, ${userName}. ${lines.statement}`,
-      question,
-      answer: lines.answer,
-    };
-  }, [moneyDisplay, moneyError, hasBankConnection, summary, view, userName]);
-
-  const accentColor = "#111111";
-  const accentTextColor = "#FFFFFF";
-  const openFullChat = () => {
-    router.push("/chat");
-  };
-
-  const submitPrompt = (rawPrompt?: string) => {
-    const text = (rawPrompt ?? promptDraft).trim();
-    if (!text) return;
-    localStorage.setItem("noor_quick_prompt", text);
-    router.push("/chat");
-  };
+  // Everything drawn from bank data is decided by dashboardView from this
+  // load; the page lays it out and formats no amount. A failed load is one
+  // fixed sentence there, so no text from the server reaches the screen.
+  const money = dashboardMoney({
+    view,
+    response: bank,
+    planAccounts,
+    nextAction,
+    timeZone: sentTimeZone,
+    now: new Date(),
+  });
 
   // Reloads rather than reading again: a client whose auth read has hung stays
   // hung until the page recreates it.
@@ -527,308 +388,108 @@ export default function HomePage() {
 
   return (
     <PageLayout>
-      <motion.header
-        className="mb-8 md:mb-10"
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-      >
-        <h1 className="text-2xl font-semibold text-black tracking-tight">
-          Dashboard
-        </h1>
-        <p className="text-sm text-gray-500 mt-1">
-          Your assistant and money overview in one place.
-        </p>
-      </motion.header>
-
-      <section className="flex flex-col gap-6">
-        {nextStep.kind === "line" && (
-          <motion.div
-            className="noor-card p-6 md:p-8 w-full"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.35 }}
-          >
-            <h2 className="text-sm font-medium text-gray-500">Next step</h2>
-            <p className="mt-2 text-base text-black leading-relaxed">
-              {nextStep.text}
-            </p>
-          </motion.div>
+      <section className="flex flex-col gap-10 font-ui">
+        <h1 className="sr-only">Dashboard</h1>
+        {money.kind === "ready" && (money.updated !== null || money.reconnect !== null) && (
+          <div className="flex min-h-[44px] items-center gap-3 text-[13px] text-ui-muted">
+            {money.updated !== null && <p>{money.updated}</p>}
+            {money.reconnect !== null && (
+              <Link
+                href={money.reconnect.href}
+                className="inline-flex min-h-[44px] items-center text-ui-ink underline underline-offset-2"
+              >
+                {money.reconnect.label}
+              </Link>
+            )}
+          </div>
         )}
 
-        <motion.div
-          className="noor-card p-6 md:p-8 flex flex-col w-full min-h-[420px]"
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35 }}
-        >
-          <div className="flex items-start justify-between gap-3">
-            <h2 className="text-2xl font-semibold text-black">AI Assistant</h2>
-            <button
-              type="button"
-              onClick={openFullChat}
-              aria-label="Open full chat"
-              className="p-2 rounded-xl text-gray-600 hover:bg-gray-100 hover:text-gray-900 transition-colors shrink-0"
-            >
-              <svg
-                className="w-5 h-5"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={1.75}
+        {money.kind === "loading" && (
+          <p className="text-[15px] text-ui-muted" role="status">
+            {money.line}
+          </p>
+        )}
+
+        {money.kind === "unavailable" && (
+          <div className="flex flex-wrap items-center gap-x-3">
+            <p className="text-[15px] text-ui-ink">{money.line}</p>
+            {money.reconnect !== null && (
+              <Link
+                href={money.reconnect.href}
+                className="inline-flex min-h-[44px] items-center text-[15px] text-ui-ink underline underline-offset-2"
               >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5v-4m0 4h-4m4 0l-5-5"
-                />
-              </svg>
-            </button>
+                {money.reconnect.label}
+              </Link>
+            )}
           </div>
+        )}
 
-          <div className="mt-6 flex-1 space-y-5 min-h-[240px] overflow-y-auto">
-            <div className="rounded-2xl bg-gray-100 px-4 py-3 max-w-[92%]">
-              <p className="text-sm text-gray-700 leading-relaxed">
-                {aiSummary.opening}
-              </p>
-            </div>
-
-            <div
-              className="rounded-2xl px-4 py-3 ml-auto max-w-[92%]"
-              style={{ backgroundColor: accentColor }}
-            >
-              <p
-                className="text-sm leading-relaxed"
-                style={{ color: accentTextColor }}
-              >
-                {aiSummary.question}
-              </p>
-            </div>
-
-            <div className="rounded-2xl bg-gray-100 px-4 py-3 max-w-[92%]">
-              <p className="text-sm text-gray-700 leading-relaxed">
-                {aiSummary.answer}
-              </p>
-            </div>
-          </div>
-
-          <div className="pt-6 border-t border-gray-100">
-            <div className="flex flex-wrap gap-2 mb-5">
-              {QUICK_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  onClick={() => submitPrompt(prompt)}
-                  className="px-4 py-2 rounded-full text-xs border border-gray-200 text-gray-700 hover:border-gray-300 transition-colors"
-                >
-                  {prompt}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <input
-                value={promptDraft}
-                onChange={(event) => setPromptDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    submitPrompt();
-                  }
-                }}
-                placeholder="Ask about your money..."
-                className="flex-1 border border-gray-200 rounded-xl px-4 py-3 text-sm outline-none focus:border-black"
-              />
-              <button
-                onClick={() => submitPrompt()}
-                className="w-11 h-11 rounded-xl text-white flex items-center justify-center transition-colors"
-                style={{ backgroundColor: accentColor, color: accentTextColor }}
-                aria-label="Open chat"
-              >
-                <svg
-                  className="w-5 h-5"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M5 12h14m-6-6 6 6-6 6"
-                  />
-                </svg>
-              </button>
-            </div>
-          </div>
-        </motion.div>
-
-        <motion.div
-          className="space-y-5"
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, delay: 0.05 }}
-        >
+        {money.kind === "none" && (
           <div>
-            <div className="mb-6">
-              <h2 className="text-2xl font-semibold text-black">Money</h2>
-              <p className="text-gray-500 text-sm">
-                All your finances in one place
-              </p>
-            </div>
-
-            {moneyDisplay === "loading" && (
-              <div className="mb-4 rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-600">
-                Syncing your latest bank data...
-              </div>
-            )}
-
-            {moneyDisplay === "unavailable" && (
-              <div className="mb-4 rounded-xl border border-red-200 bg-rose-50 px-4 py-3 text-sm text-red-800">
-                {moneyError ?? "We couldn't read any of your banks just now."}
-              </div>
-            )}
-
-            {moneyDisplay === "none" && (
-              <div className="mb-4 rounded-xl border border-red-200 bg-rose-50 px-4 py-3 text-sm text-red-800">
-                No active bank connections found. Please connect a bank first.
-              </div>
-            )}
-
-            {view.actions.length > 0 && (
-              <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 space-y-2">
-                {view.actions.map((action) => (
-                  <div
-                    key={action.itemId}
-                    className="flex items-center justify-between gap-3"
-                  >
-                    <p>{describeBankAction(action)}</p>
-                    {action.kind === "relink" && (
-                      <Link
-                        href="/money"
-                        className="shrink-0 rounded-lg bg-black px-3 py-1.5 text-xs font-medium text-white"
-                      >
-                        Fix connection
-                      </Link>
-                    )}
-                    {action.kind === "retry" && (
-                      <button
-                        type="button"
-                        onClick={() => fetchLiveMoneyData()}
-                        className="shrink-0 rounded-lg border border-amber-300 px-3 py-1.5 text-xs font-medium"
-                      >
-                        Try again
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="noor-card p-6 mb-5">
-              {missingNote && (
-                <p className="text-xs text-amber-800 mb-3">{missingNote}</p>
-              )}
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <p className="text-gray-500 text-xs">Spendable cash</p>
-                  <p
-                    className={
-                      noCashAccount && moneyDisplay === "ready"
-                        ? "text-base font-semibold"
-                        : "text-2xl font-semibold"
-                    }
-                    style={{ color: accentColor }}
-                  >
-                    <MoneyFigure state={moneyDisplay}>
-                      {noCashAccount ? NO_CASH_ACCOUNT_LABEL : formatCentsOrDash(figures.cash)}
-                    </MoneyFigure>
-                  </p>
-                  {noCashAccount && moneyDisplay === "ready" && (
-                    <p className="text-xs text-gray-500 mt-1">
-                      {NO_CASH_ACCOUNT_HINT}
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <p className="text-gray-500 text-xs">Credit card balances</p>
-                  <p className="text-2xl font-semibold text-red-600">
-                    <MoneyFigure state={moneyDisplay}>
-                      {formatCentsOrDash(figures.creditUsed)}
-                    </MoneyFigure>
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <p className="text-gray-500 text-xs mb-2">{DISPLAY_WINDOW_LABEL}</p>
-            {periodNote && (
-              <p className="text-xs text-amber-800 mb-2">{periodNote}</p>
-            )}
-            <div className="grid grid-cols-2 gap-3 mb-5">
-              <div className="noor-card p-4">
-                <p className="text-gray-500 text-xs mb-1">Income</p>
-                <p
-                  className="text-xl font-semibold"
-                  style={{ color: accentColor }}
-                >
-                  <MoneyFigure state={moneyDisplay}>
-                    +{formatCents(figures.income)}
-                  </MoneyFigure>
-                </p>
-              </div>
-              <div className="noor-card p-4">
-                <p className="text-gray-500 text-xs mb-1">Spending</p>
-                <p className="text-xl font-semibold text-red-600">
-                  <MoneyFigure state={moneyDisplay}>
-                    {formatSpending(figures.spending)}
-                  </MoneyFigure>
-                </p>
-              </div>
-            </div>
-
-            <div className="noor-card p-5 mb-5">
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="font-medium text-black">
-                  Monthly Subscriptions
-                </h3>
-                <span className="text-lg font-semibold text-black">
-                  <MoneyFigure state={moneyDisplay}>
-                    {formatMonthlyOrUnknown(figures.recurringMonthly)}
-                  </MoneyFigure>
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {moneyDisplay === "loading" || moneyDisplay === "unavailable" ? (
-                  <span className="text-sm text-gray-500">
-                    <MoneyFigure state={moneyDisplay}>{null}</MoneyFigure>
-                  </span>
-                ) : figures.recurringMonthly === null ? (
-                  <span className="text-sm text-gray-500">
-                    We couldn&apos;t read your recurring charges yet.
-                  </span>
-                ) : figures.recurringItems.length > 0 ? (
-                  figures.recurringItems.slice(0, 2).map((item) => (
-                    <span
-                      key={item.streamId}
-                      className="px-3 py-1 bg-gray-100 rounded-full text-sm text-gray-700"
-                    >
-                      {item.label} · {formatCentsOrDash(item.monthlyCents)}/mo
-                    </span>
-                  ))
-                ) : (
-                  <span className="text-sm text-gray-500">
-                    No recurring charges detected
-                  </span>
-                )}
-              </div>
-            </div>
-
+            <p className="text-[15px] text-ui-ink">{money.line}</p>
             <Link
-              href="/money"
-              className="inline-flex items-center rounded-full px-5 py-2.5 text-sm font-medium border-[1.5px] border-black text-black bg-white hover:bg-black hover:text-white transition-colors"
+              href={money.link.href}
+              className="mt-1 inline-flex min-h-[44px] items-center text-[15px] text-ui-ink underline underline-offset-2"
             >
-              Open Money
+              {money.link.label}
             </Link>
           </div>
-        </motion.div>
+        )}
+
+        {money.kind === "ready" && <StatusCard status={money.status} />}
+
+        {money.kind === "ready" && money.comingUp !== null && (
+          <div>
+            <h2 className="text-[15px] text-ui-ink">{COMING_UP_TITLE}</h2>
+            <ul className="mt-3">
+              {money.comingUp.rows.map((row) => (
+                <li key={row.key} className="flex items-center gap-3 py-2">
+                  <span
+                    aria-hidden="true"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ui-surface text-[14px] text-ui-ink"
+                  >
+                    {row.initial}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[15px] text-ui-ink">{row.name}</p>
+                    <p className="text-[13px] text-ui-muted">{row.date}</p>
+                  </div>
+                  <p className="shrink-0 text-[15px] text-ui-ink ui-amount">{row.amount}</p>
+                </li>
+              ))}
+            </ul>
+            <Link
+              href={money.comingUp.href}
+              className="inline-flex min-h-[44px] items-center text-[14px] text-ui-ink underline underline-offset-2"
+            >
+              {money.comingUp.allLabel}
+            </Link>
+          </div>
+        )}
+
+        {money.kind === "ready" && money.netWorth.kind !== "hidden" && (
+          <div>
+            {money.netWorth.kind === "amount" && (
+              <>
+                <h2 className="text-[15px] text-ui-muted">{money.netWorth.label}</h2>
+                <p className="mt-1 font-display text-[28px] leading-tight text-ui-ink">
+                  {money.netWorth.amount}
+                </p>
+              </>
+            )}
+            {money.netWorth.kind === "lines" &&
+              money.netWorth.lines.map((line, i) => (
+                <p key={`${i}-${line}`} className="text-[15px] text-ui-ink">
+                  {line}
+                </p>
+              ))}
+            {money.netWorth.notCounted.map((line, i) => (
+              <p key={`${i}-${line}`} className="mt-1 text-[13px] text-ui-muted">
+                {line}
+              </p>
+            ))}
+          </div>
+        )}
 
         <HouseholdCard />
       </section>

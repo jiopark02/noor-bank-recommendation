@@ -1,72 +1,54 @@
 import { describe, it, expect } from "vitest";
 import {
-  NEXT_ACTION_BANK_NEEDS_ATTENTION,
+  HIDDEN_SAFE_TO_SPEND_ANSWER,
   NEXT_ACTION_KINDS,
-  NEXT_ACTION_NOTHING_TO_MOVE,
-  NEXT_ACTION_NOT_ENOUGH_DATA,
-  NO_CASH_ACCOUNT_HINT,
-  decideBankView,
+  SAFE_TO_SPEND_BANKS_NOT_READ,
+  cushionLine,
+  dashboardStatus,
   formatCents,
-  missingBanksNote,
-  nextActionCard,
-  safeToSpendHorizonPhrase,
-  spendableCashTile,
   type BankView,
-  type NextActionCard,
+  type DashboardStatus,
   type ScreenNextAction,
   type ScreenSummary,
-  type ScreenSummaryResponse,
 } from "../bankSummaryView";
 
 /**
- * The dashboard's next-step line (nextActionCard), executed: when a line is
- * drawn, and what each sentence may say.
+ * The dashboard's status card (dashboardStatus), executed: which of its three
+ * states it is in, and what each may say.
  *
  * Mutations that turn this file red:
- *   - a line drawn while the figures are loading, unavailable or absent
- *                                                   -> "nothing unless the figures are ready"
- *   - a step whose amount rests on the safe-to-spend balances drawn
- *     while the safe-to-spend figure is held back   -> "only where safe-to-spend is shown"
- *   - a sentence built from the safe-to-spend amount, or any amount
- *     but the picked step's                         -> "names the picked amount and no other"
- *   - the could-not-compute step worded without looking at the banks
- *     that were not read                            -> "follows what the screen already decided"
- *   - a sentence drawn when the engine picked nothing
- *                                                   -> "no step picked"
- *   - a sentence saying the app moves money, or stating a rate
- *                                                   -> "what no sentence says"
- *   - the checking-account line chosen by anything but the test the
- *     spendable-cash tile uses                      -> "asks for a checking account exactly when the tile does"
- *   - the safe-to-spend step drawn without looking at its amount
- *                                                   -> "the safe-to-spend step is drawn only with an amount above zero"
- *   - the recurring-charges step drawn while a bank was not read
- *                                                   -> "is not drawn while a bank was not read"
+ *   - the short amount taken from safe-to-spend while the engine picked a
+ *     shortfall in checking, or from the pick when it did not  -> T2
+ *   - an action row given to the free state                     -> T3
+ *   - an amount, or the first person, in a held-back sentence    -> T4
+ *   - an amount the card draws that is not one the summary sent,
+ *     formatted once (a sum, a difference, the cushion added)    -> T5
+ *   - the word before the date not following the horizon rule  -> "the date"
  */
 
 type Kind = (typeof NEXT_ACTION_KINDS)[number];
 
-const HORIZON = { to: "2026-11-20", rule: "next_income_date" } as const;
-/** The safe-to-spend figure of every summary here; no picked amount equals it. */
+const MONTH_END = { to: "2026-11-30", rule: "end_of_calendar_month" } as const;
+const NEXT_INCOME = { to: "2026-11-20", rule: "next_income_date" } as const;
 const SAFE_TO_SPEND_CENTS = 73500;
 const CASH_CENTS = 100000;
 const CUSHION_CENTS = 75000;
 const PICKED_CENTS = 12345;
 
-function computed(over: { recurringKnown?: boolean } = {}): ScreenSummary {
+function computed(
+  over: { amountCents?: number | null; horizon?: { to: string; rule: "next_income_date" | "end_of_calendar_month" }; cushion?: number } = {}
+): ScreenSummary {
   return {
     coverage: { safeToSpendShowable: true },
-    cashFlow: { incomeCents: 250000, spendingNetCents: 4000, period: { completeness: "complete" } },
+    cashFlow: { period: { completeness: "complete" } },
     safeToSpend: {
       status: "computed",
       reason: null,
-      amountCents: SAFE_TO_SPEND_CENTS,
-      horizon: { ...HORIZON },
-      totals: { spendableCashCents: CASH_CENTS, cushionFloorCents: CUSHION_CENTS },
+      amountCents: over.amountCents === undefined ? SAFE_TO_SPEND_CENTS : over.amountCents,
+      horizon: { ...(over.horizon ?? MONTH_END) },
+      totals: { spendableCashCents: CASH_CENTS, cushionFloorCents: over.cushion ?? CUSHION_CENTS },
     },
-    recurring:
-      over.recurringKnown === false
-        ? { totalMonthlyCents: null, items: [] }
-        : { totalMonthlyCents: 4321, items: [] },
+    recurring: { totalMonthlyCents: 4321, items: [] },
     creditUtilization: { accounts: [] },
     cashBalanceCents: null,
   };
@@ -74,8 +56,9 @@ function computed(over: { recurringKnown?: boolean } = {}): ScreenSummary {
 
 function notComputed(reason: string): ScreenSummary {
   return {
-    ...computed({ recurringKnown: false }),
+    ...computed(),
     coverage: { safeToSpendShowable: false },
+    recurring: { totalMonthlyCents: null, items: [] },
     safeToSpend: { status: "unavailable", reason, amountCents: null, horizon: null, totals: null },
   };
 }
@@ -93,261 +76,159 @@ function picked(kind: Kind, amountCents: number | null = PICKED_CENTS): ScreenNe
   return { reason: kind === "fix_connection" ? "data_incomplete" : "best", pick: { kind, amountCents } };
 }
 
-const HIDDEN: NextActionCard = { kind: "hidden" };
-const A = formatCents(PICKED_CENTS);
-const REACH = safeToSpendHorizonPhrase(HORIZON);
+const amountsIn = (status: DashboardStatus): string[] => JSON.stringify(status).match(/\$[\d,]+\.\d{2}/g) ?? [];
 
-function textOf(card: NextActionCard): string {
-  if (card.kind !== "line") throw new Error("expected a line");
-  return card.text;
-}
-
-/** Every sentence the helper can draw, one per case. */
-function everySentence(): Array<{ name: string; text: string }> {
-  const out: Array<{ name: string; text: string }> = [];
-  for (let i = 0; i < NEXT_ACTION_KINDS.length; i++) {
-    const kind = NEXT_ACTION_KINDS[i];
-    if (kind === "fix_connection") continue;
-    out.push({ name: kind, text: textOf(nextActionCard(READY, computed(), picked(kind))) });
-  }
-  out.push({
-    name: "fix_connection, a bank not read",
-    text: textOf(
-      nextActionCard(BANK_NOT_READ, notComputed("history_incomplete"), picked("fix_connection", null))
-    ),
-  });
-  out.push({
-    name: "fix_connection, no cash account",
-    text: textOf(
-      nextActionCard(HELD_BACK, notComputed("no_cash_account"), picked("fix_connection", null))
-    ),
-  });
-  out.push({
-    name: "fix_connection, other",
-    text: textOf(
-      nextActionCard(HELD_BACK, notComputed("recurring_empty_unknown"), picked("fix_connection", null))
-    ),
-  });
-  return out;
-}
-
-describe("nextActionCard — when a line is drawn", () => {
-  it("nothing unless the figures are ready", () => {
-    for (const figures of ["loading", "unavailable", "none"] as const) {
-      for (let i = 0; i < NEXT_ACTION_KINDS.length; i++) {
-        const view: BankView = { ...READY, figures };
-        expect(nextActionCard(view, computed(), picked(NEXT_ACTION_KINDS[i])), figures).toEqual(HIDDEN);
-      }
-    }
-    expect(nextActionCard(READY, null, picked("safe_spend"))).toEqual(HIDDEN);
-    expect(nextActionCard(READY, computed(), null)).toEqual(HIDDEN);
-  });
-
-  // "no step picked". The engine having nothing to suggest is not put into
-  // words, whatever reason comes with it.
-  it("no step picked: nothing is drawn", () => {
-    for (const reason of ["nothing_to_do", "data_incomplete", "best", "kept_current"] as const) {
-      expect(nextActionCard(READY, computed(), { reason, pick: null }), reason).toEqual(HIDDEN);
-    }
-  });
-
-  it("only where safe-to-spend is shown: a step resting on its balances is not drawn while it is held back", () => {
-    const gated: Kind[] = ["cover_bills", "move_to_checking", "move_to_emergency", "pay_card", "safe_spend"];
-    for (const kind of gated) {
-      expect(nextActionCard(READY, computed(), picked(kind)).kind, kind).toBe("line");
-      // Held back by the screen, though the figure itself was computed.
-      expect(nextActionCard(HELD_BACK, computed(), picked(kind)), kind).toEqual(HIDDEN);
-      // A bank was not read.
-      expect(nextActionCard(BANK_NOT_READ, computed(), picked(kind)), kind).toEqual(HIDDEN);
-      // Not computed at all.
-      expect(nextActionCard(READY, notComputed("stale_balance"), picked(kind)), kind).toEqual(HIDDEN);
-    }
-  });
-
-  it("a step that needs an amount is not drawn without a positive one", () => {
-    const needs: Kind[] = ["cover_bills", "move_to_checking", "move_to_emergency", "pay_card", "review_recurring"];
-    for (const kind of needs) {
-      for (const amount of [null, 0, -500]) {
-        expect(nextActionCard(READY, computed(), picked(kind, amount)), `${kind} ${amount}`).toEqual(HIDDEN);
-      }
-    }
-  });
-
-  it("the recurring-charges step follows whether recurring charges are known, not the safe-to-spend gate", () => {
-    const text = textOf(nextActionCard(HELD_BACK, computed(), picked("review_recurring")));
-    expect(text).toContain(A);
-    expect(
-      nextActionCard(READY, computed({ recurringKnown: false }), picked("review_recurring"))
-    ).toEqual(HIDDEN);
-  });
-
-  // Red if: the safe-to-spend step is drawn whatever amount came with it.
-  it("the safe-to-spend step is drawn only with an amount above zero", () => {
-    expect(nextActionCard(READY, computed(), picked("safe_spend", 1))).toEqual({
-      kind: "line",
-      text: NEXT_ACTION_NOTHING_TO_MOVE,
+describe("T2: short, with the engine's shortfall pick as the one amount", () => {
+  it("move_to_checking: the picked amount, by the horizon's day, with a move from savings", () => {
+    expect(dashboardStatus(READY, computed(), picked("move_to_checking"))).toEqual({
+      kind: "short",
+      line: "$123.45 short by Nov 30",
+      action: { href: "/money", label: "Move $123.45 from savings" },
+      cushion: null,
     });
-    for (const amount of [null, 0, -1, -500]) {
-      expect(nextActionCard(READY, computed(), picked("safe_spend", amount)), String(amount)).toEqual(HIDDEN);
+  });
+
+  it("cover_bills: the picked amount, with money added to checking", () => {
+    expect(dashboardStatus(READY, computed({ horizon: NEXT_INCOME }), picked("cover_bills"))).toEqual({
+      kind: "short",
+      line: "$123.45 short by Nov 20",
+      action: { href: "/money", label: "Add $123.45 to checking" },
+      cushion: null,
+    });
+  });
+
+  it("the shortfall pick wins over a safe-to-spend figure of 0 or more, and is the only amount", () => {
+    const status = dashboardStatus(READY, computed(), picked("move_to_checking"));
+    expect(amountsIn(status)).toEqual(["$123.45", "$123.45"]);
+    expect(JSON.stringify(status)).not.toContain(formatCents(SAFE_TO_SPEND_CENTS));
+  });
+
+  it("a shortfall pick with no amount, or 0, is not a shortfall", () => {
+    for (const amount of [null, 0]) {
+      expect(dashboardStatus(READY, computed(), picked("cover_bills", amount)).kind).toBe("free");
     }
   });
 
-  // Red if: the recurring-charges step stops looking at the banks that were
-  // not read. The view comes from decideBankView, so the test the card uses
-  // is held to the one the screen draws its per-bank steps and its
-  // missing-bank line under.
-  it("the recurring-charges step is not drawn while a bank was not read", () => {
-    const response = (second: "ok" | "login_required" | "syncing" | "failed"): ScreenSummaryResponse => ({
-      connections: [
-        { itemId: "item-1", institutionName: "Bank 1", status: "ok" },
-        { itemId: "item-2", institutionName: "Bank 2", status: second },
-      ],
-      accounts: [],
-      summary: computed(),
-    });
-    const viewOf = (r: ScreenSummaryResponse): BankView =>
-      decideBankView({ hasActiveConnection: true, fetchState: "loaded", response: r });
-
-    const allRead = viewOf(response("ok"));
-    expect(allRead.actions).toEqual([]);
-    expect(missingBanksNote(allRead.missingFrom)).toBeNull();
-    expect(textOf(nextActionCard(allRead, computed(), picked("review_recurring")))).toContain(A);
-
-    for (const status of ["login_required", "syncing", "failed"] as const) {
-      const view = viewOf(response(status));
-      // Both marks of a bank that was not read are on the screen.
-      expect(view.actions.length, status).toBeGreaterThan(0);
-      expect(missingBanksNote(view.missingFrom), status).not.toBeNull();
-      expect(nextActionCard(view, computed(), picked("review_recurring")), status).toEqual(HIDDEN);
+  it("a negative safe-to-spend figure with no shortfall pick is short by its absolute value, with no action", () => {
+    for (const kind of ["pay_card", "move_to_emergency", "review_recurring", "safe_spend"] as const) {
+      expect(dashboardStatus(READY, computed({ amountCents: -5000 }), picked(kind))).toEqual({
+        kind: "short",
+        line: "$50.00 short by Nov 30",
+        action: null,
+        cushion: cushionLine(CUSHION_CENTS),
+      });
     }
+    expect(dashboardStatus(READY, computed({ amountCents: -5000 }), null).kind).toBe("short");
   });
 });
 
-describe("nextActionCard — the step picked when safe-to-spend could not be computed", () => {
-  const next = picked("fix_connection", null);
+describe("T3: free, with no action row", () => {
+  it("states the safe-to-spend amount and opens to the cushion", () => {
+    expect(dashboardStatus(READY, computed(), picked("safe_spend"))).toEqual({
+      kind: "free",
+      line: "$735.00 free to spend through Nov 30",
+      cushion: "Your $750.00 cushion isn't counted as spendable.",
+    });
+  });
 
-  // Red if: the line is chosen from the grouped reason safe-to-spend is not
-  // shown for, which also covers a checking account that is linked but has no
-  // balance to spend.
-  it("asks for a checking account exactly when the tile does", () => {
-    const reasons = [
-      "no_cash_account",
-      "no_spendable_balance",
-      "null_balance",
-      "stale_balance",
-      "recurring_empty_unknown",
-      "recurring_unavailable",
-      "recurring_amount_unknown",
-      "history_incomplete",
-      "non_usd_account",
+  it("every pick that is not a shortfall in checking leaves the free state without an action", () => {
+    for (const kind of ["pay_card", "move_to_emergency", "review_recurring", "safe_spend", "fix_connection"] as const) {
+      const status = dashboardStatus(READY, computed(), picked(kind));
+      expect(status.kind, kind).toBe("free");
+      expect(status, kind).not.toHaveProperty("action");
+    }
+    expect(dashboardStatus(READY, computed(), null).kind).toBe("free");
+    expect(dashboardStatus(READY, computed(), { reason: "nothing_to_do", pick: null }).kind).toBe("free");
+  });
+
+  it("a figure of 0 is free to spend $0.00, stated, not hidden", () => {
+    expect(dashboardStatus(READY, computed({ amountCents: 0 }), null)).toMatchObject({
+      kind: "free",
+      line: "$0.00 free to spend through Nov 30",
+    });
+  });
+
+  it("no cushion: nothing to open", () => {
+    expect(dashboardStatus(READY, computed({ cushion: 0 }), null)).toMatchObject({ kind: "free", cushion: null });
+  });
+
+  it("no sentence promises safety", () => {
+    const status = dashboardStatus(READY, computed(), null);
+    expect(JSON.stringify(status)).not.toMatch(/\bsafe(?:ly)?\b|guarantee|\bnever\b/i);
+  });
+});
+
+describe("the date follows the horizon rule", () => {
+  it("until the next income date, through the month's last day", () => {
+    expect(dashboardStatus(READY, computed({ horizon: NEXT_INCOME }), null)).toMatchObject({
+      line: "$735.00 free to spend until Nov 20",
+    });
+    expect(dashboardStatus(READY, computed({ horizon: MONTH_END }), null)).toMatchObject({
+      line: "$735.00 free to spend through Nov 30",
+    });
+  });
+});
+
+describe("T4: held back, with the reason as a fact and no amount", () => {
+  const cases: Array<[string, BankView, ScreenSummary, string]> = [
+    ["a bank not read", BANK_NOT_READ, notComputed("history_incomplete"), SAFE_TO_SPEND_BANKS_NOT_READ],
+    ["no checking account", HELD_BACK, notComputed("no_cash_account"), HIDDEN_SAFE_TO_SPEND_ANSWER.no_cash_account],
+    ["a stale balance", HELD_BACK, notComputed("stale_balance"), HIDDEN_SAFE_TO_SPEND_ANSWER.balance_unknown],
+    ["recurring unknown", HELD_BACK, notComputed("recurring_unavailable"), HIDDEN_SAFE_TO_SPEND_ANSWER.recurring_unknown],
+    ["history incomplete", HELD_BACK, notComputed("history_incomplete"), HIDDEN_SAFE_TO_SPEND_ANSWER.history_incomplete],
+    ["any other reason", HELD_BACK, notComputed("non_usd_account"), HIDDEN_SAFE_TO_SPEND_ANSWER.other],
+  ];
+
+  it.each(cases)("%s", (_label, view, summary, line) => {
+    expect(dashboardStatus(view, summary, picked("fix_connection", null))).toEqual({ kind: "held_back", line });
+  });
+
+  it("the exact sentences", () => {
+    expect(HIDDEN_SAFE_TO_SPEND_ANSWER).toEqual({
+      no_cash_account: "No checking account is linked, so there is no spending number.",
+      balance_unknown: "A balance isn't up to date yet, so there is no spending number.",
+      recurring_unknown: "Recurring charges aren't known yet, so there is no spending number.",
+      history_incomplete: "The transaction history isn't complete yet, so there is no spending number.",
+      other: "A spending number can't be worked out from these accounts yet.",
+    });
+    expect(SAFE_TO_SPEND_BANKS_NOT_READ).toBe("Not every bank was read, so there is no spending number yet.");
+  });
+
+  it("no held-back sentence names an amount, speaks in the first person, or carries a Reconnect", () => {
+    for (const line of [SAFE_TO_SPEND_BANKS_NOT_READ, ...Object.values(HIDDEN_SAFE_TO_SPEND_ANSWER)]) {
+      expect(line).not.toMatch(/\$/);
+      expect(line).not.toMatch(/\bI\b|\bI'm\b|\bI'd\b|\bme\b|\bmy\b/);
+      expect(line).not.toMatch(/Reconnect/i);
+    }
+    for (const [, view, summary] of cases) {
+      expect(dashboardStatus(view, summary, picked("move_to_checking"))).not.toHaveProperty("action");
+    }
+  });
+
+  it("a shortfall pick while the figure is held back is still held back, with no amount", () => {
+    const status = dashboardStatus(HELD_BACK, { ...computed(), coverage: { safeToSpendShowable: false } }, picked("move_to_checking"));
+    expect(status.kind).toBe("held_back");
+    expect(amountsIn(status)).toEqual([]);
+  });
+});
+
+describe("T5: the card adds nothing up", () => {
+  it("every amount drawn is one the summary or the pick sent, formatted once", () => {
+    const sent = (s: ScreenSummary, n: ScreenNextAction | null) =>
+      [s.safeToSpend.amountCents, s.safeToSpend.totals?.cushionFloorCents, n?.pick?.amountCents]
+        .filter((c): c is number => typeof c === "number")
+        .map((c) => formatCents(Math.abs(c)));
+    const inputs: Array<[ScreenSummary, ScreenNextAction | null]> = [
+      [computed(), null],
+      [computed(), picked("cover_bills")],
+      [computed(), picked("move_to_checking")],
+      [computed({ amountCents: -5000 }), picked("pay_card")],
+      [computed({ amountCents: 0, cushion: 0 }), null],
+      [computed({ horizon: NEXT_INCOME }), picked("move_to_emergency")],
     ];
-    let asked = 0;
-    for (const reason of reasons) {
-      const summary = notComputed(reason);
-      const tileAsks = spendableCashTile(summary).kind === "no_cash_account";
-      const text = textOf(nextActionCard(HELD_BACK, summary, next));
-      expect(text === NO_CASH_ACCOUNT_HINT, reason).toBe(tileAsks);
-      if (!tileAsks) expect(text, reason).toBe(NEXT_ACTION_NOT_ENOUGH_DATA);
-      if (tileAsks) asked++;
-    }
-    expect(asked).toBe(1);
-    // A checking account that is linked but has nothing to spend is not a
-    // missing one.
-    expect(nextActionCard(HELD_BACK, notComputed("no_spendable_balance"), next)).toEqual({
-      kind: "line",
-      text: NEXT_ACTION_NOT_ENOUGH_DATA,
-    });
-  });
-
-  it("follows what the screen already decided: a bank that was not read points at its steps", () => {
-    expect(nextActionCard(BANK_NOT_READ, notComputed("history_incomplete"), next)).toEqual({
-      kind: "line",
-      text: NEXT_ACTION_BANK_NEEDS_ATTENTION,
-    });
-  });
-
-  it("with every bank read, the line follows the reason the figure is not shown", () => {
-    expect(nextActionCard(HELD_BACK, notComputed("no_cash_account"), next)).toEqual({
-      kind: "line",
-      text: NO_CASH_ACCOUNT_HINT,
-    });
-    for (const reason of ["recurring_empty_unknown", "recurring_unavailable", "stale_balance", "history_incomplete"]) {
-      const card = nextActionCard(HELD_BACK, notComputed(reason), next);
-      expect(card, reason).toEqual({ kind: "line", text: NEXT_ACTION_NOT_ENOUGH_DATA });
-      // No bank is named as needing attention when none does.
-      expect(card, reason).not.toEqual({ kind: "line", text: NEXT_ACTION_BANK_NEEDS_ATTENTION });
-    }
-  });
-
-  it("is not drawn beside a safe-to-spend figure that is shown", () => {
-    expect(nextActionCard(READY, computed(), next)).toEqual(HIDDEN);
-  });
-
-  it("names no amount, even when one is sent with it", () => {
-    const withAmount = picked("fix_connection", PICKED_CENTS);
-    for (const [view, summary] of [
-      [BANK_NOT_READ, notComputed("history_incomplete")],
-      [HELD_BACK, notComputed("no_cash_account")],
-      [HELD_BACK, notComputed("stale_balance")],
-    ] as const) {
-      expect(textOf(nextActionCard(view, summary, withAmount))).not.toMatch(/\$|\d/);
-    }
-  });
-});
-
-describe("nextActionCard — the sentences", () => {
-  it("each kind's sentence", () => {
-    const say = (kind: Kind) => textOf(nextActionCard(READY, computed(), picked(kind)));
-    expect(say("cover_bills")).toBe(
-      `Bills and payments coming up ${REACH} come to about ${A} more than the cash in your checking. ` +
-        `Adding ${A} before then would cover them.`
-    );
-    expect(say("move_to_checking")).toBe(
-      `Bills and payments coming up ${REACH} come to about ${A} more than the cash in your checking. ` +
-        `You could move ${A} over from your savings to cover them.`
-    );
-    expect(say("move_to_emergency")).toBe(
-      `You have about ${A} beyond what your bills and usual spending need. ` +
-        "You could move it into savings as an emergency cushion."
-    );
-    expect(say("pay_card")).toBe(`You could put about ${A} toward your credit card balance.`);
-    expect(say("review_recurring")).toBe(
-      `About ${A} a month goes to subscriptions and other optional recurring charges. ` +
-        "It's worth checking you still want them all."
-    );
-    expect(say("safe_spend")).toBe(NEXT_ACTION_NOTHING_TO_MOVE);
-    expect(REACH).toBe("until your next income on Nov 20");
-  });
-
-  it("the same sentence whether the engine calls its pick the best or the one it kept", () => {
-    const kept: ScreenNextAction = { reason: "kept_current", pick: { kind: "pay_card", amountCents: PICKED_CENTS } };
-    expect(nextActionCard(READY, computed(), kept)).toEqual(
-      nextActionCard(READY, computed(), picked("pay_card"))
-    );
-  });
-
-  // Red if: a sentence takes its amount from the safe-to-spend figure, the
-  // cash, the cushion or the recurring total instead of the picked step.
-  it("names the picked amount and no other", () => {
-    const others = [SAFE_TO_SPEND_CENTS, CASH_CENTS, CUSHION_CENTS, 4321].map(formatCents);
-    const sentences = everySentence();
-    expect(sentences).toHaveLength(NEXT_ACTION_KINDS.length + 2);
-    for (const { name, text } of sentences) {
-      const amounts = text.match(/\$[\d,]+(?:\.\d+)?/g) ?? [];
-      for (const amount of amounts) expect(amount, name).toBe(A);
-      for (const other of others) expect(text, name).not.toContain(other);
-    }
-    // The step that is the safe-to-spend figure names no amount at all.
-    expect(textOf(nextActionCard(READY, computed(), picked("safe_spend")))).not.toMatch(/\$|\d/);
-  });
-
-  // "what no sentence says".
-  it("no sentence says the app moves money, states a rate or an expected return, or names a bank", () => {
-    for (const { name, text } of everySentence()) {
-      expect(text, name).not.toMatch(/\b(Noor|we|I)('ll| will)? (move|transfer|pay)\b/i);
-      expect(text, name).not.toMatch(/%|APY|APR|interest/i);
-      expect(text, name).not.toMatch(/Bank 2|item-2/);
-      expect(text, name).not.toMatch(/\bearn|\byield|\breturn/i);
+    for (const [s, n] of inputs) {
+      const allowed = sent(s, n);
+      for (const amount of amountsIn(dashboardStatus(READY, s, n))) expect(allowed).toContain(amount);
     }
   });
 });

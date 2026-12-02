@@ -34,6 +34,7 @@ const TAB_FILES: Array<[string, string]> = [
   ["DebtTab", read("../../app/money/DebtTab.tsx")],
   ["ConnectionManager", read("../../app/money/ConnectionManager.tsx")],
   ["TabState", read("../../app/money/TabState.tsx")],
+  ["SpendingBars", read("../../app/money/SpendingBars.tsx")],
 ];
 const MANAGER = TAB_FILES[4][1];
 
@@ -97,6 +98,75 @@ describe("the money screen's tabs", () => {
     expect(PAGE).toContain("setPlanAccounts(parsePlanAccounts(body));");
     expect(PAGE).toContain("const accounts = accountsTab(view, bank, planAccounts);");
     expect(PAGE).toContain("<AccountsTab tab={accounts} />");
+  });
+
+  // T11 (Linked banks) — mutation: the linked banks drawn after the accounts
+  // again, or moved out of the accounts tab.
+  it("T11: the accounts tab starts with the linked banks, then the accounts", () => {
+    const branch = PAGE.slice(
+      PAGE.indexOf('{activeTab === "accounts" && ('),
+      PAGE.indexOf('{activeTab === "cash_flow"')
+    );
+    const managerAt = branch.indexOf("<ConnectionManager");
+    const accountsAt = branch.indexOf("<AccountsTab tab={accounts} />");
+    expect(managerAt).toBeGreaterThan(-1);
+    expect(accountsAt).toBeGreaterThan(managerAt);
+    expect(PAGE.split("<ConnectionManager").length - 1).toBe(1);
+  });
+
+  // T15 — mutations: the chart's section removed from the spend tab, moved
+  // below the recurring charges, or fed anything but spendChart's answer.
+  it("T15: the spend tab opens with spending by month, from spendChart", () => {
+    const spend = TAB_FILES[2][1];
+    expect(spend.split("<SpendingBars rows={chart.rows} selected={chart.selected} />").length - 1).toBe(1);
+    // Nothing to draw is one sentence from planView, in the same section.
+    expect(spend.split("{chart.line}").length - 1).toBe(1);
+    expect(spend.indexOf("{chart.line}")).toBeLessThan(spend.indexOf("Recurring charges"));
+    const chartAt = spend.indexOf("{SPENDING_CHART_TITLE}");
+    expect(chartAt).toBeGreaterThan(-1);
+    expect(chartAt).toBeLessThan(spend.indexOf("Recurring charges"));
+    expect(spend).toContain("{SPENDING_CHART_NOTE}");
+    expect(spend).not.toMatch(/\.reduce\(|\bformat\w*\(/);
+    expect(PAGE).toContain("const spendingChart = spendChart(insights);");
+    expect(PAGE).toContain("<SpendTab tab={spend} chart={spendingChart} />");
+    expect(TAB_FILES[6][1]).not.toMatch(/\.reduce\(|\bformat\w*\(/);
+  });
+
+  // Mutation: the data-problem branch removed from the spend tab, so a chart
+  // that could not be used leaves its title alone or the tab silent.
+  it("a chart that could not be used draws its title and the data-problem sentence; hidden draws nothing", () => {
+    const spend = TAB_FILES[2][1];
+    const section = spend.slice(spend.indexOf('{chart.kind !== "hidden" && ('), spend.indexOf("Recurring charges"));
+    expect(section).toContain("{SPENDING_CHART_TITLE}");
+    expect(section).toMatch(/\{chart\.kind === "data_problem" && \(\s*<p[^>]*>\{SPENDING_CHART_DATA_PROBLEM\}<\/p>\s*\)\}/);
+    // The section opens for every kind but hidden.
+    expect(spend.split('{chart.kind !== "hidden" && (').length - 1).toBe(1);
+  });
+
+  // T16 — mutations: the months drawn as anything but buttons, the chosen
+  // month not marked pressed, a target below 44px, a second piece of state,
+  // the detail or totals worked out here, or a minus sign written here.
+  it("T16: each month is a button that chooses it, and its detail comes from planView", () => {
+    const bars = TAB_FILES[6][1];
+    expect(bars.split("useState(").length - 1).toBe(1);
+    expect(bars).toContain("useState(selected)");
+    expect(bars).toContain("selectedSpendingRow(rows, month)");
+    expect(bars).toMatch(/<button\s+key=\{row\.month\}\s+type="button"\s+aria-pressed=\{pressed\}/);
+    expect(bars).toContain("onClick={() => setMonth(row.month)}");
+    // 44px tall, with no width floor: six columns at 44px and their gaps are
+    // wider than the narrowest screen's content.
+    const column = /className=\{`(flex-1 [^`$]*)/.exec(bars);
+    expect(column, "the month column's classes").not.toBeNull();
+    const classes = (column as RegExpExecArray)[1].split(/\s+/);
+    expect(classes).toContain("min-h-[44px]");
+    expect(classes).toContain("min-w-0");
+    expect(classes.filter((c) => /^min-w-\[/.test(c))).toEqual([]);
+    expect(bars).toContain("{current.total}");
+    expect(bars).toContain("current.detail.map(");
+    expect(bars).toContain("{line.amount}");
+    expect(bars).toContain("{row.srText}");
+    expect(bars).not.toContain("-$");
+    expect(bars).not.toMatch(/\bcents\b|totalCents|toFixed|toLocale/);
   });
 
   // T20 — mutation: the key removed from the add button.

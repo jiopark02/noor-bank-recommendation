@@ -385,9 +385,9 @@ describe("POST /api/finance/summary — response", () => {
       currentCents: 100000,
       availableCents: 90000,
     });
-    expect(res.json.summary.cashFlow.incomeCents).toBe(250000);
-    expect(res.json.summary.cashFlow.spendingNetCents).toBe(4000);
-    expect(res.json.summary.cashFlow.period.completeness).toBe("complete");
+    // The display window's income and spending totals are drawn on no
+    // screen, so they are not sent; only the window's completeness is.
+    expect(res.json.summary.cashFlow).toEqual({ period: { completeness: "complete" } });
     // An empty stream list is unknown, not $0.
     expect(res.json.summary.recurring.totalMonthlyCents).toBeNull();
   });
@@ -602,7 +602,7 @@ describe("POST /api/finance/summary — response", () => {
       expect(res.status, JSON.stringify(body)).toBe(200);
       expect(res.json, JSON.stringify(body)).not.toHaveProperty("transactions");
       // The figures are there either way.
-      expect(res.json.summary.cashFlow.incomeCents, JSON.stringify(body)).toBe(250000);
+      expect(res.json.summary.cashFlow.period.completeness, JSON.stringify(body)).toBe("complete");
     }
     const asked = await post({ includeTransactions: true });
     expect(asked.json.transactions).toHaveLength(2);

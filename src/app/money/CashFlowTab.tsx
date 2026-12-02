@@ -13,7 +13,7 @@ export default function CashFlowTab({ tab }: { tab: TabView<CashFlowTabValue> })
   return (
     <section className="mt-6 font-ui">
       {tab.value.lines.map((line, i) => (
-        <p key={`${i}-${line}`} className="mt-3 text-[15px] text-ui-ink tabular-nums">
+        <p key={`${i}-${line}`} className="mt-3 text-[15px] text-ui-ink">
           {line}
         </p>
       ))}

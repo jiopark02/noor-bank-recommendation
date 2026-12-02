@@ -1012,17 +1012,17 @@ export function searchTips(query: string): ProTip[] {
 }
 
 // Category metadata
-export const CATEGORY_INFO: Record<TipCategory, { label: string; icon: string; description: string; minLevel: UserLevel }> = {
-  hysa: { label: 'High-Yield Savings', icon: '🏦', description: 'Maximize your savings interest', minLevel: 'beginner' },
-  emergency_fund: { label: 'Emergency Fund', icon: '🛡️', description: 'Financial safety net', minLevel: 'beginner' },
-  credit_cards: { label: 'Credit Cards', icon: '💳', description: 'Build credit & earn rewards', minLevel: 'beginner' },
-  tax: { label: 'Taxes', icon: '📋', description: 'Tax strategies for visa holders', minLevel: 'beginner' },
-  roth_ira: { label: 'Roth IRA', icon: '📈', description: 'Tax-free retirement growth', minLevel: 'intermediate' },
-  '401k': { label: '401(k)', icon: '💼', description: 'Employer retirement plans', minLevel: 'intermediate' },
-  order_of_operations: { label: 'Order of Operations', icon: '📊', description: 'The optimal savings flowchart', minLevel: 'intermediate' },
-  hsa: { label: 'HSA', icon: '🏥', description: 'Health savings with tax benefits', minLevel: 'advanced' },
-  investing: { label: 'Investing', icon: '💹', description: 'Long-term wealth building', minLevel: 'advanced' },
-  warnings: { label: 'Warnings', icon: '⚠️', description: 'Mistakes to avoid', minLevel: 'beginner' },
+export const CATEGORY_INFO: Record<TipCategory, { label: string; description: string; minLevel: UserLevel }> = {
+  hysa: { label: 'High-Yield Savings', description: 'Maximize your savings interest', minLevel: 'beginner' },
+  emergency_fund: { label: 'Emergency Fund', description: 'Financial safety net', minLevel: 'beginner' },
+  credit_cards: { label: 'Credit Cards', description: 'Build credit & earn rewards', minLevel: 'beginner' },
+  tax: { label: 'Taxes', description: 'Tax strategies for visa holders', minLevel: 'beginner' },
+  roth_ira: { label: 'Roth IRA', description: 'Tax-free retirement growth', minLevel: 'intermediate' },
+  '401k': { label: '401(k)', description: 'Employer retirement plans', minLevel: 'intermediate' },
+  order_of_operations: { label: 'Order of Operations', description: 'The optimal savings flowchart', minLevel: 'intermediate' },
+  hsa: { label: 'HSA', description: 'Health savings with tax benefits', minLevel: 'advanced' },
+  investing: { label: 'Investing', description: 'Long-term wealth building', minLevel: 'advanced' },
+  warnings: { label: 'Warnings', description: 'Mistakes to avoid', minLevel: 'beginner' },
 };
 
 // Progress tracking - steps completed
