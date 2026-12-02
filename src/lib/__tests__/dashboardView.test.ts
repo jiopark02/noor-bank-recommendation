@@ -188,7 +188,7 @@ describe("T1: no amount while loading, after a failed load, or with no bank conn
     expect(at(cases[0][1])).toEqual({ kind: "loading", line: DASHBOARD_LOADING });
     expect(at(cases[2][1])).toEqual({ kind: "none", line: DASHBOARD_NO_CONNECTION, link: DASHBOARD_CONNECT_LINK });
     expect(DASHBOARD_CONNECT_LINK.href).toBe("/money");
-    expect(at(cases[1][1])).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ });
+    expect(at(cases[1][1])).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect: null });
     expect(DASHBOARD_NOT_READ).toBe(MONEY_LOAD_FAILED);
   });
 
@@ -257,6 +257,34 @@ describe("Reconnect sits once, on the update line, while a bank needs signing in
     expect(held.status.kind).toBe("held_back");
     expect(held.reconnect).toEqual(DASHBOARD_RECONNECT);
     expect(JSON.stringify(held.status)).not.toContain("Reconnect");
+  });
+
+  // Mutation: the unavailable answer's reconnect set to null.
+  it("no bank could be read: Reconnect beside the sentence while a bank needs signing in again, else none", () => {
+    const at = (r: ScreenSummaryResponse) =>
+      dashboardMoney(
+        readyInput({
+          response: r,
+          view: decideBankView({ hasActiveConnection: true, fetchState: "loaded", response: r }),
+        })
+      );
+    const relink = at(response({ connections: [loginRequired(1), failed(2)], summary: null }));
+    expect(relink).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect: DASHBOARD_RECONNECT });
+    const noRelink = at(response({ connections: [failed(1)], summary: null }));
+    expect(noRelink).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect: null });
+    // A failed load knows of no bank, so it carries none.
+    const failedLoad = dashboardMoney({
+      ...readyInput(),
+      view: decideBankView({ hasActiveConnection: true, fetchState: "failed", response: response() }),
+    });
+    expect(failedLoad).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect: null });
+  });
+
+  it("the page draws the unavailable answer's Reconnect link inside its own branch", () => {
+    const block = PAGE.slice(PAGE.indexOf('{money.kind === "unavailable" && ('), PAGE.indexOf('{money.kind === "none" && ('));
+    expect(block).toContain("{money.reconnect !== null && (");
+    expect(block).toContain("href={money.reconnect.href}");
+    expect(block).toContain("{money.reconnect.label}");
   });
 });
 

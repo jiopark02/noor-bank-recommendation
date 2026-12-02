@@ -251,9 +251,11 @@ describe("dashboard: no amount drawn while loading or after a failure", () => {
     expect(blocks.length).toBeGreaterThan(0);
     for (const block of blocks) {
       const kind = block.slice(0, block.indexOf('"'));
-      for (const part of ["status", "comingUp", "updated", "reconnect", "netWorth"]) {
+      for (const part of ["status", "comingUp", "updated", "netWorth"]) {
         if (block.includes(`money.${part}`)) expect(kind, part).toBe("ready");
       }
+      // The Reconnect link is carried by the ready and the unavailable answer.
+      if (block.includes("money.reconnect")) expect(["ready", "unavailable"], "reconnect").toContain(kind);
       for (const part of ["line", "link"]) {
         if (new RegExp(`money\\.${part}\\b`).test(block)) expect(kind, part).not.toBe("ready");
       }

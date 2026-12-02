@@ -410,7 +410,17 @@ export default function HomePage() {
         )}
 
         {money.kind === "unavailable" && (
-          <p className="text-[15px] text-ui-ink">{money.line}</p>
+          <div className="flex flex-wrap items-center gap-x-3">
+            <p className="text-[15px] text-ui-ink">{money.line}</p>
+            {money.reconnect !== null && (
+              <Link
+                href={money.reconnect.href}
+                className="inline-flex min-h-[44px] items-center text-[15px] text-ui-ink underline underline-offset-2"
+              >
+                {money.reconnect.label}
+              </Link>
+            )}
+          </div>
         )}
 
         {money.kind === "none" && (

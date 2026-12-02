@@ -14,7 +14,8 @@
 //     from today on the calendar of the zone the request carried.
 //   - The update line is counted in that zone too, the same rule as Money and
 //     Plan (connectionsUpdatedLine). A bank that needs signing in again adds
-//     one Reconnect link to that line, whatever the status says.
+//     one Reconnect link to that line, whatever the status says, and to the
+//     sentence drawn when no bank could be read.
 //   - What the user owns and owes is the Plan screen's figure, from the same
 //     function (planNetWorth), as one number (netWorthFigure).
 // =============================================================================
@@ -45,15 +46,23 @@ export const COMING_UP_TITLE = "Coming up";
 /**
  *   loading     - draw `line`, no amount
  *   none        - no bank connected: draw `line` and `link`, no amount
- *   unavailable - the load failed: draw `line`, no amount
+ *   unavailable - the load failed, or no bank could be read: draw `line`
+ *                 and its Reconnect link when not null, no amount
  *   ready       - draw the update line with its Reconnect link, the status
  *                 card, the charges coming up and the net worth, each that
  *                 is not null
+ * Only unavailable and ready carry a Reconnect link: while loading and with
+ * no bank connected there is no bank to sign in to again.
  */
 export type DashboardMoney =
   | { kind: "loading"; line: string }
   | { kind: "none"; line: string; link: DashboardLink }
-  | { kind: "unavailable"; line: string }
+  | {
+      kind: "unavailable";
+      line: string;
+      /** Drawn beside the sentence while a bank needs signing in again. */
+      reconnect: DashboardLink | null;
+    }
   | {
       kind: "ready";
       /** How fresh the figures are; null when no bank was read. */
@@ -84,15 +93,18 @@ export function dashboardMoney(input: DashboardInput): DashboardMoney {
   if (view.figures === "none") {
     return { kind: "none", line: DASHBOARD_NO_CONNECTION, link: DASHBOARD_CONNECT_LINK };
   }
+  // A failed load lists no action, so this is null then; a load where no bank
+  // could be read still lists the banks that need signing in again.
+  const reconnect = view.actions.some((a) => a.kind === "relink") ? DASHBOARD_RECONNECT : null;
   if (view.figures !== "ready" || response === null || response.summary === null) {
-    return { kind: "unavailable", line: DASHBOARD_NOT_READ };
+    return { kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect };
   }
   const summary = response.summary;
   const coming = comingUp(summary, calendarDayIn(input.now, input.timeZone));
   return {
     kind: "ready",
     updated: connectionsUpdatedLine(response.connections, input.timeZone),
-    reconnect: view.actions.some((a) => a.kind === "relink") ? DASHBOARD_RECONNECT : null,
+    reconnect,
     status: dashboardStatus(view, summary, input.nextAction),
     comingUp: coming === null ? null : { rows: coming.rows, allLabel: coming.allLabel, href: "/money" },
     netWorth: netWorthFigure(planNetWorth(response.connections, input.planAccounts, summary)),
