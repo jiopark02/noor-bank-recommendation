@@ -26,7 +26,8 @@ function height(percent: number): { height: string } {
 /**
  * The spending chart: one stacked column per month, each a button that
  * chooses the month, and the chosen month's lines below. `selected` is the
- * month chosen first.
+ * month chosen first. The columns share the row's width with no minimum, so
+ * the months shown fit the narrowest screen; each keeps a 44px tall target.
  */
 export function SpendingBars({ rows, selected }: { rows: SpendingRow[]; selected: string }) {
   const [month, setMonth] = useState(selected);
@@ -52,7 +53,7 @@ export function SpendingBars({ rows, selected }: { rows: SpendingRow[]; selected
               aria-pressed={pressed}
               aria-label={row.label}
               onClick={() => setMonth(row.month)}
-              className={`flex-1 min-w-[44px] min-h-[44px] flex flex-col items-center gap-1.5 pt-1 pb-1 border-b-2 ${
+              className={`flex-1 min-w-0 min-h-[44px] flex flex-col items-center gap-1.5 pt-1 pb-1 border-b-2 ${
                 pressed ? "border-ui-ink" : "border-transparent"
               }`}
             >

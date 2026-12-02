@@ -153,7 +153,14 @@ describe("the money screen's tabs", () => {
     expect(bars).toContain("selectedSpendingRow(rows, month)");
     expect(bars).toMatch(/<button\s+key=\{row\.month\}\s+type="button"\s+aria-pressed=\{pressed\}/);
     expect(bars).toContain("onClick={() => setMonth(row.month)}");
-    expect(bars).toContain("min-w-[44px] min-h-[44px]");
+    // 44px tall, with no width floor: six columns at 44px and their gaps are
+    // wider than the narrowest screen's content.
+    const column = /className=\{`(flex-1 [^`$]*)/.exec(bars);
+    expect(column, "the month column's classes").not.toBeNull();
+    const classes = (column as RegExpExecArray)[1].split(/\s+/);
+    expect(classes).toContain("min-h-[44px]");
+    expect(classes).toContain("min-w-0");
+    expect(classes.filter((c) => /^min-w-\[/.test(c))).toEqual([]);
     expect(bars).toContain("{current.total}");
     expect(bars).toContain("current.detail.map(");
     expect(bars).toContain("{line.amount}");
