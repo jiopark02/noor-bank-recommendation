@@ -138,7 +138,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(body);
   } catch (error: unknown) {
     // The engine refusing the adapter's input is the adapter's bug; its
-    // answer lacking a field the screens read is a contract change. Either
+    // answer lacking a field the summary's field list names, whether or not a
+    // screen reads it yet, is a contract change. Either
     // way only a fixed code is logged: no input value, amount or id.
     if (error instanceof EngineContractBreach) {
       console.error(`[finance-summary] engine_input_error code=${error.code}`);

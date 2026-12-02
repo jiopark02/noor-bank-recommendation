@@ -18,6 +18,8 @@ import {
  *   - assumptions, a per-row input list, buffer, nextCycle, policy or
  *     provenance added to the field list                    -> "left out"
  *   - inputs or keepCents no longer allowed to be null      -> "unavailable"
+ *   - essential's or discretionary's windowDays no longer allowed to be
+ *     null                                                  -> "no window"
  */
 
 const TOTALS = {
@@ -249,6 +251,34 @@ describe("safe-to-spend's totals and aggregate inputs reach the response", () =>
     ]) {
       expect(text, absent).not.toContain(absent);
     }
+  });
+
+  it("no window: a computed figure with no spending window measured carries null windowDays and is read", () => {
+    // With no window the engine counts no essential or discretionary spending:
+    // both inputs are 0 cents with windowDays null, and the figure keeps that
+    // much less back.
+    const base = computedSafeToSpend();
+    const spending = TOTALS.essentialCents + TOTALS.discretionaryCents;
+    const answer = engineAnswer({
+      ...base,
+      amountCents: AMOUNT_CENTS + spending,
+      keepCents: KEEP_CENTS - spending,
+      inputs: {
+        ...base.inputs,
+        essential: { cents: 0, days: 13, windowDays: null },
+        discretionary: { cents: 0, days: 13, windowDays: null },
+      },
+      totals: { ...TOTALS, essentialCents: 0, discretionaryCents: 0 },
+    });
+    const { sent, parsed } = throughRouteAndParse(answer);
+    expect(sent.inputs.essential).toEqual({ cents: 0, days: 13, windowDays: null });
+    expect(sent.inputs.discretionary).toEqual({ cents: 0, days: 13, windowDays: null });
+    expect(sent.totals.spendableCashCents - sent.totals.pendingMovesCents - sent.keepCents).toBe(
+      sent.amountCents
+    );
+    expect(parsed).toEqual(sent);
+    expect(parsed.inputs!.essential.windowDays).toBeNull();
+    expect(parsed.inputs!.discretionary.windowDays).toBeNull();
   });
 
   it("unavailable: a figure that could not be computed carries null inputs and is read", () => {

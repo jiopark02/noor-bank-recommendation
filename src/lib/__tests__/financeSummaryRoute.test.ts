@@ -346,10 +346,10 @@ describe("POST /api/finance/summary — response", () => {
     expect(res.text).not.toContain("access_token");
     // The engine's opaque keys stay on the server.
     expect(res.text).not.toMatch(/duplicateKey|connectionKey|[0-9a-f]{64}/);
-    // Only the fields the screens read: nothing else the engine returns (its
-    // input hash included) reaches the browser.
+    // Only the listed fields, some of which no screen reads yet: nothing else
+    // the engine returns (its input hash included) reaches the browser.
     expect(res.text).not.toMatch(/inputHash|schemaVersion|movableAmount|dataIssues/);
-    // Nor the parts of the answer the screens do not read: the cash indicator
+    // Nor the parts of the answer the lists do not name: the cash indicator
     // itself (only its total is passed on, under a name of the app's own).
     expect(res.text).not.toMatch(/advice|monthlyFinances|specVersions|provenance|cashBalance\b/);
     expect(Object.keys(res.json.summary).sort()).toEqual(

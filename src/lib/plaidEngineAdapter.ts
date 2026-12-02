@@ -270,10 +270,11 @@ export interface FinanceSummaryResponse {
    */
   transactions?: DisplayTransaction[];
   /**
-   * null when no connection could be read. Exactly the fields the screens
-   * read (SCREEN_SUMMARY_FIELDS), picked from the engine's answer plus the
+   * null when no connection could be read. Exactly the fields
+   * SCREEN_SUMMARY_FIELDS lists, picked from the engine's answer plus the
    * app's credit utilization, and the next step the engine picked
    * (SUMMARY_NEXT_ACTION_FIELDS); nothing else the engine returns is sent.
+   * Some listed fields are sent before any screen reads them.
    */
   summary: RouteSummary | null;
   /**
@@ -1776,7 +1777,10 @@ export class EngineContractBreach extends Error {
   }
 }
 
-/** The engine's answer lacked a field the screens read, or had it with the wrong type. */
+/**
+ * The engine's answer lacked a field ENGINE_SUMMARY_FIELDS lists, or had it
+ * with the wrong type, whether or not a screen reads that field yet.
+ */
 export class EngineOutputUnexpected extends Error {
   constructor(what: string) {
     super("engine output unexpected: " + what);
@@ -1786,9 +1790,9 @@ export class EngineOutputUnexpected extends Error {
 
 type Holds<T extends true> = T;
 /**
- * Compile-time only: every field the screens read from the engine is in the
- * package's declared result, with a type the field list accepts. A field the
- * package renames or retypes fails here. The runtime check (pickFields) still
+ * Compile-time only: every field ENGINE_SUMMARY_FIELDS lists, read by a screen
+ * or not, is in the package's declared result, with a type the field list
+ * accepts. A field the package renames or retypes fails here. The runtime check (pickFields) still
  * runs: the declaration is not a guarantee about what the code returns.
  */
 export type EngineResultSatisfiesScreenFields = Holds<
@@ -2479,8 +2483,9 @@ export function everyConnectionRead(connections: BankConnectionStatus[]): boolea
 
 /**
  * Runs the engine package over a read and returns the summary the screens
- * receive: the fields they read, picked from the engine's answer, with three
- * decisions of the app's own on top:
+ * receive: the fields SCREEN_SUMMARY_FIELDS lists (some of which no screen
+ * reads yet), picked from the engine's answer, with three decisions of the
+ * app's own on top:
  *   - recurring charges are unknown (null, no items) when every connection's
  *     recurring read was empty, and safe-to-spend follows
  *     SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY;
@@ -2498,7 +2503,8 @@ export function everyConnectionRead(connections: BankConnectionStatus[]): boolea
  * that cannot be read is sent as null and logged as a fixed line with no
  * value in it; it never fails the figures.
  * Throws EngineContractBreach when the engine refuses the input, and
- * EngineOutputUnexpected when its answer lacks a field the screens read.
+ * EngineOutputUnexpected when its answer lacks a field ENGINE_SUMMARY_FIELDS
+ * lists.
  */
 export function runCashFlowEngine(read: BankRead, dates: EngineInputDates): RouteSummary {
   return runCashFlowEngineWithInsights(read, dates).summary;
@@ -2591,8 +2597,9 @@ function summaryOf(answer: unknown, read: BankRead): RouteSummary {
         ? cashBalanceCentsOf(answer)
         : null,
   };
-  // Picked once more, as a whole, so the app's own parts carry nothing the
-  // screens do not read either.
+  // Picked once more, as a whole, so the app's own parts carry nothing
+  // SCREEN_SUMMARY_FIELDS does not list either. The list sends some fields no
+  // screen reads yet.
   const checked = pickFields(SCREEN_SUMMARY_FIELDS, summary);
   if (!checked.ok) throw new EngineOutputUnexpected("screen summary");
   // Picked by its own list, so only the listed fields of it are sent.

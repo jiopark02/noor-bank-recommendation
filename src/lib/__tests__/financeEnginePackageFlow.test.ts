@@ -259,7 +259,8 @@ describe("adapter -> engine package -> summary", () => {
     const read = await readWith(oneBank());
     const summary = runCashFlowEngine(read, DATES);
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Record<string, unknown>;
-    // The engine does send more than the screens read; none of it is passed on.
+    // The engine does send more than the field lists name; none of that is
+    // passed on. Some listed fields are passed on though no screen reads them yet.
     expect(typeof answer.inputHash).toBe("string");
     // The next step has a field list of its own, beside the screen fields.
     expect(
