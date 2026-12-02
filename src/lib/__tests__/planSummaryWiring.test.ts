@@ -135,6 +135,15 @@ describe("the plan screen's summary read", () => {
     expect(CONTENT).toContain('{netWorth.owe !== null && <BalanceSide side={netWorth.owe} fill="owe" />}');
   });
 
+  // Mutation: the own side drawn with its heading and bar whatever its form,
+  // or its parts not drawn when it has no heading.
+  it("W11: the own side is drawn in the form planView gives", () => {
+    expect(CONTENT).toContain('{netWorth.own.kind === "side" && <BalanceSide side={netWorth.own.side} fill="own" />}');
+    expect(CONTENT).toContain('{netWorth.own.kind === "parts" && (');
+    expect(CONTENT).toContain("netWorth.own.parts.map(");
+    expect(count(CONTENT, "<BalanceSide side={netWorth.own")).toBe(1);
+  });
+
   // T14. Mutations: the spending chart's section put back on the plan
   // screen, or planScreen handing it a chart again.
   it("T14: the plan screen draws no spending-by-month chart", () => {

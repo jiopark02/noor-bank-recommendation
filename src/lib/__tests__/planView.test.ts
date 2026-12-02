@@ -397,6 +397,24 @@ describe("planNetWorth", () => {
     expect(netWorthComposition(owing).owe).toMatchObject({ heading: "You owe $0.01", cents: 1 });
   });
 
+  // Mutation: the own side's form is chosen the other way round.
+  it("T37: with no owe side the own side is its parts only; beside an owe side it keeps its heading and bar", () => {
+    const alone = [account({ accountId: "chk", currentCents: 32000 })];
+    const screen = screenOf([ok(1)], alone, insights());
+    if (screen.netWorth.kind !== "total") throw new Error("expected a total");
+    expect(screen.netWorth.owe).toBeNull();
+    expect(screen.netWorth.own).toEqual({ kind: "parts", parts: [{ label: "Cash", amount: "$320.00" }] });
+    expect(strings(screen.netWorth).filter((s) => s.indexOf("You own $320.00") === 0)).toEqual(["You own $320.00."]);
+
+    const owing = [account({ accountId: "chk", currentCents: 52000 }), card("visa", 20000)];
+    const both = screenOf([ok(1)], owing, insights());
+    if (both.netWorth.kind !== "total") throw new Error("expected a total");
+    expect(both.netWorth.owe).not.toBeNull();
+    if (both.netWorth.own.kind !== "side") throw new Error("expected the own side with its heading and bar");
+    expect(both.netWorth.own.side).toMatchObject({ heading: "You own $520.00", barPercent: 100 });
+    expect(both.netWorth.own.side.parts).toEqual([{ label: "Cash", amount: "$520.00" }]);
+  });
+
   // Mutation: the branch for owing nothing is removed.
   it("T35: owing nothing reads as what the user owns, alone", () => {
     for (const accounts of [

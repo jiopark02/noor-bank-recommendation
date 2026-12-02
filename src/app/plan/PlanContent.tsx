@@ -62,7 +62,17 @@ export default function PlanContent() {
         {netWorth.kind === "total" && (
           <>
             <p className="font-display text-[24px] leading-snug text-ui-ink">{netWorth.sentence}</p>
-            <BalanceSide side={netWorth.own} fill="own" />
+            {netWorth.own.kind === "side" && <BalanceSide side={netWorth.own.side} fill="own" />}
+            {netWorth.own.kind === "parts" && (
+              <dl className="mt-5">
+                {netWorth.own.parts.map((part) => (
+                  <div key={part.label} className="flex justify-between py-1 font-ui text-[14px]">
+                    <dt className="text-ui-muted">{part.label}</dt>
+                    <dd className="text-ui-ink ui-amount">{part.amount}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
             {netWorth.owe !== null && <BalanceSide side={netWorth.owe} fill="owe" />}
           </>
         )}

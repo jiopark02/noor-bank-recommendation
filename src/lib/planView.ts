@@ -866,11 +866,22 @@ export function planTopNote(
 
 // ---- the whole screen ---------------------------------------------------------------
 
+/**
+ * How the own side is drawn:
+ *   side  - its heading, its bar and its parts, beside an owe side
+ *   parts - its parts only, when there is no owe side: the sentence already
+ *           gives the total, and a bar with nothing to compare against says
+ *           nothing
+ */
+export type OwnSideView =
+  | { kind: "side"; side: CompositionSide }
+  | { kind: "parts"; parts: CompositionPart[] };
+
 export type NetWorthView =
   | {
       kind: "total";
       sentence: string;
-      own: CompositionSide;
+      own: OwnSideView;
       /** Null when the user owes nothing: the owe side is not drawn. */
       owe: CompositionSide | null;
       notCounted: string[];
@@ -893,7 +904,7 @@ export function netWorthView(worth: PlanNetWorth): NetWorthView {
     return {
       kind: "total",
       sentence: netWorthTotalSentence(worth),
-      own: sides.own,
+      own: sides.owe === null ? { kind: "parts", parts: sides.own.parts } : { kind: "side", side: sides.own },
       owe: sides.owe,
       notCounted,
     };
