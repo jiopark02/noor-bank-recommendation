@@ -21,7 +21,8 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
  * Mutations and the tests each one turns red:
  *   a Clear button in the header or anywhere on the screen           -> S1
  *   a function in the hook that empties only the screen              -> S1b
- *   a background or style on Noor's answers                          -> S2
+ *   a background or style on Noor's answers, or a speaker name read
+ *     into the message with no separator                             -> S2
  *   the user's bubble without its ink background                     -> S2b
  *   a badge, subtitle or button in the header                        -> S3
  *   more than four prompt rows, a prompt chip row in the dock, or the
@@ -34,6 +35,8 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
  *   the error row moved inside one of the two branches               -> S10
  *   the messages area cleared by a class, or by less than the dock   -> S11, S11b
  *   any text but the input at 16px, or the input under 16px          -> S12
+ *   the writing line moved inside one of the two branches, or the
+ *     prompt rows left pressable while a request is in flight        -> S13
  */
 
 const PROMPTS = [
@@ -144,12 +147,12 @@ describe("S2 only the user's messages sit in a bubble", () => {
     expect(noor).not.toMatch(/\bstyle=/);
   });
 
-  it("each message names its speaker for screen readers", () => {
+  it("each message names its speaker for screen readers, set off from the text", () => {
     expect(elementWith(TALK, 'data-chat-role="user"')).toContain(
-      '<span class="sr-only">You</span>'
+      '<span class="sr-only">You: </span><span>How do I budget?</span>'
     );
     expect(elementWith(TALK, 'data-chat-role="assistant"')).toContain(
-      '<span class="sr-only">Noor</span>'
+      '<span class="sr-only">Noor: </span><span class="block">Start with'
     );
   });
 });
@@ -273,6 +276,31 @@ describe("S10 an error is shown in both states", () => {
   it("none without an error", () => {
     expect(EMPTY).not.toContain('role="alert"');
     expect(render({ messages: PAIR })).not.toContain('role="alert"');
+  });
+});
+
+describe("S13 a request in flight is shown in both states", () => {
+  const WAITING = render({ isLoading: true });
+
+  /** The starter prompt rows: every button but the dock's send button. */
+  function promptRows(html: string): string[] {
+    return tags(html, "button").filter((tag) => !/\stype="submit"/.test(tag));
+  }
+
+  it("one writing line with no messages and with messages, none when idle", () => {
+    for (const html of [WAITING, TALK]) {
+      expect(html.split('role="status"')).toHaveLength(2);
+      expect(elementWith(html, 'role="status"')).toContain("Noor is writing");
+    }
+    expect(EMPTY).not.toContain('role="status"');
+    expect(render({ messages: PAIR })).not.toContain('role="status"');
+  });
+
+  it("the prompt rows are disabled while a request is in flight, and only then", () => {
+    expect(promptRows(WAITING)).toHaveLength(4);
+    for (const row of promptRows(WAITING)) expect(row).toMatch(/\sdisabled=""/);
+    expect(promptRows(EMPTY)).toHaveLength(4);
+    for (const row of promptRows(EMPTY)) expect(row).not.toMatch(/\sdisabled=/);
   });
 });
 

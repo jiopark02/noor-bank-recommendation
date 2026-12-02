@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { motion } from "framer-motion";
 import { BottomNav } from "@/components/layout";
 import { useChat } from "@/hooks/useChat";
 import type { StarterPromptContext } from "@/lib/chatStarterPrompts";
@@ -15,7 +14,7 @@ import {
   waitMs,
 } from "@/lib/sessionFlow";
 import { clearLocalAuthState } from "@/lib/validation";
-import { ChatScreen } from "./ChatView";
+import { CHAT_FOCUS_RING, ChatScreen } from "./ChatView";
 
 // Only the values that pick the starter prompts. The name is kept apart, for
 // the greeting.
@@ -105,7 +104,7 @@ export default function ChatPage() {
   // hung until the page recreates it.
   if (sessionDelayed) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white px-6">
+      <div className="min-h-screen flex items-center justify-center bg-white px-6 font-ui">
         <div className="max-w-sm w-full text-center">
           <h1 className="text-xl font-semibold text-ui-ink mb-2">
             We couldn&apos;t confirm your sign-in
@@ -116,7 +115,7 @@ export default function ChatPage() {
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="w-full min-h-[44px] py-3 bg-ui-ink text-white rounded-ui-lg font-medium"
+            className={`w-full min-h-[44px] py-3 bg-ui-ink text-white rounded-ui-lg font-medium ${CHAT_FOCUS_RING}`}
           >
             Try again
           </button>
@@ -127,12 +126,12 @@ export default function ChatPage() {
 
   if (isBooting) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <motion.div
-          className="w-5 h-5 rounded-full border-2 border-ui-line border-t-ui-ink"
-          animate={{ rotate: 360 }}
-          transition={{ duration: 0.9, repeat: Infinity, ease: "linear" }}
-        />
+      <div
+        className="min-h-screen flex items-center justify-center bg-white font-ui"
+        role="status"
+        aria-label="Loading"
+      >
+        <div className="w-6 h-6 border-2 border-ui-line border-t-ui-ink rounded-full animate-spin" />
       </div>
     );
   }

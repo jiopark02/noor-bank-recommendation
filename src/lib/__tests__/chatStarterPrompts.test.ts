@@ -14,6 +14,7 @@ import {
  * Mutations and the tests each one turns red:
  *   a condition inverted or dropped, or the order changed            -> P1
  *   the default list longer than the screen shows                    -> P1
+ *   an amount formatted in the default locale instead of US form     -> P1
  *   a prompt promising safety, a guarantee or speed, stating that the
  *     user has no credit history, or naming student terms           -> P2
  *
@@ -93,6 +94,38 @@ describe("P1 which prompts the profile picks", () => {
     expect(byLabel.get("Reach my savings goal")).toBe(
       "I want to save $500. What's a realistic way to get there?"
     );
+  });
+
+  // The runner's own locale may already be US, so the default locale is
+  // replaced with one that groups with a dot: an amount formatted without an
+  // explicit US locale then shows a dot and fails here on any runner.
+  it("writes amounts of 1000 and more with a comma, whatever the default locale", () => {
+    const original = Number.prototype.toLocaleString;
+    Number.prototype.toLocaleString = function (
+      this: number,
+      locales?: string | string[],
+      options?: Intl.NumberFormatOptions
+    ): string {
+      return original.call(this, locales ?? "de-DE", options);
+    };
+    try {
+      expect((1500).toLocaleString()).toBe("1.500");
+      const byLabel = new Map(
+        getStarterPrompts({
+          hasCreditHistory: true,
+          monthlyIncome: 1500,
+          savingsGoal: 12000,
+        }).map((p) => [p.label, p.prompt])
+      );
+      expect(byLabel.get("Build my budget")).toBe(
+        "I make about $1,500 a month. Can you help me build a budget?"
+      );
+      expect(byLabel.get("Reach my savings goal")).toBe(
+        "I want to save $12,000. What's a realistic way to get there?"
+      );
+    } finally {
+      Number.prototype.toLocaleString = original;
+    }
   });
 });
 

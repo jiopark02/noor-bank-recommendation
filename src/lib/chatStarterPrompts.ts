@@ -45,11 +45,11 @@ export const STARTER_PROMPTS: StarterPrompt[] = [
 // history answer counts as none, so those prompts are worded to fit someone
 // with little or no history rather than state that they have none. Each
 // prompt is sent as the user's own message, so none promises safety, a
-// guarantee or speed.
-export function getStarterPrompts(
-  ctx: StarterPromptContext
-): Array<{ label: string; prompt: string }> {
-  const prompts: Array<{ label: string; prompt: string }> = [];
+// guarantee or speed. Amounts are written in US form ("$1,500") whatever the
+// browser's locale, since the sentence is English and goes to the model as
+// written.
+export function getStarterPrompts(ctx: StarterPromptContext): StarterPrompt[] {
+  const prompts: StarterPrompt[] = [];
 
   if (!ctx.hasCreditHistory) {
     prompts.push({
@@ -75,14 +75,14 @@ export function getStarterPrompts(
   if (ctx.savingsGoal) {
     prompts.push({
       label: "Reach my savings goal",
-      prompt: `I want to save $${ctx.savingsGoal.toLocaleString()}. What's a realistic way to get there?`,
+      prompt: `I want to save $${ctx.savingsGoal.toLocaleString("en-US")}. What's a realistic way to get there?`,
     });
   }
 
   if (ctx.monthlyIncome) {
     prompts.push({
       label: "Build my budget",
-      prompt: `I make about $${ctx.monthlyIncome.toLocaleString()} a month. Can you help me build a budget?`,
+      prompt: `I make about $${ctx.monthlyIncome.toLocaleString("en-US")} a month. Can you help me build a budget?`,
     });
   }
 

@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import {
   StarterPromptContext,
   getStarterPrompts,
-  STARTER_PROMPTS,
+  type StarterPrompt,
 } from "@/lib/chatStarterPrompts";
 import {
   buildBearerOnlyHeaders,
@@ -36,7 +36,7 @@ interface UseChatReturn {
   isLoading: boolean;
   error: string | null;
   sendMessage: (content: string) => Promise<void>;
-  quickPrompts: Array<{ label: string; prompt: string }>;
+  quickPrompts: StarterPrompt[];
 }
 
 export function useChat({
@@ -244,10 +244,9 @@ export function useChat({
     [messages]
   );
 
-  // Get contextual or default quick prompts
-  const quickPrompts = userContext
-    ? getStarterPrompts(userContext)
-    : STARTER_PROMPTS.slice(0, 4);
+  // The starter prompts the profile picks; getStarterPrompts falls back to the
+  // default list itself, and the screen limits how many are drawn.
+  const quickPrompts = getStarterPrompts(userContext);
 
   return {
     messages,

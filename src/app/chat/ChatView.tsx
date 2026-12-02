@@ -7,7 +7,7 @@ import { STARTER_PROMPT_LIMIT, type StarterPrompt } from "@/lib/chatStarterPromp
 
 /**
  * The chat screen as drawn: header, starter prompts or the conversation, the
- * error row and the message dock. Props only: the page owns the session, the
+ * line shown while a request is in flight, the error row and the message dock. Props only: the page owns the session, the
  * profile and the conversation, and nothing here reads storage, fetches or
  * navigates. The only state is the dock's draft text.
  *
@@ -26,12 +26,14 @@ export const CHAT_DOCK_ROW_REM = 3.5;
 // Space between the last thing in the conversation and the dock.
 export const CHAT_MESSAGES_GAP_REM = 0.5;
 // The messages area clears the whole dock by its own padding, so the end of
-// the conversation and the error row are never under the dock.
+// the conversation, the writing line and the error row are never under the
+// dock.
 export const CHAT_MESSAGES_BOTTOM_PADDING = `calc(${
   CHAT_DOCK_ROW_REM + CHAT_MESSAGES_GAP_REM
 }rem + ${BOTTOM_NAV_CLEARANCE})`;
 
-const FOCUS_RING =
+// The keyboard focus ring every control on the chat screens uses.
+export const CHAT_FOCUS_RING =
   "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-ink";
 
 function formatContent(content: string): React.ReactNode {
@@ -63,10 +65,14 @@ export function ChatHeader() {
 export function ChatEmptyState({
   userName,
   prompts,
+  disabled,
   onPrompt,
 }: {
   userName: string;
   prompts: StarterPrompt[];
+  // True while a request is in flight: a press then would be dropped, so the
+  // rows say so instead.
+  disabled: boolean;
   onPrompt: (prompt: string) => void;
 }) {
   return (
@@ -82,8 +88,9 @@ export function ChatEmptyState({
           <li key={p.label}>
             <button
               type="button"
+              disabled={disabled}
               onClick={() => onPrompt(p.prompt)}
-              className={`w-full min-h-[44px] px-4 py-3 rounded-ui-lg bg-ui-surface text-left text-[15px] text-ui-ink ${FOCUS_RING}`}
+              className={`w-full min-h-[44px] px-4 py-3 rounded-ui-lg bg-ui-surface text-left text-[15px] text-ui-ink disabled:text-ui-muted ${CHAT_FOCUS_RING}`}
             >
               {p.label}
             </button>
@@ -96,11 +103,11 @@ export function ChatEmptyState({
 
 export function ChatMessageList({
   messages,
-  isLoading,
 }: {
   messages: ChatViewMessage[];
-  isLoading: boolean;
 }) {
+  // The speaker names end in a colon and a space so a screen reader does not
+  // run them into the first word of the message.
   return (
     <div className="pt-6 space-y-5">
       {messages.map((msg) =>
@@ -110,7 +117,7 @@ export function ChatMessageList({
               data-chat-role="user"
               className="max-w-[85%] px-4 py-3 rounded-ui-lg bg-ui-ink text-white text-[15px] leading-relaxed"
             >
-              <span className="sr-only">You</span>
+              <span className="sr-only">You: </span>
               {formatContent(msg.content)}
             </div>
           </div>
@@ -120,17 +127,21 @@ export function ChatMessageList({
             data-chat-role="assistant"
             className="text-[15px] leading-relaxed text-ui-ink"
           >
-            <span className="sr-only">Noor</span>
+            <span className="sr-only">Noor: </span>
             {formatContent(msg.content)}
           </div>
         )
       )}
-      {isLoading && (
-        <p role="status" className="text-[14px] text-ui-muted">
-          Noor is writing…
-        </p>
-      )}
     </div>
+  );
+}
+
+export function ChatWritingRow({ isLoading }: { isLoading: boolean }) {
+  if (!isLoading) return null;
+  return (
+    <p role="status" className="mt-5 text-[14px] text-ui-muted">
+      Noor is writing…
+    </p>
   );
 }
 
@@ -178,13 +189,13 @@ export function ChatComposer({
           onChange={(e) => setDraft(e.target.value)}
           placeholder="Ask about your money"
           aria-label="Message"
-          className={`flex-1 min-w-0 min-h-[44px] rounded-ui-sm bg-ui-surface px-3 text-[16px] text-ui-ink placeholder:text-ui-muted ${FOCUS_RING}`}
+          className={`flex-1 min-w-0 min-h-[44px] rounded-ui-sm bg-ui-surface px-3 text-[16px] text-ui-ink placeholder:text-ui-muted ${CHAT_FOCUS_RING}`}
         />
         <button
           type="submit"
           aria-label="Send"
           disabled={!canSend}
-          className={`w-11 h-11 flex-none flex items-center justify-center rounded-ui-lg ${FOCUS_RING} ${
+          className={`w-11 h-11 flex-none flex items-center justify-center rounded-ui-lg ${CHAT_FOCUS_RING} ${
             canSend ? "bg-ui-ink text-white" : "bg-ui-surface text-ui-muted"
           }`}
         >
@@ -232,11 +243,18 @@ export function ChatScreen({
       >
         <div className="max-w-lg mx-auto px-[22px]">
           {messages.length === 0 ? (
-            <ChatEmptyState userName={userName} prompts={prompts} onPrompt={onSend} />
+            <ChatEmptyState
+              userName={userName}
+              prompts={prompts}
+              disabled={isLoading}
+              onPrompt={onSend}
+            />
           ) : (
-            <ChatMessageList messages={messages} isLoading={isLoading} />
+            <ChatMessageList messages={messages} />
           )}
-          {/* Outside both branches: an error can stand while the list is empty. */}
+          {/* Outside both branches: a request in flight and an error can each
+              stand while the list is empty. */}
+          <ChatWritingRow isLoading={isLoading} />
           <ChatErrorRow error={error} />
           <div ref={endRef} />
         </div>
