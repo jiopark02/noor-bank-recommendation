@@ -608,21 +608,51 @@ export const ENGINE_SUMMARY_FIELDS = {
     status: { oneOf: ["computed", "unavailable"] },
     reason: "string|null",
     amountCents: "number|null",
-    // Both are null when the figure could not be computed. Of the totals, only
-    // the cash the figure starts from and the cushion it leaves in the account
-    // are read: the figure also sets money aside that the totals do not
-    // itemize, so the screens never list a breakdown that would not add up to
-    // it.
+    // What the figure keeps back for the horizon: amountCents is the cash
+    // less pending moves less this. null when the figure could not be
+    // computed.
+    keepCents: "number|null",
+    // All three are null when the figure could not be computed. The screens
+    // read only the horizon's end and rule and, of the totals, the cash the
+    // figure starts from and the cushion it leaves in the account. keepCents,
+    // the other totals, the horizon's start and length, and the cushion,
+    // essential and discretionary inputs are sent, but the screens do not
+    // read them yet.
     horizon: {
       orNull: {
+        from: "string",
         to: "string",
+        days: "number",
         rule: { oneOf: ["next_income_date", "end_of_calendar_month"] },
       },
     },
     totals: {
       orNull: {
         spendableCashCents: "number",
+        upcomingRecurringCents: "number",
+        reservedCreditCents: "number",
+        bufferCents: "number",
+        essentialCents: "number",
+        discretionaryCents: "number",
+        lastYearReserveCents: "number",
+        plannedExpensesCents: "number",
+        pendingMovesCents: "number",
         cushionFloorCents: "number",
+        nextCycleDeficitCents: "number",
+        detectedTransfersCents: "number",
+      },
+    },
+    // Only the aggregate inputs: no per-row list of the engine's inputs is
+    // sent. windowDays is null when no spending window was measured.
+    inputs: {
+      orNull: {
+        cushionFloor: {
+          cents: "number",
+          source: { oneOf: ["user", "default"] },
+          asOf: "string|null",
+        },
+        essential: { cents: "number", days: "number", windowDays: "number|null" },
+        discretionary: { cents: "number", days: "number", windowDays: "number|null" },
       },
     },
   },

@@ -70,8 +70,27 @@ function screenSummary(over: {
       status: "computed",
       reason: null,
       amountCents: 50000,
-      horizon: { to: "2026-11-30", rule: "end_of_calendar_month" },
-      totals: { spendableCashCents: 100000, cushionFloorCents: 75000 },
+      keepCents: 50000,
+      horizon: { from: "2026-11-18", to: "2026-11-30", days: 13, rule: "end_of_calendar_month" },
+      totals: {
+        spendableCashCents: 100000,
+        upcomingRecurringCents: 1500,
+        reservedCreditCents: 0,
+        bufferCents: 2000,
+        essentialCents: 6000,
+        discretionaryCents: 3000,
+        lastYearReserveCents: 0,
+        plannedExpensesCents: 0,
+        pendingMovesCents: 0,
+        cushionFloorCents: 75000,
+        nextCycleDeficitCents: 0,
+        detectedTransfersCents: 0,
+      },
+      inputs: {
+        cushionFloor: { cents: 75000, source: "default", asOf: null },
+        essential: { cents: 6000, days: 13, windowDays: 90 },
+        discretionary: { cents: 3000, days: 13, windowDays: 90 },
+      },
       ...over.safeToSpend,
     },
     recurring: { totalMonthlyCents: 1500, items: [], ...over.recurring },
@@ -86,8 +105,10 @@ function unavailable(reason: string, cashBalanceCents: number | null = null): Sc
       status: "unavailable",
       reason,
       amountCents: null,
+      keepCents: null,
       horizon: null,
       totals: null,
+      inputs: null,
     },
     cashBalanceCents,
   });
@@ -339,11 +360,39 @@ describe("recurring items", () => {
 });
 
 describe("the safe-to-spend field list", () => {
-  // Red if: uncoveredObligationsCents or an itemized total is listed again.
-  it("carries the figure, the cash it starts from and the cushion, not a breakdown", () => {
+  // Red if: uncoveredObligationsCents, assumptions or a per-row input is
+  // listed, or a total, a horizon field or an aggregate input is dropped.
+  it("carries the figure, what it keeps back, every total, the horizon and the aggregate inputs only", () => {
     const safe = SUMMARY_RESPONSE_FIELDS.summary.orNull.safeToSpend;
-    expect(Object.keys(safe).sort()).toEqual(["amountCents", "horizon", "reason", "status", "totals"]);
-    expect(Object.keys(safe.totals.orNull).sort()).toEqual(["cushionFloorCents", "spendableCashCents"]);
+    expect(Object.keys(safe).sort()).toEqual([
+      "amountCents",
+      "horizon",
+      "inputs",
+      "keepCents",
+      "reason",
+      "status",
+      "totals",
+    ]);
+    expect(Object.keys(safe.totals.orNull).sort()).toEqual([
+      "bufferCents",
+      "cushionFloorCents",
+      "detectedTransfersCents",
+      "discretionaryCents",
+      "essentialCents",
+      "lastYearReserveCents",
+      "nextCycleDeficitCents",
+      "pendingMovesCents",
+      "plannedExpensesCents",
+      "reservedCreditCents",
+      "spendableCashCents",
+      "upcomingRecurringCents",
+    ]);
+    expect(Object.keys(safe.horizon.orNull).sort()).toEqual(["days", "from", "rule", "to"]);
+    expect(Object.keys(safe.inputs.orNull).sort()).toEqual([
+      "cushionFloor",
+      "discretionary",
+      "essential",
+    ]);
   });
 });
 
@@ -605,13 +654,13 @@ describe("pickFields", () => {
     const source = JSON.parse(JSON.stringify(body(screenSummary()))) as Record<string, unknown>;
     source.inputHash = "abc";
     (source.summary as Record<string, unknown>).inputHash = "def";
-    ((source.summary as Record<string, Record<string, unknown>>).safeToSpend).keepCents = 1;
+    ((source.summary as Record<string, Record<string, unknown>>).safeToSpend).uncoveredObligationsCents = 1;
     const picked = pickFields(SUMMARY_RESPONSE_FIELDS, source);
     expect(picked.ok).toBe(true);
     if (!picked.ok) return;
     expect(picked.value).toEqual(body(screenSummary()));
     expect(JSON.stringify(picked.value)).not.toContain("inputHash");
-    expect(JSON.stringify(picked.value)).not.toContain("keepCents");
+    expect(JSON.stringify(picked.value)).not.toContain("uncoveredObligationsCents");
   });
 
   it("a value that does not fit is refused, not passed on", () => {

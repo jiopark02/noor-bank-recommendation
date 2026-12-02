@@ -366,8 +366,46 @@ describe("money screen: checked fields and the incomplete-period line", () => {
  * field read but not listed) is a type error, because the screens hold the
  * checked types.
  *
- * Mutation that turns this red: a field added to a list that no screen reads.
+ * Mutation that turns this red: a field added to a list that no screen reads,
+ * unless its path is in SENT_AHEAD_OF_SCREENS.
  */
+
+/*
+ * Fields sent ahead of the screen that will read them: what safe-to-spend
+ * keeps back, its itemized totals, the horizon's start and length, and its
+ * aggregate inputs.
+ * Exempt by full path, so the same name listed anywhere else is still
+ * checked. Every path here must be a listed field.
+ */
+const SENT_AHEAD_OF_SCREENS = [
+  "summary.safeToSpend.keepCents",
+  "summary.safeToSpend.horizon.from",
+  "summary.safeToSpend.horizon.days",
+  "summary.safeToSpend.totals.upcomingRecurringCents",
+  "summary.safeToSpend.totals.reservedCreditCents",
+  "summary.safeToSpend.totals.bufferCents",
+  "summary.safeToSpend.totals.essentialCents",
+  "summary.safeToSpend.totals.discretionaryCents",
+  "summary.safeToSpend.totals.lastYearReserveCents",
+  "summary.safeToSpend.totals.plannedExpensesCents",
+  "summary.safeToSpend.totals.pendingMovesCents",
+  "summary.safeToSpend.totals.nextCycleDeficitCents",
+  "summary.safeToSpend.totals.detectedTransfersCents",
+  "summary.safeToSpend.inputs",
+  "summary.safeToSpend.inputs.cushionFloor",
+  "summary.safeToSpend.inputs.cushionFloor.cents",
+  "summary.safeToSpend.inputs.cushionFloor.source",
+  "summary.safeToSpend.inputs.cushionFloor.asOf",
+  "summary.safeToSpend.inputs.essential",
+  "summary.safeToSpend.inputs.essential.cents",
+  "summary.safeToSpend.inputs.essential.days",
+  "summary.safeToSpend.inputs.essential.windowDays",
+  "summary.safeToSpend.inputs.discretionary",
+  "summary.safeToSpend.inputs.discretionary.cents",
+  "summary.safeToSpend.inputs.discretionary.days",
+  "summary.safeToSpend.inputs.discretionary.windowDays",
+];
+
 describe("the field lists name only fields that are read", () => {
   it("each listed field name is read somewhere", async () => {
     const { SUMMARY_RESPONSE_FIELDS, SUMMARY_TRANSACTIONS_FIELDS, SUMMARY_NEXT_ACTION_FIELDS } =
@@ -384,24 +422,37 @@ describe("the field lists name only fields that are read", () => {
       read("../../app/dashboard/page.tsx") +
       read("../../app/dashboard/dashboardView.ts");
 
-    const names = new Set<string>();
-    const walk = (node: unknown) => {
+    // Each listed name, with the paths it is listed at.
+    const names = new Map<string, string[]>();
+    const walk = (node: unknown, path: string[]) => {
       if (node === null || typeof node !== "object") return;
       for (const [key, child] of Object.entries(node as Record<string, unknown>)) {
         if (key === "oneOf") continue;
-        if (key !== "listOf" && key !== "orNull") names.add(key);
-        walk(child);
+        if (key === "listOf" || key === "orNull") {
+          walk(child, path);
+          continue;
+        }
+        const at = path.concat(key);
+        names.set(key, (names.get(key) ?? []).concat(at.join(".")));
+        walk(child, at);
       }
     };
-    walk(SUMMARY_RESPONSE_FIELDS);
-    walk(SUMMARY_TRANSACTIONS_FIELDS);
+    walk(SUMMARY_RESPONSE_FIELDS, []);
+    walk(SUMMARY_TRANSACTIONS_FIELDS, ["transactions"]);
     // The next step's fields sit under the summary's `nextAction`.
-    walk({ nextAction: SUMMARY_NEXT_ACTION_FIELDS });
+    walk({ nextAction: SUMMARY_NEXT_ACTION_FIELDS }, ["summary"]);
     expect(names.has("nextAction")).toBe(true);
     expect(names.has("pick")).toBe(true);
     expect(names.size).toBeGreaterThan(20);
 
-    const unread = Array.from(names).filter((n) => !new RegExp(`\\.${n}\\b`).test(readers));
+    const listedPaths = new Set(Array.from(names.values()).reduce((a, b) => a.concat(b), []));
+    expect(SENT_AHEAD_OF_SCREENS.filter((p) => !listedPaths.has(p))).toEqual([]);
+
+    const unread = Array.from(names.keys()).filter(
+      (n) =>
+        !new RegExp(`\\.${n}\\b`).test(readers) &&
+        !names.get(n)!.every((p) => SENT_AHEAD_OF_SCREENS.indexOf(p) >= 0)
+    );
     expect(unread).toEqual([]);
   });
 });
