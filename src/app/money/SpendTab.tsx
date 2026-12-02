@@ -2,7 +2,7 @@
 
 import {
   NOT_ENOUGH_HISTORY,
-  PLAN_DATA_PROBLEM_NOTE,
+  SPENDING_CHART_DATA_PROBLEM,
   SPENDING_CHART_NOTE,
   SPENDING_CHART_TITLE,
   type SpendingChart,
@@ -37,7 +37,7 @@ export default function SpendTab({ tab, chart }: { tab: TabView<SpendTabValue>; 
             <p className="mt-2 text-[15px] text-ui-ink">{NOT_ENOUGH_HISTORY}</p>
           )}
           {chart.kind === "data_problem" && (
-            <p className="mt-2 text-[15px] text-ui-ink">{PLAN_DATA_PROBLEM_NOTE}</p>
+            <p className="mt-2 text-[15px] text-ui-ink">{SPENDING_CHART_DATA_PROBLEM}</p>
           )}
         </section>
       )}

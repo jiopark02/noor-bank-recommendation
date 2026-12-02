@@ -58,6 +58,8 @@ export const FLOW_BLOCK_TITLE = "Money in and out";
 export const CUSHION_BLOCK_TITLE = "Savings cushion";
 export const SPENDING_CHART_TITLE = "Spending by month";
 export const SPENDING_CHART_NOTE = "Uncategorized spending isn't included.";
+/** In place of the spending chart when its months could not be used. */
+export const SPENDING_CHART_DATA_PROBLEM = "We couldn't work out your monthly spending from your bank data.";
 /** A month whose refunds were larger than its spending. */
 export const SPENDING_REFUNDS_EXCEEDED = "Refunds were more than spending";
 /**
@@ -751,7 +753,8 @@ export interface SpendingRow {
  *   no_spending - there are months, but nothing above zero to draw: `line`
  *                 in place of the chart
  *   data_problem       - the months could not be used, or there are no
- *                        insights: PLAN_DATA_PROBLEM_NOTE in place of the chart
+ *                        insights: SPENDING_CHART_DATA_PROBLEM in place of
+ *                        the chart
  *   not_enough_history - NOT_ENOUGH_HISTORY in place of the chart
  *   hidden             - the months do not apply: nothing is drawn
  */

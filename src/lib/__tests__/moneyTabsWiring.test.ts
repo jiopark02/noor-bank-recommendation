@@ -138,7 +138,7 @@ describe("the money screen's tabs", () => {
     const spend = TAB_FILES[2][1];
     const section = spend.slice(spend.indexOf('{chart.kind !== "hidden" && ('), spend.indexOf("Recurring charges"));
     expect(section).toContain("{SPENDING_CHART_TITLE}");
-    expect(section).toMatch(/\{chart\.kind === "data_problem" && \(\s*<p[^>]*>\{PLAN_DATA_PROBLEM_NOTE\}<\/p>\s*\)\}/);
+    expect(section).toMatch(/\{chart\.kind === "data_problem" && \(\s*<p[^>]*>\{SPENDING_CHART_DATA_PROBLEM\}<\/p>\s*\)\}/);
     // The section opens for every kind but hidden.
     expect(spend.split('{chart.kind !== "hidden" && (').length - 1).toBe(1);
   });
