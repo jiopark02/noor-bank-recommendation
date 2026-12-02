@@ -4,9 +4,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it, expect } from "vitest";
 import {
+  CHAT_COLUMN_WIDTH,
   CHAT_DOCK_ROW_REM,
   CHAT_MESSAGES_BOTTOM_PADDING,
   CHAT_MESSAGES_GAP_REM,
+  CHAT_USER_BUBBLE_WIDTH,
   ChatScreen,
   type ChatScreenProps,
   type ChatViewMessage,
@@ -40,6 +42,9 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
  *   any text but the input at 16px, or the input under 16px          -> S12
  *   the writing line moved inside one of the two branches, or the
  *     prompt rows left pressable while a request is in flight        -> S13
+ *   the header, the conversation or the dock given a width of its
+ *     own, or the shared width set to anything but max-w-3xl         -> S14
+ *   the user's bubble without its 32rem ceiling or its 85% share     -> S14b
  */
 
 const PROMPTS = [
@@ -363,6 +368,37 @@ describe("S11 the messages area clears the whole dock", () => {
     expect(topPadding).toBe(12);
     expect(inputHeight).toBe(44);
     expect(CHAT_DOCK_ROW_REM * 16).toBeGreaterThanOrEqual(topPadding + inputHeight);
+  });
+});
+
+describe("S14 the header, the conversation and the dock share one width", () => {
+  /** Every max-w-* class on the tag. */
+  function maxWidths(tag: string): string[] {
+    return classOf(tag).split(/\s+/).filter((c) => c.startsWith("max-w-"));
+  }
+
+  it("the shared width is max-w-3xl", () => {
+    expect(CHAT_COLUMN_WIDTH).toBe("max-w-3xl");
+  });
+
+  it.each([
+    ["empty", EMPTY],
+    ["conversation", TALK],
+  ])("each of the three carries it and no other width (%s)", (_state, html) => {
+    const header = /<header\b[^>]*>\s*(<div\b[^>]*>)/.exec(html)?.[1] ?? "";
+    const area = elementWith(html, "data-chat-messages");
+    const messages = tags(area.slice(openingTag(area).length), "div")[0] ?? "";
+    const dock = tags(elementWith(html, "data-chat-dock"), "form")[0] ?? "";
+    for (const tag of [header, messages, dock]) {
+      expect(tag).not.toBe("");
+      expect(maxWidths(tag)).toEqual([CHAT_COLUMN_WIDTH]);
+    }
+  });
+
+  it("S14b the user's bubble takes 85% of the column, up to 32rem", () => {
+    expect(CHAT_USER_BUBBLE_WIDTH).toBe("max-w-[min(85%,32rem)]");
+    const user = openingTag(elementWith(TALK, 'data-chat-role="user"'));
+    expect(maxWidths(user)).toEqual([CHAT_USER_BUBBLE_WIDTH]);
   });
 });
 

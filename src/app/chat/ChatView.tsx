@@ -7,9 +7,10 @@ import { STARTER_PROMPT_LIMIT, type StarterPrompt } from "@/lib/chatStarterPromp
 
 /**
  * The chat screen as drawn: header, starter prompts or the conversation, the
- * line shown while a request is in flight, the error row and the message dock. Props only: the page owns the session, the
- * profile and the conversation, and nothing here reads storage, fetches or
- * navigates. The only state is the dock's draft text.
+ * line shown while a request is in flight, the error row and the message
+ * dock. Props only: the page owns the session, the profile and the
+ * conversation, and nothing here reads storage, fetches or navigates. The
+ * only state is the dock's draft text.
  *
  * Kept under src/app so Tailwind sees its class names.
  */
@@ -31,6 +32,16 @@ export const CHAT_MESSAGES_GAP_REM = 0.5;
 export const CHAT_MESSAGES_BOTTOM_PADDING = `calc(${
   CHAT_DOCK_ROW_REM + CHAT_MESSAGES_GAP_REM
 }rem + ${BOTTOM_NAV_CLEARANCE})`;
+
+// The widest the header, the conversation and the dock grow, one value for
+// all three so their edges line up on a wide window. Below it they take the
+// window's width.
+export const CHAT_COLUMN_WIDTH = "max-w-3xl";
+
+// The user's bubble takes at most 85% of the column, and never more than
+// 32rem, so a long message keeps a readable line in a wide column. On a
+// window narrower than about 646px the 85% is the smaller of the two.
+export const CHAT_USER_BUBBLE_WIDTH = "max-w-[min(85%,32rem)]";
 
 // The keyboard focus ring every control on the chat screens uses.
 export const CHAT_FOCUS_RING =
@@ -55,7 +66,7 @@ function formatContent(content: string): React.ReactNode {
 export function ChatHeader() {
   return (
     <header className="fixed top-0 inset-x-0 z-30 h-16 bg-white border-b border-ui-line">
-      <div className="max-w-lg mx-auto h-full px-[22px] flex items-center">
+      <div className={`${CHAT_COLUMN_WIDTH} mx-auto h-full px-[22px] flex items-center`}>
         <h1 className="font-display text-[30px] text-ui-ink">Noor AI</h1>
       </div>
     </header>
@@ -115,7 +126,7 @@ export function ChatMessageList({
           <div key={msg.id} className="flex justify-end">
             <div
               data-chat-role="user"
-              className="max-w-[85%] px-4 py-3 rounded-ui-lg bg-ui-ink text-white text-[15px] leading-relaxed"
+              className={`${CHAT_USER_BUBBLE_WIDTH} px-4 py-3 rounded-ui-lg bg-ui-ink text-white text-[15px] leading-relaxed`}
             >
               <span className="sr-only">You: </span>
               {formatContent(msg.content)}
@@ -175,7 +186,7 @@ export function ChatComposer({
       style={{ paddingBottom: BOTTOM_NAV_CLEARANCE }}
     >
       <form
-        className="max-w-lg mx-auto pt-3 px-[22px] flex items-center gap-2"
+        className={`${CHAT_COLUMN_WIDTH} mx-auto pt-3 px-[22px] flex items-center gap-2`}
         onSubmit={(e) => {
           e.preventDefault();
           if (!canSend) return;
@@ -241,7 +252,7 @@ export function ChatScreen({
         className="pt-16"
         style={{ paddingBottom: CHAT_MESSAGES_BOTTOM_PADDING }}
       >
-        <div className="max-w-lg mx-auto px-[22px]">
+        <div className={`${CHAT_COLUMN_WIDTH} mx-auto px-[22px]`}>
           {messages.length === 0 ? (
             <ChatEmptyState
               userName={userName}
