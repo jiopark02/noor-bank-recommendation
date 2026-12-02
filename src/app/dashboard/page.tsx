@@ -389,6 +389,7 @@ export default function HomePage() {
   return (
     <PageLayout>
       <section className="flex flex-col gap-10 font-ui">
+        <h1 className="sr-only">Dashboard</h1>
         {money.kind === "ready" && (money.updated !== null || money.reconnect !== null) && (
           <div className="flex min-h-[44px] items-center gap-3 text-[13px] text-ui-muted">
             {money.updated !== null && <p>{money.updated}</p>}

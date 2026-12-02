@@ -288,6 +288,17 @@ describe("Reconnect sits once, on the update line, while a bank needs signing in
   });
 });
 
+// ---- the page heading -----------------------------------------------------------
+
+// Mutation: the heading removed, or a second one added to the page's body.
+describe("the dashboard body has one heading for screen readers", () => {
+  it("one h1, Dashboard, drawn for screen readers only", () => {
+    const body = PAGE.slice(PAGE.indexOf("<PageLayout>"), PAGE.indexOf("</PageLayout>"));
+    expect(body.match(/<h1\b/g) ?? []).toHaveLength(1);
+    expect(body).toContain('<h1 className="sr-only">Dashboard</h1>');
+  });
+});
+
 // ---- the update line ------------------------------------------------------------
 
 /*
