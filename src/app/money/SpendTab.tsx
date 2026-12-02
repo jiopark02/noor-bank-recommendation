@@ -2,6 +2,7 @@
 
 import {
   NOT_ENOUGH_HISTORY,
+  PLAN_DATA_PROBLEM_NOTE,
   SPENDING_CHART_NOTE,
   SPENDING_CHART_TITLE,
   type SpendingChart,
@@ -22,7 +23,7 @@ export default function SpendTab({ tab, chart }: { tab: TabView<SpendTabValue>; 
 
   return (
     <div className="font-ui">
-      {(chart.kind === "rows" || chart.kind === "not_enough_history" || chart.kind === "no_spending") && (
+      {chart.kind !== "hidden" && (
         <section className="mt-6">
           <h2 className="font-display text-[20px] text-ui-ink">{SPENDING_CHART_TITLE}</h2>
           {chart.kind === "rows" && (
@@ -34,6 +35,9 @@ export default function SpendTab({ tab, chart }: { tab: TabView<SpendTabValue>; 
           {chart.kind === "no_spending" && <p className="mt-2 text-[15px] text-ui-ink">{chart.line}</p>}
           {chart.kind === "not_enough_history" && (
             <p className="mt-2 text-[15px] text-ui-ink">{NOT_ENOUGH_HISTORY}</p>
+          )}
+          {chart.kind === "data_problem" && (
+            <p className="mt-2 text-[15px] text-ui-ink">{PLAN_DATA_PROBLEM_NOTE}</p>
           )}
         </section>
       )}

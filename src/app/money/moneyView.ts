@@ -395,8 +395,8 @@ export function spendTab(
 /**
  * The monthly spending chart at the top of the spend tab: the plan screen's
  * chart (planSpendingChart) over the same insights, unchanged. The tab draws
- * it only with rows, or with the sentence that there is not enough history
- * yet; any other kind draws nothing.
+ * every kind under its title (the bars, or one sentence in their place)
+ * except hidden, which draws nothing.
  */
 export function spendChart(insights: ScreenInsights | null): SpendingChart {
   return planSpendingChart(insights);

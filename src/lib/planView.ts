@@ -748,6 +748,10 @@ export interface SpendingRow {
  *                 (the latest)
  *   no_spending - there are months, but nothing above zero to draw: `line`
  *                 in place of the chart
+ *   data_problem       - the months could not be used, or there are no
+ *                        insights: PLAN_DATA_PROBLEM_NOTE in place of the chart
+ *   not_enough_history - NOT_ENOUGH_HISTORY in place of the chart
+ *   hidden             - the months do not apply: nothing is drawn
  */
 export type SpendingChart =
   | { kind: "rows"; rows: SpendingRow[]; selected: string }

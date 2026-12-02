@@ -132,6 +132,17 @@ describe("the money screen's tabs", () => {
     expect(TAB_FILES[6][1]).not.toMatch(/\.reduce\(|\bformat\w*\(/);
   });
 
+  // Mutation: the data-problem branch removed from the spend tab, so a chart
+  // that could not be used leaves its title alone or the tab silent.
+  it("a chart that could not be used draws its title and the data-problem sentence; hidden draws nothing", () => {
+    const spend = TAB_FILES[2][1];
+    const section = spend.slice(spend.indexOf('{chart.kind !== "hidden" && ('), spend.indexOf("Recurring charges"));
+    expect(section).toContain("{SPENDING_CHART_TITLE}");
+    expect(section).toMatch(/\{chart\.kind === "data_problem" && \(\s*<p[^>]*>\{PLAN_DATA_PROBLEM_NOTE\}<\/p>\s*\)\}/);
+    // The section opens for every kind but hidden.
+    expect(spend.split('{chart.kind !== "hidden" && (').length - 1).toBe(1);
+  });
+
   // T16 — mutations: the months drawn as anything but buttons, the chosen
   // month not marked pressed, a target below 44px, a second piece of state,
   // the detail or totals worked out here, or a minus sign written here.
