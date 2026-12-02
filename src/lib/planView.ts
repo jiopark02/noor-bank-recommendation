@@ -64,8 +64,13 @@ export const SPENDING_REFUNDS_EXCEEDED = "Refunds were more than spending";
 export const SPENDING_REFUNDS_MATCHED = "Refunds matched spending";
 /** A month with nothing spent and nothing refunded. */
 export const SPENDING_NONE = "No spending";
-/** Every month shown has nothing above zero to draw. */
-export const SPENDING_NOTHING_TO_CHART = "No spending to chart for these months.";
+/** Every series of every month shown is zero, so there is no bar to draw. */
+export const SPENDING_NONE_IN_MONTHS = "No spending in these months.";
+/**
+ * No month shown has a series above zero, but some series is below zero:
+ * refunds were larger than the spending they came with.
+ */
+export const SPENDING_REFUNDS_EXCEEDED_IN_MONTHS = "Refunds were more than spending in these months.";
 
 export const CASH_LABEL = "Cash";
 export const INVESTMENTS_LABEL = "Investments";
@@ -785,6 +790,7 @@ export function planSpendingChart(insights: ScreenInsights | null): SpendingChar
   // zero. A series below zero is refunds larger than spending; it is not
   // drawn and does not shorten the month's other series.
   let scale = 0;
+  let anyNotZero = false;
   const totals = latest.map((row) => {
     let total = 0;
     let drawn = 0;
@@ -792,11 +798,17 @@ export function planSpendingChart(insights: ScreenInsights | null): SpendingChar
       const cents = row[SPENDING_SERIES[i].key];
       total += cents;
       if (cents > 0) drawn += cents;
+      if (cents !== 0) anyNotZero = true;
     }
     scale = Math.max(scale, drawn);
     return total;
   });
-  if (scale <= 0) return { kind: "no_spending", line: SPENDING_NOTHING_TO_CHART };
+  if (scale <= 0) {
+    return {
+      kind: "no_spending",
+      line: anyNotZero ? SPENDING_REFUNDS_EXCEEDED_IN_MONTHS : SPENDING_NONE_IN_MONTHS,
+    };
+  }
 
   const rows = latest.map((row, index): SpendingRow => {
     const label = formatMonth(row.month);

@@ -11,8 +11,9 @@ import {
   NOT_ENOUGH_HISTORY,
   PLAN_DATA_PROBLEM_NOTE,
   SPENDING_NONE,
-  SPENDING_NOTHING_TO_CHART,
+  SPENDING_NONE_IN_MONTHS,
   SPENDING_REFUNDS_EXCEEDED,
+  SPENDING_REFUNDS_EXCEEDED_IN_MONTHS,
   SPENDING_REFUNDS_MATCHED,
   cushionSentence,
   netWorthComposition,
@@ -758,13 +759,21 @@ describe("planSpendingChart with refunds larger than spending", () => {
     expect(zero.rows[1].detail).toEqual([]);
   });
 
-  // Mutation: the branch for nothing to draw is removed.
-  it("T32: months with nothing above zero give one sentence in place of the chart", () => {
-    const nothing: Month[] = [
+  // Mutations: the branch for nothing to draw is removed; the two sentences
+  // swapped; one sentence for both cases.
+  it("T32: months with nothing above zero give one sentence in place of the chart, by why", () => {
+    const refunds: Month[] = [
       { month: "2026-09", essentialCents: 0, lumpyCents: 0, discretionaryCents: -2000, debtPaymentsCents: 0 },
       { month: "2026-10", essentialCents: 0, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
     ];
-    expect(chartOf(nothing)).toEqual({ kind: "no_spending", line: SPENDING_NOTHING_TO_CHART });
+    expect(chartOf(refunds)).toEqual({ kind: "no_spending", line: SPENDING_REFUNDS_EXCEEDED_IN_MONTHS });
+    expect(SPENDING_REFUNDS_EXCEEDED_IN_MONTHS).toBe("Refunds were more than spending in these months.");
+    const zero: Month[] = [
+      { month: "2026-09", essentialCents: 0, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
+      { month: "2026-10", essentialCents: 0, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
+    ];
+    expect(chartOf(zero)).toEqual({ kind: "no_spending", line: SPENDING_NONE_IN_MONTHS });
+    expect(SPENDING_NONE_IN_MONTHS).toBe("No spending in these months.");
   });
 
   // Mutation: the month chosen first is the oldest.
