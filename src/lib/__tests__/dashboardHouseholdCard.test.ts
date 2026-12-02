@@ -6,6 +6,7 @@ import type { SessionReadResult } from "../supabase-browser";
 import {
   HOUSEHOLD_CARD_FETCH_TIMEOUT_MS,
   householdCardView,
+  householdRowView,
   loadHouseholdCard,
   memberLineText,
   type HouseholdHttp,
@@ -124,6 +125,69 @@ describe("dashboard household card: what it shows", () => {
   it("T-D1 a 500 carrying a household-shaped body is unavailable through the card's load too", async () => {
     const http: HouseholdHttp = async () => ({ status: 500, json: HOUSEHOLD_BODY });
     expect(await loadHouseholdCard(async () => SESSION, http)).toEqual({ kind: "unavailable" });
+  });
+});
+
+/*
+ * T9. The household row says who is in the household and links to the
+ * household screen; the actions there and their requests are unchanged.
+ *
+ * Mutations that turn this block red:
+ *   - the row's link going anywhere but the household screen
+ *   - a pending invite shown without its address, or the invite button kept
+ *     while one is pending
+ *   - the card loading anything but through loadHouseholdCard, or SharePrompt
+ *     and SharedAccounts mounted for a one-person household
+ *   - a middle dot, a pill or the old card frame back on the row
+ */
+describe("T9: the household row", () => {
+  it("alone: add your partner, with Invite; with an open invite, the invite and Manage", () => {
+    const alone = householdRowView(householdCardView(view([SELF_OWNER])));
+    expect(alone).toEqual({
+      kind: "alone",
+      line: "Add your partner",
+      link: { href: "/settings/household", label: "Invite" },
+      pending: null,
+    });
+    const pending = householdRowView(householdCardView(view([SELF_OWNER], INVITE)));
+    expect(pending).toEqual({
+      kind: "alone",
+      line: "Add your partner",
+      link: { href: "/settings/household", label: "Manage" },
+      pending: { line: "Invite pending for invitee@example.test", expiresAt: INVITE.expiresAt },
+    });
+  });
+
+  it("two people: the other member by first name, with Manage", () => {
+    expect(householdRowView(householdCardView(view([SELF_OWNER, OTHER_MEMBER])))).toEqual({
+      kind: "pair",
+      line: "You and Alex",
+      link: { href: "/settings/household", label: "Manage" },
+    });
+    const unnamed = householdRowView(householdCardView(view([SELF_OWNER, { ...OTHER_MEMBER, firstName: null }])));
+    expect(unnamed.kind === "pair" && unnamed.line).toBe("You and your partner");
+  });
+
+  it("loading and unavailable say so, and nothing the row says has a middle dot or an amount", () => {
+    expect(householdRowView({ kind: "loading" })).toEqual({ kind: "loading", line: "Loading your household…" });
+    expect(householdRowView({ kind: "unavailable" })).toEqual({
+      kind: "unavailable",
+      line: "We couldn't load your household right now.",
+    });
+    for (const v of [view([SELF_OWNER]), view([SELF_OWNER], INVITE), view([SELF_OWNER, OTHER_MEMBER])]) {
+      expect(JSON.stringify(householdRowView(householdCardView(v)))).not.toMatch(/·|\$/);
+    }
+  });
+
+  it("the card keeps its load and its two parts, and draws no frame, pill or middle dot", () => {
+    const CARD = code(read("../../app/dashboard/HouseholdCard.tsx"));
+    expect(CARD.split("loadHouseholdCard(").length - 1).toBe(1);
+    expect(CARD.split("<SharePrompt refreshKey={0} />").length - 1).toBe(1);
+    expect(CARD.split("<SharedAccounts />").length - 1).toBe(1);
+    expect(CARD.match(/\{!view\.showInviteLink && \(/g) ?? []).toHaveLength(2);
+    expect(CARD).toContain("const row = householdRowView(view);");
+    expect(CARD).not.toMatch(/noor-card|rounded-full|·|text-gray-|text-black|font-semibold/);
+    expect(CARD).not.toMatch(/onClick|<button\b|<form\b/);
   });
 });
 

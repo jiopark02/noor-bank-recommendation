@@ -201,7 +201,25 @@ export type SharedAccountsView =
   | { kind: "loading" }
   | { kind: "nothing" }
   | { kind: "unavailable"; text: string }
-  | { kind: "list"; title: string; owners: SharedOwnerLine[] };
+  | { kind: "list"; title: string; folded: string; owners: SharedOwnerLine[] };
+
+/**
+ * The one line the list folds into: how many accounts are shared, or how
+ * many banks when none of them shows an account. It names no amount.
+ */
+function foldedLine(owners: SharedOwnerLine[]): string {
+  let accounts = 0;
+  let banks = 0;
+  for (const owner of owners) {
+    for (const bank of owner.banks) {
+      banks++;
+      accounts += bank.accounts.length;
+    }
+  }
+  return accounts > 0
+    ? HOUSEHOLD_UI.sharedAccountsFolded(accounts, "account")
+    : HOUSEHOLD_UI.sharedAccountsFolded(banks, "bank");
+}
 
 function nonBlank(value: string | null): string | null {
   return value !== null && value.trim() !== "" ? value.trim() : null;
@@ -217,7 +235,7 @@ function kindLabel(account: SharedAccount): string {
 /** The kind, and the last four digits when a non-blank mask is given. */
 function detailText(account: SharedAccount): string {
   const mask = nonBlank(account.mask);
-  return mask === null ? kindLabel(account) : `${kindLabel(account)} · ****${mask}`;
+  return mask === null ? kindLabel(account) : `${kindLabel(account)}, ****${mask}`;
 }
 
 /**
@@ -241,10 +259,7 @@ export function sharedAccountsView(owners: SharedOwner[] | null): SharedAccounts
     return { kind: "unavailable", text: HOUSEHOLD_UI.sharedAccountsUnavailable };
   }
   if (owners.length === 0) return { kind: "nothing" };
-  return {
-    kind: "list",
-    title: HOUSEHOLD_UI.sharedAccountsTitle,
-    owners: owners.map((owner, o) => ({
+  const lines: SharedOwnerLine[] = owners.map((owner, o) => ({
       key: `o${o}`,
       owner: HOUSEHOLD_UI.sharedAccountsFrom(owner.firstName),
       banks: owner.connections.map((connection, b) => ({
@@ -268,6 +283,11 @@ export function sharedAccountsView(owners: SharedOwner[] | null): SharedAccounts
             }))
           : [],
       })),
-    })),
+    }));
+  return {
+    kind: "list",
+    title: HOUSEHOLD_UI.sharedAccountsTitle,
+    folded: foldedLine(lines),
+    owners: lines,
   };
 }

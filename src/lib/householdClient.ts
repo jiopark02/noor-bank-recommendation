@@ -268,6 +268,61 @@ export function householdCardView(outcome: HouseholdOutcome): HouseholdCardView 
   };
 }
 
+/** Where every household action on the dashboard is taken: the household screen. */
+export const HOUSEHOLD_SCREEN_HREF = "/settings/household";
+
+/**
+ * The dashboard's household row, from the card's view. It only lays out
+ * words and one link to the household screen, where inviting and leaving
+ * happen; it decides nothing the card's load did not.
+ *   loading, unavailable - draw `line`
+ *   alone - draw `line` and `link`; `pending`, when not null, is the open
+ *           invite under it, and the link then manages it instead of inviting
+ *   pair  - draw `line` and `link`
+ */
+export type HouseholdRow =
+  | { kind: "loading"; line: string }
+  | { kind: "unavailable"; line: string }
+  | {
+      kind: "alone";
+      line: string;
+      link: { href: string; label: string };
+      pending: { line: string; expiresAt: string } | null;
+    }
+  | { kind: "pair"; line: string; link: { href: string; label: string } };
+
+export function householdRowView(view: HouseholdCardView): HouseholdRow {
+  if (view.kind === "loading") return { kind: "loading", line: HOUSEHOLD_UI.loading };
+  if (view.kind === "unavailable") return { kind: "unavailable", line: HOUSEHOLD_UI.cardUnavailable };
+  if (view.showInviteLink) {
+    const pending =
+      view.invite === null
+        ? null
+        : { line: `${HOUSEHOLD_UI.pendingPrefix} ${view.invite.email}`, expiresAt: view.invite.expiresAt };
+    return {
+      kind: "alone",
+      line: HOUSEHOLD_UI.cardAddPartner,
+      link: {
+        href: HOUSEHOLD_SCREEN_HREF,
+        label: pending === null ? HOUSEHOLD_UI.cardInviteButton : HOUSEHOLD_UI.cardManage,
+      },
+      pending,
+    };
+  }
+  let other: MemberLine | null = null;
+  for (const member of view.members) {
+    if (!member.self) {
+      other = member;
+      break;
+    }
+  }
+  return {
+    kind: "pair",
+    line: HOUSEHOLD_UI.cardPair(other === null ? null : other.firstName),
+    link: { href: HOUSEHOLD_SCREEN_HREF, label: HOUSEHOLD_UI.cardManage },
+  };
+}
+
 /**
  * Reads the session and the household for the card, under one time limit.
  * When the limit passes first, the request is aborted and the answer is

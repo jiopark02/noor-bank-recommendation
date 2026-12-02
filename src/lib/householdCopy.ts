@@ -73,6 +73,10 @@ export const HOUSEHOLD_UI = {
   loading: "Loading your household…",
   cardUnavailable: "We couldn't load your household right now.",
   cardInvite: "Invite someone",
+  cardAddPartner: "Add your partner",
+  cardInviteButton: "Invite",
+  cardManage: "Manage",
+  cardPair: (name: string | null) => `You and ${name ?? "your partner"}`,
   alone: "You're the only person in your household.",
   explainer: "A household is two people at most. The Manager can invite one other person.",
   you: "You",
@@ -140,6 +144,9 @@ export const HOUSEHOLD_UI = {
   stopSharing: "Stop sharing",
 
   sharedAccountsTitle: "Shared with you",
+  /** The folded list's one line: how many accounts, or banks when none has an account, and no amount. */
+  sharedAccountsFolded: (count: number, unit: "account" | "bank") =>
+    `${count} ${unit}${count === 1 ? "" : "s"} shared with you`,
   sharedAccountsFrom: (name: string | null) =>
     `From ${name ?? "the other person in your household"}`,
   sharedAccountsUnnamedBank: "Bank",

@@ -54,7 +54,7 @@ describe("shared accounts wiring", () => {
 
   it("F5 the list renders the sentence for a bank that was read and has no account", () => {
     expect(LIST).toContain(
-      "{bank.empty !== null && (\n                <p className=\"text-sm text-gray-500\">{bank.empty}</p>\n              )}"
+      "{bank.empty !== null && (\n                  <p className=\"text-[14px] text-ui-muted\">{bank.empty}</p>\n                )}"
     );
   });
 });

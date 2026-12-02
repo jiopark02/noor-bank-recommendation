@@ -8,27 +8,27 @@ import { readSession } from "@/lib/supabase-browser";
 import { HOUSEHOLD_UI } from "@/lib/householdCopy";
 import {
   browserHouseholdHttp,
+  householdRowView,
   loadHouseholdCard,
-  memberKey,
-  memberLineText,
   type HouseholdCardView,
 } from "@/lib/householdClient";
 
 /**
- * The dashboard's household card: who is in the caller's household, the
- * Manager's open invite, and a way to the household screen when the caller
- * is on their own. It reads GET /api/household through loadHouseholdCard
- * (src/lib/householdClient.ts) and nothing else, holds its own state, and
- * takes no props, so its load, failure or delay reaches no other card. This
- * file shows no amounts itself, never signs anyone out, and writes nothing
- * to browser storage: a session that has ended shows the card as
- * unavailable, and the page decides about the session. Inside it, when the
- * household has two people, SharePrompt makes its own request to GET
- * /api/household/sharing and asks whether to share a bank with the other
- * member; it renders nothing until there is a question. SharedAccounts makes
- * its own request to GET /api/household/shared-accounts and lists the
- * accounts and balances the other member shares with the caller; it renders
- * nothing when nothing is shared.
+ * The dashboard's household row: who is in the caller's household, the
+ * Manager's open invite, and one link to the household screen, where
+ * inviting and leaving happen. It reads GET /api/household through
+ * loadHouseholdCard (src/lib/householdClient.ts) and nothing else, holds its
+ * own state, and takes no props, so its load, failure or delay reaches no
+ * other block. What the row says is householdRowView's. This file shows no
+ * amounts itself, never signs anyone out, and writes nothing to browser
+ * storage: a session that has ended shows the row as unavailable, and the
+ * page decides about the session. Inside it, when the household has two
+ * people, SharePrompt makes its own request to GET /api/household/sharing
+ * and asks whether to share a bank with the other member; it renders nothing
+ * until there is a question. SharedAccounts makes its own request to GET
+ * /api/household/shared-accounts and shows, folded into one line, the
+ * accounts the other member shares with the caller; it renders nothing when
+ * nothing is shared.
  */
 export default function HouseholdCard() {
   const [view, setView] = useState<HouseholdCardView>({ kind: "loading" });
@@ -46,49 +46,43 @@ export default function HouseholdCard() {
     };
   }, []);
 
-  return (
-    <div className="noor-card p-6 w-full">
-      <h2 className="text-2xl font-semibold text-black">{HOUSEHOLD_UI.title}</h2>
+  const row = householdRowView(view);
 
-      {view.kind === "loading" && (
-        <p role="status" className="mt-3 text-sm text-gray-500">
-          {HOUSEHOLD_UI.loading}
+  return (
+    <div className="w-full font-ui">
+      {(row.kind === "loading" || row.kind === "unavailable") && (
+        <p role={row.kind === "loading" ? "status" : undefined} className="text-[15px] text-ui-muted">
+          {row.line}
         </p>
       )}
 
-      {view.kind === "unavailable" && (
-        <p className="mt-3 text-sm text-gray-500">{HOUSEHOLD_UI.cardUnavailable}</p>
+      {(row.kind === "alone" || row.kind === "pair") && (
+        <div className="flex min-h-[44px] items-center justify-between gap-3">
+          <p className="text-[15px] text-ui-ink">{row.line}</p>
+          <Link
+            href={row.link.href}
+            className={
+              row.kind === "alone" && row.pending === null
+                ? "inline-flex min-h-[44px] shrink-0 items-center rounded-ui-lg bg-ui-ink px-4 text-[15px] text-white"
+                : "inline-flex min-h-[44px] shrink-0 items-center text-[15px] text-ui-ink underline underline-offset-2"
+            }
+          >
+            {row.link.label}
+          </Link>
+        </div>
+      )}
+
+      {row.kind === "alone" && row.pending !== null && (
+        <div className="mt-1">
+          <p className="text-[14px] text-ui-ink">{row.pending.line}</p>
+          <p className="text-[13px] text-ui-muted">
+            {HOUSEHOLD_UI.expiresPrefix} {new Date(row.pending.expiresAt).toLocaleString()}
+          </p>
+        </div>
       )}
 
       {view.kind === "ready" && (
-        <div className="mt-3">
-          {view.members.map((member, i) => (
-            <p key={memberKey(view.members, i)} className="text-sm text-black py-0.5">
-              {memberLineText(member)}
-            </p>
-          ))}
-
-          {view.invite && (
-            <div className="mt-3">
-              <p className="text-sm text-black">
-                {HOUSEHOLD_UI.pendingPrefix} {view.invite.email}
-              </p>
-              <p className="text-xs text-gray-500 mt-0.5">
-                {HOUSEHOLD_UI.expiresPrefix}{" "}
-                {new Date(view.invite.expiresAt).toLocaleString()}
-              </p>
-            </div>
-          )}
-
-          {view.showInviteLink && (
-            <Link
-              href="/settings/household"
-              className="mt-4 inline-flex items-center rounded-full px-5 py-2.5 text-sm font-medium border-[1.5px] border-black text-black bg-white hover:bg-black hover:text-white transition-colors"
-            >
-              {HOUSEHOLD_UI.cardInvite}
-            </Link>
-          )}
-
+        <>
           {!view.showInviteLink && (
             <div className="mt-4">
               <SharePrompt refreshKey={0} />
@@ -100,7 +94,7 @@ export default function HouseholdCard() {
               <SharedAccounts />
             </div>
           )}
-        </div>
+        </>
       )}
     </div>
   );
