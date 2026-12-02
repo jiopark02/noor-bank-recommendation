@@ -171,6 +171,8 @@ export type PlanNetWorth =
       ownCents: number;
       oweCents: number;
       netCents: number;
+      /** Whether any counted account is of each kind, so a kind with none draws no line. */
+      held: { cash: boolean; investments: boolean; creditCards: boolean; loans: boolean };
       notCounted: NotCounted[];
     }
   | {
@@ -337,15 +339,26 @@ export function planNetWorth(
   let investmentsCents = 0;
   let overdrawnCents = 0;
   let loansCents = 0;
+  const held = { cash: false, investments: false, creditCards: false, loans: false };
+  for (let i = 0; i < counted.length; i++) {
+    if (counted[i].type === "credit") held.creditCards = true;
+  }
   for (let i = 0; i < others.length; i++) {
     const a = others[i];
     const cents = a.currentCents as number;
     const kind = planAccountKind(a);
     if (!("counted" in kind)) continue;
-    if (kind.counted === "cash") cashCents += cents;
-    else if (kind.counted === "overdrawn") overdrawnCents += -cents;
-    else if (kind.counted === "loans") loansCents += cents;
-    else if (kind.counted === "investments") investmentsCents += cents;
+    if (kind.counted === "cash") {
+      cashCents += cents;
+      held.cash = true;
+    } else if (kind.counted === "overdrawn") overdrawnCents += -cents;
+    else if (kind.counted === "loans") {
+      loansCents += cents;
+      held.loans = true;
+    } else if (kind.counted === "investments") {
+      investmentsCents += cents;
+      held.investments = true;
+    }
   }
   const ownCents = cashCents + investmentsCents;
   const oweCents = creditCardsCents + loansCents + overdrawnCents;
@@ -359,6 +372,7 @@ export function planNetWorth(
     ownCents,
     oweCents,
     netCents: ownCents - oweCents,
+    held,
     notCounted,
   };
 }
@@ -415,8 +429,11 @@ export interface CompositionSide {
 }
 
 /**
- * The two sides under the sentence, each with its parts and its bar. The
- * overdrawn line is listed only when something is overdrawn.
+ * The two sides under the sentence, each with its parts and its bar. A kind
+ * is listed when an account of that kind is counted or its amount is not 0,
+ * so the parts still add up to their side; an account of that kind with a
+ * balance of $0.00 keeps its line. The overdrawn line is listed only when
+ * something is overdrawn.
  */
 export function netWorthComposition(
   total: Extract<PlanNetWorth, { kind: "total" }>
@@ -427,17 +444,24 @@ export function netWorthComposition(
     label,
     amount: formatCents(cents),
   });
-  const oweParts = [
-    part(CREDIT_CARDS_LABEL, total.creditCardsCents),
-    part(LOANS_LABEL, total.loansCents),
-  ];
+  const listed = (isHeld: boolean, cents: number) => isHeld || cents !== 0;
+  const ownParts: CompositionPart[] = [];
+  if (listed(total.held.cash, total.cashCents)) ownParts.push(part(CASH_LABEL, total.cashCents));
+  if (listed(total.held.investments, total.investmentsCents)) {
+    ownParts.push(part(INVESTMENTS_LABEL, total.investmentsCents));
+  }
+  const oweParts: CompositionPart[] = [];
+  if (listed(total.held.creditCards, total.creditCardsCents)) {
+    oweParts.push(part(CREDIT_CARDS_LABEL, total.creditCardsCents));
+  }
+  if (listed(total.held.loans, total.loansCents)) oweParts.push(part(LOANS_LABEL, total.loansCents));
   if (total.overdrawnCents > 0) oweParts.push(part(OVERDRAWN_LABEL, total.overdrawnCents));
   return {
     own: {
       heading: `You own ${formatCents(total.ownCents)}`,
       cents: total.ownCents,
       barPercent: bar(total.ownCents),
-      parts: [part(CASH_LABEL, total.cashCents), part(INVESTMENTS_LABEL, total.investmentsCents)],
+      parts: ownParts,
     },
     owe: {
       heading: `You owe ${formatCents(total.oweCents)}`,

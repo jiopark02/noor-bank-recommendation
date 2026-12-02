@@ -216,7 +216,14 @@ describe("planNetWorth", () => {
       const sides = netWorthComposition(r);
       expect(sides.own.heading).toBe(`You own ${formatCents(r.ownCents)}`);
       expect(sides.owe.heading).toBe(`You owe ${formatCents(r.oweCents)}`);
-      expect(sides.own.parts.map((p) => p.amount)).toEqual([formatCents(r.cashCents), formatCents(r.investmentsCents)]);
+      // A kind is listed when an account of that kind is counted or its amount is not zero.
+      const ownKinds: Array<[boolean, number]> = [
+        [r.held.cash, r.cashCents],
+        [r.held.investments, r.investmentsCents],
+      ];
+      expect(sides.own.parts.map((p) => p.amount)).toEqual(
+        ownKinds.filter(([held, cents]) => held || cents !== 0).map(([, cents]) => formatCents(cents))
+      );
     }
   });
 
@@ -334,9 +341,9 @@ describe("planNetWorth", () => {
     const r = total(totalFor([account({ accountId: "chk", currentCents: -5000 }), account({ accountId: "sav", subtype: "savings", currentCents: 100000 }), card("visa", 20000)]));
     expect(r).toMatchObject({ cashCents: 100000, overdrawnCents: 5000, ownCents: 100000, oweCents: 25000, netCents: 75000 });
     expect(netWorthSentence(r.netCents)).toBe("You own $750.00 more than you owe.");
+    // No loan account is counted and the loan amount is zero, so Loans is not listed.
     expect(netWorthComposition(r).owe.parts.map((p) => [p.label, p.amount])).toEqual([
       ["Credit cards", "$200.00"],
-      ["Loans", "$0.00"],
       ["Overdrawn accounts", "$50.00"],
     ]);
   });
