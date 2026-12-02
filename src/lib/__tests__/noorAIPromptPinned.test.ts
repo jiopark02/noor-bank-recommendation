@@ -61,22 +61,29 @@ describe("system prompt text is pinned", () => {
 
 /**
  * The system prompt module stays on the server: the chat route is the only
- * application file that imports a value from it, and the screen's starter
- * prompts live in their own module (chatStarterPrompts.ts).
+ * application file that imports a value from it or re-exports one, and the
+ * screen's starter prompts live in their own module (chatStarterPrompts.ts).
  *
  * Mutations that turn it red: the chat hook or page importing a value from
- * the prompt module again, or the starter prompts moving back into it.
- * A source probe: it reads comment-free text, so a dynamic import or a path
- * built at run time is not seen.
+ * the prompt module again, any other file re-exporting a value from it
+ * (`export { x } from`, `export * from`), or the starter prompts moving back
+ * into it. `import type` and `export type` are allowed. A source probe: it
+ * reads comment-free text, so a dynamic import or a path built at run time
+ * is not seen.
  */
 describe("the system prompt module is imported by the chat route only", () => {
-  const IMPORT_FROM_PROMPT =
-    /import\s+(?!type\s)[^;]*?from\s+["'](?:@\/lib\/|\.{1,2}\/(?:[\w.-]+\/)*)noorAIPrompt["']/;
+  const PROMPT_PATH = String.raw`["'](?:@\/lib\/|\.{1,2}\/(?:[\w.-]+\/)*)noorAIPrompt["']`;
+  const IMPORT_FROM_PROMPT = new RegExp(
+    String.raw`import\s+(?!type\s)[^;]*?from\s+` + PROMPT_PATH
+  );
+  const EXPORT_FROM_PROMPT = new RegExp(
+    String.raw`export\s+(?!type\s)(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\s+` + PROMPT_PATH
+  );
 
-  it("no other application file imports a value from it", () => {
+  it("no other application file imports or re-exports a value from it", () => {
     const found: string[] = [];
     codeBySourceFile().forEach((source, file) => {
-      if (IMPORT_FROM_PROMPT.test(source)) found.push(file);
+      if (IMPORT_FROM_PROMPT.test(source) || EXPORT_FROM_PROMPT.test(source)) found.push(file);
     });
     expect(found.sort()).toEqual(["app/api/chat/route.ts"]);
   });

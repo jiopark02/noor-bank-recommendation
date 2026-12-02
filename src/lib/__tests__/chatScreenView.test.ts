@@ -27,13 +27,16 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
  *   a badge, subtitle or button in the header                        -> S3
  *   more than four prompt rows, a prompt chip row in the dock, or the
  *     wordmark or the profile claim back                             -> S4
- *   the page or view going back through history or to the dashboard -> S5
+ *   the page or view going back through history (the router's or the
+ *     browser's) or to the dashboard                                 -> S5
  *   a button or input shorter than 44px                              -> S6
- *   a colour literal, a shadow, a gradient, a font stack, an off-token
- *     colour class or radius                                         -> S7
+ *   a colour literal, a shadow, a gradient, a font stack, a colour
+ *     class naming anything but a ui-* token, white or transparent,
+ *     or an off-token radius                                         -> S7
  *   the dock lifted off the bottom or without its white background   -> S8
  *   the error row moved inside one of the two branches               -> S10
- *   the messages area cleared by a class, or by less than the dock   -> S11, S11b
+ *   the messages area cleared by a class, by less than the dock's
+ *     row plus the gap, or with no gap                               -> S11, S11b
  *   any text but the input at 16px, or the input under 16px          -> S12
  *   the writing line moved inside one of the two branches, or the
  *     prompt rows left pressable while a request is in flight        -> S13
@@ -205,6 +208,7 @@ describe("S5 the chat never navigates back through history", () => {
     ["view", VIEW_SOURCE],
   ])("%s", (_name, source) => {
     expect(source).not.toMatch(/router\.back\(/);
+    expect(source).not.toMatch(/\bhistory\.(?:back|go)\s*\(/);
     expect(source).not.toMatch(/router\.replace\(\s*["']\/dashboard["']\s*\)/);
   });
 });
@@ -223,6 +227,31 @@ describe("S6 every control is at least 44px tall", () => {
 });
 
 describe("S7 the page and view use the design tokens only", () => {
+  // Colour utilities may name a ui-* token, white or transparent (text: a
+  // ui-* token or white). Every other class with one of these prefixes must
+  // be a width, a size, an alignment or a reset.
+  const COLOUR = String.raw`(?:ui-[A-Za-z]+|white|transparent)`;
+  const ALLOWED = [
+    new RegExp(`^bg-${COLOUR}$`),
+    new RegExp(`^border(?:-[trblxy])?-${COLOUR}$`),
+    /^border(?:-[trblxy])?(?:-\d+)?$/,
+    new RegExp(`^(?:ring|outline|fill|stroke)-${COLOUR}$`),
+    /^(?:ring|outline|stroke)-\d+$/,
+    /^(?:ring|outline)-offset-\d+$/,
+    /^outline-none$/,
+    /^text-(?:ui-[A-Za-z]+|white)$/,
+    /^text-(?:\[\d+(?:\.\d+)?(?:px|rem)\]|xs|sm|base|lg|xl|[2-9]xl)$/,
+    /^text-(?:left|center|right|justify|start|end)$/,
+  ];
+
+  /** Every class in the source with a colour-bearing prefix, variants removed. */
+  function colourPrefixed(source: string): string[] {
+    return source
+      .split(/[\s"'`{}$]+/)
+      .map((token) => token.replace(/^(?:[\w-]+:)+/, ""))
+      .filter((token) => /^(?:bg|border|ring|outline|fill|stroke|text)-/.test(token));
+  }
+
   it.each([
     ["page", PAGE_SOURCE],
     ["view", VIEW_SOURCE],
@@ -232,7 +261,11 @@ describe("S7 the page and view use the design tokens only", () => {
     expect(source).not.toMatch(/fontFamily/);
     expect(source).not.toMatch(/shadow/);
     expect(source).not.toMatch(/gradient/i);
-    expect(source).not.toMatch(/\b(text|bg|border)-(gray|red|black|slate|zinc|neutral)\b/);
+    const classes = colourPrefixed(source);
+    expect(classes).toContain("bg-ui-ink");
+    expect(classes).toContain("text-ui-ink");
+    const outside = classes.filter((c) => !ALLOWED.some((re) => re.test(c)));
+    expect(outside).toEqual([]);
     const radii = source.match(/\brounded-[\w-]+/g) ?? [];
     for (const radius of radii) {
       expect(["rounded-ui-lg", "rounded-ui-sm", "rounded-full"]).toContain(radius);
@@ -312,13 +345,16 @@ describe("S11 the messages area clears the whole dock", () => {
     const area = openingTag(elementWith(html, "data-chat-messages"));
     expect(area).not.toBe("");
     const padding = /padding-bottom:([^;"]*)/.exec(styleOf(area))?.[1] ?? "";
-    expect(padding).toContain(BOTTOM_NAV_CLEARANCE);
     expect(padding).toBe(CHAT_MESSAGES_BOTTOM_PADDING);
+    const parts = /^calc\(([\d.]+)rem \+ (.+)\)$/.exec(padding);
+    expect(parts).not.toBeNull();
+    expect(Number(parts?.[1])).toBe(CHAT_DOCK_ROW_REM + CHAT_MESSAGES_GAP_REM);
+    expect(parts?.[2]).toBe(BOTTOM_NAV_CLEARANCE);
     expect(classOf(area)).not.toMatch(/(^|\s)pb-/);
   });
 
-  it("S11b the padding above the clearance covers the dock's row", () => {
-    expect(CHAT_DOCK_ROW_REM + CHAT_MESSAGES_GAP_REM).toBeGreaterThanOrEqual(CHAT_DOCK_ROW_REM);
+  it("S11b the padding above the clearance covers the dock's row and a gap", () => {
+    expect(CHAT_MESSAGES_GAP_REM).toBeGreaterThan(0);
     const dock = elementWith(EMPTY, "data-chat-dock");
     const row = openingTag(/<form\b[\s\S]*$/.exec(dock)?.[0] ?? "");
     const topPadding = Number(/(?:^|\s)pt-(\d+)(?:\s|$)/.exec(classOf(row))?.[1] ?? NaN) * 4;
