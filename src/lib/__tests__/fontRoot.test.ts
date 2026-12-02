@@ -3,7 +3,8 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
 /**
- * Source probe: where the money and plan screens set their figures.
+ * Source probe: where the money and plan screens, the spending chart and the
+ * dashboard's household row set their figures.
  *
  * The UI face's tabular figures widen its comma and period to a digit's
  * width ("$43 , 200 . 00"), so no file of these screens sets tabular-nums or
@@ -36,6 +37,9 @@ const SCREEN_FILES: Array<[string, string]> = [
   ["plan/page", code(read("../../app/plan/page.tsx"))],
   ["PlanContent", code(read("../../app/plan/PlanContent.tsx"))],
   ["PlanCharts", code(read("../../app/plan/PlanCharts.tsx"))],
+  ["SpendingBars", code(read("../../app/money/SpendingBars.tsx"))],
+  ["SharedAccounts", code(read("../../app/dashboard/SharedAccounts.tsx"))],
+  ["HouseholdCard", code(read("../../app/dashboard/HouseholdCard.tsx"))],
 ];
 
 const CSS = read("../../app/globals.css");
@@ -49,7 +53,8 @@ function expressionElements(source: string): Array<{ className: string; expr: st
   return out;
 }
 
-const AMOUNT = /\.(amount|total)$/;
+/** `current` is a shared account's balance on the household row. */
+const AMOUNT = /\.(amount|total|current)$/;
 const SENTENCE = /(^|\.)(line|note|sentence|heading|statement|lines)$/;
 
 describe("figures on the money and plan screens", () => {
