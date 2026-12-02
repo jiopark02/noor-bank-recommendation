@@ -92,7 +92,7 @@ export default function ConnectionManager({
                 type="button"
                 onClick={() => onAskRemove(row.itemId)}
                 disabled={locked}
-                className="min-h-[44px] px-3 rounded-ui-sm text-[14px] text-ui-ink border border-ui-line flex-shrink-0 disabled:opacity-50"
+                className="min-h-[44px] px-1 text-[13px] text-ui-muted underline underline-offset-2 flex-shrink-0 disabled:opacity-50"
               >
                 Remove permanently
               </button>
