@@ -86,7 +86,7 @@ export default function PlanContent() {
         <section className="mt-10">
           <h2 className="font-display text-[20px] text-ui-ink">{FLOW_BLOCK_TITLE}</h2>
           {indicators.flow.map((line) => (
-            <p key={line} className="mt-2 text-[15px] text-ui-ink tabular-nums">
+            <p key={line} className="mt-2 text-[15px] text-ui-ink">
               {line}
             </p>
           ))}
@@ -111,7 +111,7 @@ export default function PlanContent() {
         <section className="mt-10">
           <h2 className="font-display text-[20px] text-ui-ink">{CUSHION_BLOCK_TITLE}</h2>
           {indicators.cushion.map((line) => (
-            <p key={line} className="mt-2 text-[15px] text-ui-ink tabular-nums">
+            <p key={line} className="mt-2 text-[15px] text-ui-ink">
               {line}
             </p>
           ))}

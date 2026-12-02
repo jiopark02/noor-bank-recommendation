@@ -36,7 +36,7 @@ export default function AccountsTab({ tab }: { tab: TabView<AccountsTabValue> })
           <div className="flex items-baseline justify-between gap-3">
             <h2 className="font-display text-[20px] text-ui-ink">{group.title}</h2>
             {group.total !== null && (
-              <p className="text-[15px] text-ui-ink tabular-nums">{group.total}</p>
+              <p className="text-[15px] text-ui-ink ui-amount">{group.total}</p>
             )}
           </div>
           <ul className="mt-3 rounded-ui-lg border border-ui-line">
@@ -52,9 +52,9 @@ export default function AccountsTab({ tab }: { tab: TabView<AccountsTabValue> })
                   )}
                 </div>
                 <div className="text-right flex-shrink-0">
-                  <p className="text-[15px] text-ui-ink tabular-nums">{row.amount}</p>
+                  <p className="text-[15px] text-ui-ink ui-amount">{row.amount}</p>
                   {row.note !== null && (
-                    <p className="text-[13px] text-ui-muted tabular-nums">{row.note}</p>
+                    <p className="text-[13px] text-ui-muted">{row.note}</p>
                   )}
                 </div>
               </li>

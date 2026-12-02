@@ -18,7 +18,7 @@ export default function SpendTab({ tab }: { tab: TabView<SpendTabValue> }) {
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="font-display text-[20px] text-ui-ink">Recurring charges</h2>
           {recurring.kind === "items" && (
-            <p className="text-[15px] text-ui-ink tabular-nums">{recurring.total}</p>
+            <p className="text-[15px] text-ui-ink ui-amount">{recurring.total}</p>
           )}
         </div>
         {recurring.kind === "unknown" &&
@@ -43,7 +43,7 @@ export default function SpendTab({ tab }: { tab: TabView<SpendTabValue> }) {
                     <p className="text-[13px] text-ui-muted">{item.dateLine}</p>
                   )}
                 </div>
-                <p className="text-[15px] text-ui-ink tabular-nums flex-shrink-0">{item.amount}</p>
+                <p className="text-[15px] text-ui-ink ui-amount flex-shrink-0">{item.amount}</p>
               </li>
             ))}
           </ul>
@@ -73,7 +73,7 @@ export default function SpendTab({ tab }: { tab: TabView<SpendTabValue> }) {
                   <p className="text-[15px] text-ui-ink truncate">{row.name}</p>
                   <p className="text-[13px] text-ui-muted">{row.detail}</p>
                 </div>
-                <p className="text-[15px] text-ui-ink tabular-nums flex-shrink-0">{row.amount}</p>
+                <p className="text-[15px] text-ui-ink ui-amount flex-shrink-0">{row.amount}</p>
               </li>
             ))}
           </ul>

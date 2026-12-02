@@ -26,7 +26,7 @@ function width(percent: number): { width: string } {
 export function BalanceSide({ side, fill }: { side: CompositionSide; fill: "own" | "owe" }) {
   return (
     <div className="mt-5">
-      <p className="font-ui text-[15px] text-ui-ink tabular-nums">{side.heading}</p>
+      <p className="font-ui text-[15px] text-ui-ink">{side.heading}</p>
       <div className="mt-2 h-3 w-full rounded-ui-sm bg-ui-surface overflow-hidden" aria-hidden="true">
         <div
           className={`h-full rounded-ui-sm ${fill === "own" ? "bg-ui-ink" : "bg-ui-chart2"}`}
@@ -37,7 +37,7 @@ export function BalanceSide({ side, fill }: { side: CompositionSide; fill: "own"
         {side.parts.map((part) => (
           <div key={part.label} className="flex justify-between py-1 font-ui text-[14px]">
             <dt className="text-ui-muted">{part.label}</dt>
-            <dd className="text-ui-ink tabular-nums">{part.amount}</dd>
+            <dd className="text-ui-ink ui-amount">{part.amount}</dd>
           </div>
         ))}
       </dl>
@@ -66,7 +66,7 @@ export function SpendingBars({ rows }: { rows: SpendingRow[] }) {
                 <div key={segment.key} className={SERIES_FILL[segment.key]} style={width(segment.percent)} />
               ))}
             </div>
-            <span className="w-24 shrink-0 text-right font-ui text-[13px] text-ui-ink tabular-nums">
+            <span className="w-24 shrink-0 text-right font-ui text-[13px] text-ui-ink ui-amount">
               {row.total}
             </span>
           </div>
