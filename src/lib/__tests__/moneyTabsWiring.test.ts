@@ -118,7 +118,10 @@ describe("the money screen's tabs", () => {
   // below the recurring charges, or fed anything but spendChart's answer.
   it("T15: the spend tab opens with spending by month, from spendChart", () => {
     const spend = TAB_FILES[2][1];
-    expect(spend.split("<SpendingBars rows={chart.rows} />").length - 1).toBe(1);
+    expect(spend.split("<SpendingBars rows={chart.rows} selected={chart.selected} />").length - 1).toBe(1);
+    // Nothing to draw is one sentence from planView, in the same section.
+    expect(spend.split("{chart.line}").length - 1).toBe(1);
+    expect(spend.indexOf("{chart.line}")).toBeLessThan(spend.indexOf("Recurring charges"));
     const chartAt = spend.indexOf("{SPENDING_CHART_TITLE}");
     expect(chartAt).toBeGreaterThan(-1);
     expect(chartAt).toBeLessThan(spend.indexOf("Recurring charges"));
@@ -127,6 +130,25 @@ describe("the money screen's tabs", () => {
     expect(PAGE).toContain("const spendingChart = spendChart(insights);");
     expect(PAGE).toContain("<SpendTab tab={spend} chart={spendingChart} />");
     expect(TAB_FILES[6][1]).not.toMatch(/\.reduce\(|\bformat\w*\(/);
+  });
+
+  // T16 — mutations: the months drawn as anything but buttons, the chosen
+  // month not marked pressed, a target below 44px, a second piece of state,
+  // the detail or totals worked out here, or a minus sign written here.
+  it("T16: each month is a button that chooses it, and its detail comes from planView", () => {
+    const bars = TAB_FILES[6][1];
+    expect(bars.split("useState(").length - 1).toBe(1);
+    expect(bars).toContain("useState(selected)");
+    expect(bars).toContain("selectedSpendingRow(rows, month)");
+    expect(bars).toMatch(/<button\s+key=\{row\.month\}\s+type="button"\s+aria-pressed=\{pressed\}/);
+    expect(bars).toContain("onClick={() => setMonth(row.month)}");
+    expect(bars).toContain("min-w-[44px] min-h-[44px]");
+    expect(bars).toContain("{current.total}");
+    expect(bars).toContain("current.detail.map(");
+    expect(bars).toContain("{line.amount}");
+    expect(bars).toContain("{row.srText}");
+    expect(bars).not.toContain("-$");
+    expect(bars).not.toMatch(/\bcents\b|totalCents|toFixed|toLocale/);
   });
 
   // T20 — mutation: the key removed from the add button.

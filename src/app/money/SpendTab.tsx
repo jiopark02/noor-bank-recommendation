@@ -22,15 +22,17 @@ export default function SpendTab({ tab, chart }: { tab: TabView<SpendTabValue>; 
 
   return (
     <div className="font-ui">
-      {(chart.kind === "rows" || chart.kind === "not_enough_history") && (
+      {(chart.kind === "rows" || chart.kind === "not_enough_history" || chart.kind === "no_spending") && (
         <section className="mt-6">
           <h2 className="font-display text-[20px] text-ui-ink">{SPENDING_CHART_TITLE}</h2>
-          {chart.kind === "rows" ? (
+          {chart.kind === "rows" && (
             <>
-              <SpendingBars rows={chart.rows} />
+              <SpendingBars rows={chart.rows} selected={chart.selected} />
               <p className="mt-3 text-[13px] text-ui-muted">{SPENDING_CHART_NOTE}</p>
             </>
-          ) : (
+          )}
+          {chart.kind === "no_spending" && <p className="mt-2 text-[15px] text-ui-ink">{chart.line}</p>}
+          {chart.kind === "not_enough_history" && (
             <p className="mt-2 text-[15px] text-ui-ink">{NOT_ENOUGH_HISTORY}</p>
           )}
         </section>
