@@ -99,6 +99,20 @@ describe("the money screen's tabs", () => {
     expect(PAGE).toContain("<AccountsTab tab={accounts} />");
   });
 
+  // T11 (Linked banks) — mutation: the linked banks drawn after the accounts
+  // again, or moved out of the accounts tab.
+  it("T11: the accounts tab starts with the linked banks, then the accounts", () => {
+    const branch = PAGE.slice(
+      PAGE.indexOf('{activeTab === "accounts" && ('),
+      PAGE.indexOf('{activeTab === "cash_flow"')
+    );
+    const managerAt = branch.indexOf("<ConnectionManager");
+    const accountsAt = branch.indexOf("<AccountsTab tab={accounts} />");
+    expect(managerAt).toBeGreaterThan(-1);
+    expect(accountsAt).toBeGreaterThan(managerAt);
+    expect(PAGE.split("<ConnectionManager").length - 1).toBe(1);
+  });
+
   // T20 — mutation: the key removed from the add button.
   it("T20: the add button remounts when the number of banks changes", () => {
     expect(MANAGER).toMatch(/<AddBankButton\s+key=\{connectionCount\}/);

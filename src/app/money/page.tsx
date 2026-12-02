@@ -660,7 +660,6 @@ export default function MoneyPage() {
 
       {activeTab === "accounts" && (
         <>
-          <AccountsTab tab={accounts} />
           {userId && plaidConnections.connections.length > 0 && (
             <ConnectionManager
               rows={linkedBankRows(plaidConnections.connections, bank)}
@@ -675,6 +674,7 @@ export default function MoneyPage() {
               shouldShowConnectCard={shouldShowConnectCard}
             />
           )}
+          <AccountsTab tab={accounts} />
         </>
       )}
       {activeTab === "cash_flow" && <CashFlowTab tab={cashFlow} />}

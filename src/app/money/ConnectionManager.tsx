@@ -47,7 +47,7 @@ export default function ConnectionManager({
 }: ConnectionManagerProps) {
   const confirmingItemId = removeFlowItem(removeFlow);
   return (
-    <section className="mt-10 font-ui">
+    <section className="mt-6 font-ui">
       <h2 className="font-display text-[20px] text-ui-ink">Linked banks</h2>
       <ul className="mt-3 rounded-ui-lg border border-ui-line">
         {/* One row per listed connection. The status line says what the
