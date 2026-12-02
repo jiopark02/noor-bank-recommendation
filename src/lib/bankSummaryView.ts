@@ -17,7 +17,8 @@
 //   - Unknown recurring charges render as "Unknown", never as $0.00.
 //   - Figures or a transaction list over a period that may be incomplete
 //     carry one line saying so.
-//   - A response body missing a field the screens read is a failed read.
+//   - A response body missing a field its field list names is a failed read,
+//     whether or not a screen reads that field yet.
 //   - The transaction list is checked apart from the figures: a missing or
 //     wrong-shaped list fails the list only, never the figures, and is never
 //     drawn as an empty list.
@@ -527,9 +528,10 @@ export function linkedBankRows(
 // ---- response shape -----------------------------------------------------------
 
 //
-// The fields the two screens and this module read from each response body are
-// listed once, below. The same list gives both the check a 2xx body must pass
-// and the type the screens receive, so:
+// The fields the route sends in each response body are listed once, below.
+// Every field the two screens and this module read is among them; some listed
+// fields are sent before any screen reads them. The same list gives both the
+// check a 2xx body must pass and the type the screens receive, so:
 //   - a body missing a listed field, or carrying it with the wrong type, is a
 //     failed read (null), never something drawn as $NaN or a crash;
 //   - a field the screens read that is not listed is a type error, because
@@ -599,8 +601,8 @@ const TRANSACTION_FIELDS = {
  */
 export const ENGINE_SUMMARY_FIELDS = {
   coverage: { safeToSpendShowable: "boolean" },
-  // Of the display window's cash flow only its completeness is read; its
-  // income and spending totals are drawn on no screen, so they are not sent.
+  // Of the display window's cash flow only its completeness is listed; its
+  // income and spending totals are not listed, so they are not sent.
   cashFlow: {
     period: { completeness: COMPLETENESS },
   },
@@ -608,21 +610,56 @@ export const ENGINE_SUMMARY_FIELDS = {
     status: { oneOf: ["computed", "unavailable"] },
     reason: "string|null",
     amountCents: "number|null",
-    // Both are null when the figure could not be computed. Of the totals, only
-    // the cash the figure starts from and the cushion it leaves in the account
-    // are read: the figure also sets money aside that the totals do not
-    // itemize, so the screens never list a breakdown that would not add up to
-    // it.
+    // What the figure keeps back for the horizon: amountCents is the cash
+    // less pending moves less this. null when the figure could not be
+    // computed.
+    keepCents: "number|null",
+    // All three are null when the figure could not be computed. The screens
+    // read only the horizon's end and rule and, of the totals, the cash the
+    // figure starts from and the cushion it leaves in the account. keepCents,
+    // the other totals, the horizon's start and length, and the cushion,
+    // essential and discretionary inputs are sent, but the screens do not
+    // read them yet.
+    // The totals are each rounded to the cent on their own, while keepCents
+    // rounds the sum of the buffer, essential and discretionary amounts up
+    // once, so the totals other than spendableCashCents and pendingMovesCents
+    // can add up to a few cents more or less than keepCents. A screen that
+    // must match the figure to the cent uses keepCents.
     horizon: {
       orNull: {
+        from: "string",
         to: "string",
+        days: "number",
         rule: { oneOf: ["next_income_date", "end_of_calendar_month"] },
       },
     },
     totals: {
       orNull: {
         spendableCashCents: "number",
+        upcomingRecurringCents: "number",
+        reservedCreditCents: "number",
+        bufferCents: "number",
+        essentialCents: "number",
+        discretionaryCents: "number",
+        lastYearReserveCents: "number",
+        plannedExpensesCents: "number",
+        pendingMovesCents: "number",
         cushionFloorCents: "number",
+        nextCycleDeficitCents: "number",
+        detectedTransfersCents: "number",
+      },
+    },
+    // Only the aggregate inputs: no per-row list of the engine's inputs is
+    // sent. windowDays is null when no spending window was measured.
+    inputs: {
+      orNull: {
+        cushionFloor: {
+          cents: "number",
+          source: { oneOf: ["user", "default"] },
+          asOf: "string|null",
+        },
+        essential: { cents: "number", days: "number", windowDays: "number|null" },
+        discretionary: { cents: "number", days: "number", windowDays: "number|null" },
       },
     },
   },
@@ -661,7 +698,11 @@ export const CREDIT_UTILIZATION_FIELDS = {
   },
 } as const;
 
-/** Every summary field the dashboard, the money screen and this module read. */
+/**
+ * Every summary field the route sends. It holds every field the dashboard,
+ * the money screen and this module read; some of its fields no screen reads
+ * yet.
+ */
 export const SCREEN_SUMMARY_FIELDS = {
   ...ENGINE_SUMMARY_FIELDS,
   creditUtilization: CREDIT_UTILIZATION_FIELDS,
@@ -671,7 +712,11 @@ export const SCREEN_SUMMARY_FIELDS = {
   cashBalanceCents: "number|null",
 } as const;
 
-/** What the dashboard, the money screen and this module read from a summary body. */
+/**
+ * The fields of a summary body the route sends and the screens check. It
+ * holds every field the dashboard, the money screen and this module read from
+ * one; some of its fields no screen reads yet.
+ */
 export const SUMMARY_RESPONSE_FIELDS = {
   connections: { listOf: CONNECTION_FIELDS },
   accounts: {
@@ -879,7 +924,7 @@ export const SUMMARY_INSIGHTS_FIELDS = {
 export type ScreenInsights = FieldsOf<typeof SUMMARY_INSIGHTS_FIELDS>;
 
 export type ScreenSummaryResponse = FieldsOf<typeof SUMMARY_RESPONSE_FIELDS>;
-/** The engine's part of a summary, as the screens read it. */
+/** The engine's part of a summary, as the route sends it and the screens receive it. */
 export type EngineSummaryFields = FieldsOf<typeof ENGINE_SUMMARY_FIELDS>;
 export type ScreenSummary = NonNullable<ScreenSummaryResponse["summary"]>;
 export type ScreenTransaction = FieldsOf<typeof TRANSACTION_FIELDS>;
@@ -1017,10 +1062,10 @@ export function pickFields(spec: FieldSpec, value: unknown): Picked {
 }
 
 /**
- * A summary response body, or null when it lacks a field the screens read or
- * carries one with the wrong type. A wrong-shaped 2xx is a failed read, never
- * an empty one: read as empty it would show $0.00 as if it were the user's
- * real figure.
+ * A summary response body, or null when it lacks a field its field list names
+ * or carries one with the wrong type, whether or not a screen reads that field
+ * yet. A wrong-shaped 2xx is a failed read, never an empty one: read as empty
+ * it would show $0.00 as if it were the user's real figure.
  */
 export function parseFinanceSummaryResponse(value: unknown): ScreenSummaryResponse | null {
   if (!fitsFields(SUMMARY_RESPONSE_FIELDS, value)) return null;

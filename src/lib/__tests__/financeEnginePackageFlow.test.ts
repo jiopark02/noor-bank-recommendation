@@ -52,6 +52,9 @@ import {
  *     one the engine picked                                        -> "the pick"
  *   - anything else about the candidates (their ids included)
  *     passed on with the next step                                 -> "only the screen fields"
+ *   - keepCents, a safe-to-spend total, horizon.from or .days, or an aggregate
+ *     input not passed on as the engine gave it, or a per-row input
+ *     passed on                                                    -> "totals"
  *
  * With every bank's recurring read empty the engine now holds safe-to-spend
  * back itself, so this file cannot tell the app's own decision for that case
@@ -256,7 +259,8 @@ describe("adapter -> engine package -> summary", () => {
     const read = await readWith(oneBank());
     const summary = runCashFlowEngine(read, DATES);
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Record<string, unknown>;
-    // The engine does send more than the screens read; none of it is passed on.
+    // The engine does send more than the field lists name; none of that is
+    // passed on. Some listed fields are passed on though no screen reads them yet.
     expect(typeof answer.inputHash).toBe("string");
     // The next step has a field list of its own, beside the screen fields.
     expect(
@@ -390,6 +394,33 @@ describe("adapter -> engine package -> summary", () => {
     expect(leftOut.transfers).toEqual(answer.cashFlow.excluded.betweenAccounts);
     expect(leftOut.cardPayments).toEqual(answer.cashFlow.excluded.cardPayments);
     expect(leftOut.refundsCents).toBe(answer.cashFlow.refundsCents);
+  });
+
+  // "totals". Red if: keepCents, a total, horizon.from, horizon.days or an aggregate
+  // input of the real engine's answer does not reach the summary as the
+  // engine gave it, or assumptions or a per-row input does.
+  it("the summary carries the engine's own totals and aggregate inputs, and no per-row input", async () => {
+    const read = await readWith(oneBank());
+    const summary = runCashFlowEngine(read, DATES);
+    const engineSafe = (
+      analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as { safeToSpend: Record<string, any> }
+    ).safeToSpend;
+    expect(engineSafe.status).toBe("computed");
+    expect(summary.safeToSpend.keepCents).toBe(engineSafe.keepCents);
+    expect(summary.safeToSpend.totals).toEqual(engineSafe.totals);
+    expect(summary.safeToSpend.horizon).toEqual({
+      from: engineSafe.horizon.from,
+      to: engineSafe.horizon.to,
+      days: engineSafe.horizon.days,
+      rule: engineSafe.horizon.rule,
+    });
+    expect(summary.safeToSpend.inputs).toEqual({
+      cushionFloor: engineSafe.inputs.cushionFloor,
+      essential: engineSafe.inputs.essential,
+      discretionary: engineSafe.inputs.discretionary,
+    });
+    expect(summary.safeToSpend).not.toHaveProperty("assumptions");
+    expect(Object.keys(summary.safeToSpend.inputs!).sort()).toEqual(["cushionFloor", "discretionary", "essential"]);
   });
 
   // "installed". Red if: node_modules holds another version than package.json
