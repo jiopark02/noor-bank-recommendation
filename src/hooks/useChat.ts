@@ -36,7 +36,6 @@ interface UseChatReturn {
   isLoading: boolean;
   error: string | null;
   sendMessage: (content: string) => Promise<void>;
-  clearMessages: () => void;
   quickPrompts: Array<{ label: string; prompt: string }>;
 }
 
@@ -245,11 +244,6 @@ export function useChat({
     [messages]
   );
 
-  const clearMessages = useCallback(() => {
-    setMessages([]);
-    setError(null);
-  }, []);
-
   // Get contextual or default quick prompts
   const quickPrompts = userContext
     ? getStarterPrompts(userContext)
@@ -260,7 +254,6 @@ export function useChat({
     isLoading,
     error,
     sendMessage,
-    clearMessages,
     quickPrompts,
   };
 }

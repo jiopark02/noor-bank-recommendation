@@ -3,8 +3,10 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
 /**
- * The header back button on the household and chat screens goes to a fixed
- * screen, the dashboard, instead of the previous history entry. The settings
+ * The header back button on the household screen goes to a fixed screen, the
+ * dashboard, instead of the previous history entry. The chat screen has no
+ * back button; chatScreenView.test.ts holds that it never goes back through
+ * history either. The settings
  * screen's back button goes to the screen it was opened from, within a fixed
  * list; settingsBackTarget.test.ts holds it (S2).
  *
@@ -22,10 +24,7 @@ import { describe, it, expect } from "vitest";
  * function, and text inside a comment or string is read as code.
  */
 
-const PAGES = [
-  "../../app/settings/household/page.tsx",
-  "../../app/chat/page.tsx",
-] as const;
+const PAGES = ["../../app/settings/household/page.tsx"] as const;
 
 function readPage(relative: string): string {
   return readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");

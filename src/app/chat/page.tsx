@@ -57,7 +57,7 @@ export default function ChatPage() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const { messages, isLoading, error, sendMessage, clearMessages, quickPrompts } = useChat({
+  const { messages, isLoading, error, sendMessage, quickPrompts } = useChat({
     userId,
     userContext,
     loadHistory: true,
@@ -172,17 +172,6 @@ export default function ChatPage() {
         }}
       >
         <div className="flex items-center gap-3">
-          <button
-            onClick={() => router.replace("/dashboard")}
-            className="w-8 h-8 flex items-center justify-center rounded-full transition-colors"
-            style={{ background: "rgba(0,0,0,0.05)" }}
-            aria-label="Back"
-          >
-            <svg className="w-4 h-4 text-black" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-          </button>
-
           <div>
             <div className="flex items-center gap-2">
               <span className="text-[15px] font-semibold text-black" style={{ fontFamily: FONT }}>
@@ -194,21 +183,6 @@ export default function ChatPage() {
             </p>
           </div>
         </div>
-
-        <AnimatePresence>
-          {messages.length > 0 && (
-            <motion.button
-              onClick={clearMessages}
-              className="text-[12px] text-gray-400 hover:text-black transition-colors px-2 py-1"
-              style={{ fontFamily: FONT }}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-            >
-              Clear
-            </motion.button>
-          )}
-        </AnimatePresence>
       </div>
 
       {/* ── MESSAGES ── */}
