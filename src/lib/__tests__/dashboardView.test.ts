@@ -1,29 +1,26 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
-import { planScreen, type PlanAccount } from "../planView";
+import { planNetWorth, planScreen, type PlanAccount } from "../planView";
 import {
+  DASHBOARD_RECONNECT,
   HIDDEN_SAFE_TO_SPEND_ANSWER,
   NEXT_ACTION_KINDS,
-  NEXT_STEP_LINKS,
   SAFE_TO_SPEND_BANKS_NOT_READ,
   connectionsUpdatedLine,
   decideBankView,
-  nextActionCard,
-  nextStepLink,
-  safeToSpendView,
   type BankView,
   type ScreenNextAction,
   type ScreenSummary,
   type ScreenSummaryResponse,
 } from "../bankSummaryView";
+import { MONEY_LOAD_FAILED } from "../../app/money/moneyView";
 import {
   DASHBOARD_CONNECT_LINK,
   DASHBOARD_LOADING,
   DASHBOARD_NO_CONNECTION,
   DASHBOARD_NOT_READ,
   dashboardMoney,
-  todayHeading,
   type DashboardInput,
   type DashboardMoney,
 } from "../../app/dashboard/dashboardView";
@@ -31,8 +28,9 @@ import {
 /**
  * What the dashboard draws (dashboardView.ts), executed. Every test is named
  * after the property it holds; the mutation that turns it red is written next
- * to it. The page's own wiring is held by source probes in
- * dashboardBankReadErrors.test.ts and below.
+ * to it. What the status card says in each state is executed in
+ * bankSummaryNextActionCard.test.ts; the page's own wiring is held by source
+ * probes in dashboardBankReadErrors.test.ts and below.
  */
 
 function read(relativePath: string): string {
@@ -57,6 +55,7 @@ const ok = (n: number, update: string | null = "2026-11-27T05:00:00Z"): Connecti
   lastSuccessfulUpdate: update,
 });
 const failed = (n: number): Connection => ({ ...ok(n), status: "failed" });
+const loginRequired = (n: number): Connection => ({ ...ok(n), status: "login_required" });
 
 function planAccount(over: Partial<PlanAccount> & { accountId: string }): PlanAccount {
   return {
@@ -77,6 +76,18 @@ const ACCOUNTS: PlanAccount[] = [
   planAccount({ accountId: "visa", name: "Visa", type: "credit", subtype: "credit card", currentCents: 25000 }),
 ];
 
+type Item = ScreenSummary["recurring"]["items"][number];
+const charge = (id: string, nextDate: string | null, over: Partial<Item> = {}): Item => ({
+  streamId: id,
+  label: id,
+  monthlyCents: 1599,
+  nextDate,
+  nextDateAssumedToday: false,
+  pastDue: false,
+  paymentSincePredicted: null,
+  ...over,
+});
+
 function summary(over: Partial<ScreenSummary> = {}): ScreenSummary {
   return {
     coverage: { safeToSpendShowable: true },
@@ -88,7 +99,7 @@ function summary(over: Partial<ScreenSummary> = {}): ScreenSummary {
       horizon: { to: "2026-11-30", rule: "end_of_calendar_month" },
       totals: { spendableCashCents: 100000, cushionFloorCents: 30000 },
     },
-    recurring: { totalMonthlyCents: 1599, items: [] },
+    recurring: { totalMonthlyCents: 1599, items: [charge("Netflix", "2026-11-20")] },
     creditUtilization: { accounts: [{ accountId: "visa", balanceCents: 25000, ratioBasisPoints: 5000 }] },
     cashBalanceCents: null,
     ...over,
@@ -118,6 +129,9 @@ const picked = (kind: (typeof NEXT_ACTION_KINDS)[number], amountCents: number | 
   pick: { kind, amountCents },
 });
 
+/** Nov 18, 2026, 15:00 UTC: still Nov 18 in Los Angeles and already Nov 19 in Seoul at 00:00. */
+const NOW = new Date("2026-11-18T15:00:00Z");
+
 function readyInput(over: Partial<DashboardInput> = {}): DashboardInput {
   const r = over.response ?? response();
   return {
@@ -126,7 +140,7 @@ function readyInput(over: Partial<DashboardInput> = {}): DashboardInput {
     planAccounts: ACCOUNTS,
     nextAction: picked("pay_card"),
     timeZone: "UTC",
-    error: null,
+    now: NOW,
     ...over,
   };
 }
@@ -142,153 +156,107 @@ const DOLLARS = /\$\d/;
 // ---- no amount unless the figures are ready -------------------------------------
 
 /*
- * Mutation that turns this block red: dashboardMoney reading the response it
- * was given before it looks at view.figures, so a stale answer from an
- * earlier load (or one kept while a new load runs) is drawn.
+ * T1. Mutations that turn this block red:
+ *   - dashboardMoney reading the response it was given before it looks at
+ *     view.figures, so a stale answer from an earlier load is drawn
+ *   - an amount added to the loading, failed or no-connection sentence
+ *   - a failed load drawn with text it was given instead of the fixed sentence
  */
-describe("no amount while loading, after a failed load, or with no bank connected", () => {
+describe("T1: no amount while loading, after a failed load, or with no bank connected", () => {
   // An answer full of amounts, as an earlier load could have left it.
   const stale = response();
-  const cases: Array<[string, BankView, string | null, DashboardMoney["kind"]]> = [
-    ["loading", decideBankView({ hasActiveConnection: true, fetchState: "loading", response: stale }), null, "loading"],
-    [
-      "failed",
-      decideBankView({ hasActiveConnection: true, fetchState: "failed", response: stale }),
-      "We couldn't load your bank data right now. Please try again in a moment.",
-      "unavailable",
-    ],
-    ["no connection", decideBankView({ hasActiveConnection: false, fetchState: "idle", response: stale }), null, "none"],
+  const cases: Array<[string, BankView, DashboardMoney["kind"]]> = [
+    ["loading", decideBankView({ hasActiveConnection: true, fetchState: "loading", response: stale }), "loading"],
+    ["failed", decideBankView({ hasActiveConnection: true, fetchState: "failed", response: stale }), "unavailable"],
+    ["no connection", decideBankView({ hasActiveConnection: false, fetchState: "idle", response: stale }), "none"],
     [
       "no bank read",
       decideBankView({ hasActiveConnection: true, fetchState: "loaded", response: response({ summary: null }) }),
-      null,
       "unavailable",
     ],
   ];
 
-  it.each(cases)("%s: draws a sentence and no dollar amount", (_label, view, error, kind) => {
-    const money = dashboardMoney({
-      view,
-      response: stale,
-      planAccounts: ACCOUNTS,
-      nextAction: picked("pay_card"),
-      timeZone: "UTC",
-      error,
-    });
+  it.each(cases)("%s: draws a sentence and no dollar amount", (_label, view, kind) => {
+    const money = dashboardMoney({ ...readyInput(), view, response: stale });
     expect(money.kind).toBe(kind);
     expect(JSON.stringify(money)).not.toMatch(DOLLARS);
   });
 
-  it("each state says what it is, and no connection points at Money", () => {
-    const at = (view: BankView, error: string | null = null) =>
-      dashboardMoney({ view, response: null, planAccounts: null, nextAction: null, timeZone: null, error });
+  it("each state says what it is; a failed load is Money's fixed sentence; no connection points at Money", () => {
+    const at = (view: BankView) =>
+      dashboardMoney({ view, response: null, planAccounts: null, nextAction: null, timeZone: null, now: NOW });
     expect(at(cases[0][1])).toEqual({ kind: "loading", line: DASHBOARD_LOADING });
     expect(at(cases[2][1])).toEqual({ kind: "none", line: DASHBOARD_NO_CONNECTION, link: DASHBOARD_CONNECT_LINK });
     expect(DASHBOARD_CONNECT_LINK.href).toBe("/money");
     expect(at(cases[1][1])).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ });
-    expect(at(cases[1][1], "Server said no")).toEqual({ kind: "unavailable", line: "Server said no" });
+    expect(DASHBOARD_NOT_READ).toBe(MONEY_LOAD_FAILED);
+  });
+
+  it("the page hands dashboardMoney no error text, so none can reach the screen", () => {
+    expect(VIEW).not.toMatch(/\berror\b/);
+    expect(PAGE).not.toMatch(/\{moneyError\}/);
   });
 });
 
-// ---- the safe-to-spend sentence -------------------------------------------------
+// ---- the status card ------------------------------------------------------------
 
-describe("the safe-to-spend sentence", () => {
-  it("states the engine's amount and names the cushion under it", () => {
-    expect(ready(readyInput()).spend).toEqual({
-      kind: "figure",
-      statement: "You can spend $750.00 through Nov 30.",
-      note: "Upcoming bills, card payments, your usual spending and other expected costs are already set aside, and a $300.00 cushion stays in your account.",
+describe("the status card is dashboardStatus's", () => {
+  it("free, short and held back, as dashboardStatus decides them", () => {
+    expect(ready(readyInput()).status).toEqual({
+      kind: "free",
+      line: "$750.00 free to spend through Nov 30",
+      cushion: "Your $300.00 cushion isn't counted as spendable.",
     });
+    expect(ready(readyInput({ nextAction: picked("move_to_checking") })).status).toEqual({
+      kind: "short",
+      line: "$123.45 short by Nov 30",
+      action: { href: "/money", label: "Move $123.45 from savings" },
+      cushion: null,
+    });
+    const notRead = response({ connections: [ok(1), failed(2)], summary: summary({ coverage: { safeToSpendShowable: false } }) });
+    expect(ready(readyInput({ response: notRead })).status).toEqual({ kind: "held_back", line: SAFE_TO_SPEND_BANKS_NOT_READ });
   });
 
-  // Mutation: `s.amountCents ?? 0` in safeToSpendView, so a computed figure
-  // with no amount reads "You can spend $0.00".
-  it("an amount the engine did not send draws no figure sentence", () => {
+  // Mutation: `s.amountCents ?? 0`, so a computed figure with no amount reads "$0.00".
+  it("an amount the engine did not send draws no amount", () => {
     const s = summary();
     const noAmount = summary({ safeToSpend: { ...s.safeToSpend, amountCents: null } });
     const money = ready(readyInput({ response: response({ summary: noAmount }) }));
-    expect(money.spend).toEqual({ kind: "held_back", text: HIDDEN_SAFE_TO_SPEND_ANSWER.other });
-    expect(JSON.stringify(money.spend)).not.toMatch(DOLLARS);
-    expect(JSON.stringify(money)).not.toContain("You can spend");
-  });
-
-  it("a held-back figure says why, with no amount", () => {
-    const stale = summary({
-      coverage: { safeToSpendShowable: false },
-      safeToSpend: { status: "unavailable", reason: "stale_balance", amountCents: null, horizon: null, totals: null },
-    });
-    expect(ready(readyInput({ response: response({ summary: stale }) })).spend).toEqual({
-      kind: "held_back",
-      text: HIDDEN_SAFE_TO_SPEND_ANSWER.balance_unknown,
-    });
-    const notRead = response({
-      connections: [ok(1), failed(2)],
-      summary: summary({ coverage: { safeToSpendShowable: false } }),
-    });
-    expect(ready(readyInput({ response: notRead })).spend).toEqual({
-      kind: "held_back",
-      text: SAFE_TO_SPEND_BANKS_NOT_READ,
-    });
-  });
-
-  it("draws nothing unless the figures are ready", () => {
-    const view: BankView = { figures: "loading", showSafeToSpend: false, actions: [], missingFrom: [] };
-    expect(safeToSpendView(view, summary())).toEqual({ kind: "hidden" });
-  });
-
-  // Mutation: a sentence that promises safety ("safely", "safe") written back.
-  it("no sentence the block can draw promises safety", () => {
-    const texts = [
-      ready(readyInput()).spend,
-      ready(readyInput({ response: response({ summary: summary({ safeToSpend: { ...summary().safeToSpend, amountCents: -5000 } }) }) })).spend,
-      { text: SAFE_TO_SPEND_BANKS_NOT_READ },
-      ...Object.values(HIDDEN_SAFE_TO_SPEND_ANSWER).map((text) => ({ text })),
-    ];
-    for (const t of texts) expect(JSON.stringify(t)).not.toMatch(/\bsafe(?:ly)?\b|guarantee|\bnever\b/i);
+    expect(money.status).toEqual({ kind: "held_back", line: HIDDEN_SAFE_TO_SPEND_ANSWER.other });
   });
 });
 
-// ---- the next step --------------------------------------------------------------
+// ---- Reconnect --------------------------------------------------------------------
 
 /*
- * Mutations that turn this block red:
- *   - a link given to the step with nothing to do (safe_spend)
- *   - a link drawn under a step nextActionCard did not draw
- *   - a link that leaves the app or carries anything but a path
+ * Approval condition 6 / T4. Mutations that turn this block red:
+ *   - Reconnect drawn with no bank that needs signing in again
+ *   - Reconnect left out while one does, because the status is free
  */
-describe("the next step's one link", () => {
-  it("each kind has its link, the step with nothing to do has none, and fix_connection asks to reconnect", () => {
-    expect(Object.keys(NEXT_STEP_LINKS).sort()).toEqual(NEXT_ACTION_KINDS.slice().sort());
-    expect(NEXT_STEP_LINKS.safe_spend).toBeNull();
-    expect(NEXT_STEP_LINKS.fix_connection).toEqual({ href: "/money", label: "Reconnect" });
-    for (const kind of NEXT_ACTION_KINDS) {
-      const link = NEXT_STEP_LINKS[kind];
-      if (link === null) continue;
-      expect(link.href, kind).toBe("/money");
-      expect(link.label.trim(), kind).not.toBe("");
-    }
+describe("Reconnect sits once, on the update line, while a bank needs signing in again", () => {
+  it("no bank needs signing in: no Reconnect, in any state", () => {
+    expect(ready(readyInput()).reconnect).toBeNull();
+    const notRead = response({ connections: [ok(1), failed(2)], summary: summary({ coverage: { safeToSpendShowable: false } }) });
+    const money = ready(readyInput({ response: notRead }));
+    expect(money.status.kind).toBe("held_back");
+    expect(money.reconnect).toBeNull();
   });
 
-  it("is drawn only under a line nextActionCard drew", () => {
-    expect(nextStepLink({ kind: "hidden" }, picked("pay_card"))).toBeNull();
-    expect(nextStepLink({ kind: "line", text: "x" }, null)).toBeNull();
-    expect(nextStepLink({ kind: "line", text: "x" }, { reason: "nothing_to_do", pick: null })).toBeNull();
-    expect(nextStepLink({ kind: "line", text: "x" }, picked("pay_card"))).toEqual(NEXT_STEP_LINKS.pay_card);
-  });
+  it("a bank needs signing in: Reconnect, whatever the status, and the status itself carries none", () => {
+    const relinkFree = response({ connections: [ok(1), loginRequired(2)] });
+    const free = ready(readyInput({ response: relinkFree }));
+    expect(free.status.kind).toBe("free");
+    expect(free.reconnect).toEqual(DASHBOARD_RECONNECT);
+    expect(DASHBOARD_RECONNECT).toEqual({ href: "/money", label: "Reconnect" });
 
-  it("the dashboard draws the card's sentence and the kind's link, and nothing for the step with nothing to do", () => {
-    const input = readyInput();
-    const card = nextActionCard(input.view, input.response!.summary, input.nextAction);
-    expect(card.kind).toBe("line");
-    expect(ready(input).nextStep).toEqual({
-      text: card.kind === "line" ? card.text : "",
-      link: NEXT_STEP_LINKS.pay_card,
+    const relinkHeld = response({
+      connections: [ok(1), loginRequired(2)],
+      summary: summary({ coverage: { safeToSpendShowable: false } }),
     });
-    expect(ready(readyInput({ nextAction: picked("safe_spend") })).nextStep).toEqual({
-      text: "Nothing needs moving right now. Your spending number is below.",
-      link: null,
-    });
-    expect(ready(readyInput({ nextAction: null })).nextStep).toBeNull();
+    const held = ready(readyInput({ response: relinkHeld }));
+    expect(held.status.kind).toBe("held_back");
+    expect(held.reconnect).toEqual(DASHBOARD_RECONNECT);
+    expect(JSON.stringify(held.status)).not.toContain("Reconnect");
   });
 });
 
@@ -327,46 +295,62 @@ describe("the update line is counted in the zone the request carried", () => {
   });
 });
 
+// ---- Coming up ------------------------------------------------------------------
+
+describe("the charges coming up are counted from today in the zone the request carried", () => {
+  it("a charge dated today in that zone is listed; the day before is not", () => {
+    // NOW is Nov 18 in Los Angeles and Nov 19 in Seoul.
+    const items = [charge("A", "2026-11-18"), charge("B", "2026-11-19")];
+    const r = response({ summary: summary({ recurring: { totalMonthlyCents: 3198, items } }) });
+    const names = (zone: string) =>
+      (ready(readyInput({ response: r, timeZone: zone })).comingUp?.rows ?? []).map((row) => row.name);
+    expect(names("America/Los_Angeles")).toEqual(["A", "B"]);
+    expect(names("Asia/Seoul")).toEqual(["B"]);
+  });
+
+  it("links to the money screen, and is absent when nothing falls in the period", () => {
+    const money = ready(readyInput());
+    expect(money.comingUp?.href).toBe("/money");
+    expect(money.comingUp?.allLabel).toBe("All 1 in Money");
+    const none = response({ summary: summary({ recurring: { totalMonthlyCents: 0, items: [] } }) });
+    expect(ready(readyInput({ response: none })).comingUp).toBeNull();
+  });
+});
+
 // ---- what the user owns and owes ------------------------------------------------
 
 /*
- * Mutations that turn this block red:
+ * T7. Mutations that turn this block red:
+ *   - the number taken from anything but planNetWorth's netCents (what the
+ *     user owns alone, say)
  *   - dashboardView adding up accounts itself instead of calling planNetWorth
- *   - a net-worth sentence built anywhere but netWorthView
  */
-describe("what the user owns and owes is the plan screen's figure", () => {
-  const plan = (r: ScreenSummaryResponse, accounts: PlanAccount[] | null) =>
-    planScreen({ kind: "loaded", response: r, accounts, insights: null }, "UTC").netWorth;
-
-  it("equals what the plan screen draws for the same answer", () => {
+describe("T7: what the user owns and owes is the plan screen's figure, as one number", () => {
+  it("is the plan screen's net total", () => {
     const r = response();
+    const worth = planNetWorth(r.connections, ACCOUNTS, r.summary);
+    if (worth.kind !== "total") throw new Error("expected a total");
     const money = ready(readyInput({ response: r }));
-    expect(money.netWorth).toEqual(plan(r, ACCOUNTS));
-    expect(money.netWorth.kind).toBe("total");
+    // Owns 1,200 + 500, owes 250.
+    expect(money.netWorth).toEqual({ kind: "amount", label: "Net worth", amount: "$1,450.00", notCounted: [] });
+    expect(worth.netCents).toBe(145000);
   });
 
-  it("an account list that did not fit, and a bank that was not read, read as the plan screen reads them", () => {
+  it("an account list that did not fit draws the plan screen's line, never $0", () => {
     const r = response();
-    expect(ready(readyInput({ response: r, planAccounts: null })).netWorth).toEqual(plan(r, null));
-    const notRead = response({ connections: [ok(1), failed(2)] });
-    expect(ready(readyInput({ response: notRead })).netWorth).toEqual(plan(notRead, ACCOUNTS));
+    const money = ready(readyInput({ response: r, planAccounts: null }));
+    const plan = planScreen({ kind: "loaded", response: r, accounts: null, insights: null }, "UTC").netWorth;
+    expect(plan.kind).toBe("lines");
+    expect(money.netWorth).toEqual({ kind: "lines", lines: plan.kind === "lines" ? plan.lines : [], notCounted: [] });
+    expect(JSON.stringify(money.netWorth)).not.toMatch(DOLLARS);
   });
 
   it("neither the page nor dashboardView adds anything up", () => {
     expect(VIEW.match(/\bplanNetWorth\(/g) ?? []).toHaveLength(1);
-    expect(VIEW.match(/\bnetWorthView\(/g) ?? []).toHaveLength(1);
+    expect(VIEW.match(/\bnetWorthFigure\(/g) ?? []).toHaveLength(1);
     for (const [file, source] of [["page", PAGE], ["dashboardView", VIEW]] as const) {
       expect(source, file).not.toMatch(/\.reduce\(|\+=|Cents\s*[-+*/]|[-+*/]\s*\w*Cents\b/);
       expect(source, file).not.toMatch(/\bformat\w*\(/);
     }
-  });
-});
-
-// ---- the date -------------------------------------------------------------------
-
-describe("the date at the top", () => {
-  it("is today in the browser's calendar, as a weekday, month and day", () => {
-    expect(todayHeading(new Date(2026, 11, 1, 9, 30))).toBe("Tuesday, December 1");
-    expect(todayHeading(new Date(2026, 11, 1, 23, 59))).toBe("Tuesday, December 1");
   });
 });

@@ -776,6 +776,31 @@ export function netWorthView(worth: PlanNetWorth): NetWorthView {
   return { kind: "hidden", notCounted };
 }
 
+export const NET_WORTH_LABEL = "Net worth";
+
+/**
+ * What the user owns and owes as one number: the plan screen's total
+ * (planNetWorth's netCents), formatted once, with its sign. When no total was
+ * added up, the plan screen's lines saying what is missing, never $0.
+ *   amount - draw `label`, then `amount`
+ *   lines  - draw each of `lines`
+ *   hidden - draw nothing of the figure
+ * `notCounted` names the accounts the figure leaves out, in every kind.
+ */
+export type NetWorthFigure =
+  | { kind: "amount"; label: string; amount: string; notCounted: string[] }
+  | { kind: "lines"; lines: string[]; notCounted: string[] }
+  | { kind: "hidden"; notCounted: string[] };
+
+export function netWorthFigure(worth: PlanNetWorth): NetWorthFigure {
+  const view = netWorthView(worth);
+  if (worth.kind === "total") {
+    return { kind: "amount", label: NET_WORTH_LABEL, amount: formatCents(worth.netCents), notCounted: view.notCounted };
+  }
+  if (view.kind === "lines") return { kind: "lines", lines: view.lines, notCounted: view.notCounted };
+  return { kind: "hidden", notCounted: view.notCounted };
+}
+
 export interface PlanScreen {
   /**
    * How fresh the figures are (connectionsUpdatedLine), on the calendar of the

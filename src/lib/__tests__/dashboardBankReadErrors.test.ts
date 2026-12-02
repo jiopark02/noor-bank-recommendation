@@ -212,7 +212,7 @@ describe("dashboard money figures come only from the summary route", () => {
     // of the summary itself.
     expect(PAGE).toContain("decideBankView({");
     expect(PAGE).toMatch(
-      /const money = dashboardMoney\(\{\s*view,\s*response: bank,\s*planAccounts,\s*nextAction,\s*timeZone: sentTimeZone,\s*error: moneyError,\s*\}\);/
+      /const money = dashboardMoney\(\{\s*view,\s*response: bank,\s*planAccounts,\s*nextAction,\s*timeZone: sentTimeZone,\s*now: new Date\(\),\s*\}\);/
     );
     expect(PAGE).not.toMatch(/\bbank\.summary\b|\bsummary\.\w/);
     expect(PAGE).not.toContain("amountCents");
@@ -251,7 +251,7 @@ describe("dashboard: no amount drawn while loading or after a failure", () => {
     expect(blocks.length).toBeGreaterThan(0);
     for (const block of blocks) {
       const kind = block.slice(0, block.indexOf('"'));
-      for (const part of ["nextStep", "spend", "updated", "netWorth"]) {
+      for (const part of ["status", "comingUp", "updated", "reconnect", "netWorth"]) {
         if (block.includes(`money.${part}`)) expect(kind, part).toBe("ready");
       }
       for (const part of ["line", "link"]) {
@@ -273,51 +273,65 @@ describe("dashboard: no amount drawn while loading or after a failure", () => {
 });
 
 /*
- * The next step at the top of the dashboard.
+ * The status card and the blocks under it.
  *
  * Mutations that turn this block red:
- *   - the line, its link, or whether either is drawn, decided in the page
- *     instead of by dashboardMoney (which takes them from nextActionCard and
- *     nextStepLink)
- *   - anything drawn in the section before it
- *   - a second control on the step, a button, or a link that does anything
- *     but go somewhere (a click handler, a request, a storage write)
+ *   - the status, its action, or whether either is drawn, decided in the page
+ *     instead of by dashboardMoney (which takes them from dashboardStatus)
+ *   - the blocks drawn in another order
+ *   - the action row given a click handler, a button, a request or a storage
+ *     write: it is a link that only goes somewhere
  *   - the next step kept from an earlier load when a new one starts
  *   - the next step read from anywhere but the summary body just checked
  *   - the summary dropped somewhere without the next step it came with
  */
-describe("dashboard: the next step", () => {
+describe("dashboard: the status card", () => {
   const JSX = slice(PAGE, "<PageLayout>", "</PageLayout>");
-  const OPEN = '{money.kind === "ready" && money.nextStep !== null && (';
+  const CARD = code(read("../../app/dashboard/StatusCard.tsx"));
 
   it("draws only what dashboardMoney returns", () => {
-    expect(PAGE).not.toMatch(/\bnextActionCard\(|\bnextStepLink\(|NEXT_STEP_LINKS/);
-    expect(JSX.match(/money\.nextStep\.\w+(?:\.\w+)?/g) ?? []).toEqual([
-      "money.nextStep.text",
-      "money.nextStep.link",
-      "money.nextStep.link.href",
-      "money.nextStep.link.label",
-    ]);
+    expect(PAGE).not.toMatch(/\bdashboardStatus\(|\bnextActionCard\(|\bnextStepLink\(|NEXT_STEP_LINKS/);
+    expect(JSX.match(/<StatusCard\b[^>]*\/>/g) ?? []).toEqual(["<StatusCard status={money.status} />"]);
     // The page reads no field of the next step itself.
     expect(PAGE).not.toMatch(/\bnextAction\s*\??\.\s*\w/);
     expect(PAGE).not.toMatch(/\.pick\b/);
   });
 
-  it("comes first in the section, with one link that only goes somewhere", () => {
-    const openAt = JSX.indexOf(OPEN);
-    expect(openAt).toBeGreaterThan(-1);
-    const sectionAt = JSX.indexOf("<section");
-    expect(sectionAt).toBeGreaterThan(-1);
-    expect(JSX.slice(sectionAt, openAt)).toMatch(/^<section[^>]*>\s*$/);
+  it("the update line, the status, the charges coming up, the net worth, then the household", () => {
+    const order = [
+      "{money.updated}",
+      "<StatusCard status={money.status} />",
+      "{money.comingUp.allLabel}",
+      "{money.netWorth.amount}",
+      "<HouseholdCard />",
+    ].map((marker) => {
+      const at = JSX.indexOf(marker);
+      expect(at, marker).toBeGreaterThan(-1);
+      return at;
+    });
+    expect(order.slice().sort((a, b) => a - b)).toEqual(order);
+  });
 
-    const card = JSX.slice(openAt, JSX.indexOf("{view.actions.length > 0", openAt));
-    expect(card).toContain("{money.nextStep.text}");
-    expect(card.match(/<Link\b/g) ?? []).toHaveLength(1);
-    expect(card.match(/href=/g) ?? []).toEqual(["href="]);
-    expect(card).toContain("href={money.nextStep.link.href}");
-    expect(card).not.toMatch(/<button\b|<a\b|<form\b|onClick|onSubmit|onMouse|onPointer|onTouch/);
-    expect(card).not.toMatch(/\bfetch|localStorage|sessionStorage|indexedDB|document\.cookie|router\./);
-    expect(card).not.toMatch(/\bformat\w*\(/);
+  it("T8: the action row is one link that only goes somewhere", () => {
+    const links = CARD.match(/<Link\b[\s\S]*?<\/Link>/g) ?? [];
+    expect(links).toHaveLength(1);
+    const row = links[0];
+    expect(row.match(/href=/g) ?? []).toEqual(["href="]);
+    expect(row).toContain("href={action.href}");
+    expect(row).toContain("{action.label}");
+    expect(row).not.toMatch(/<button\b|<a\b|<form\b|onClick|onSubmit|onMouse|onPointer|onTouch/);
+    // The only control besides it opens the cushion line, in this file's state.
+    expect(CARD.match(/onClick=/g) ?? []).toEqual(["onClick="]);
+    expect(CARD).toContain("onClick={() => setOpen((was) => !was)}");
+    expect(CARD).not.toMatch(/\bfetch\b|localStorage|sessionStorage|indexedDB|document\.cookie|router\.|useRouter/);
+    expect(CARD).not.toMatch(/\bformat\w*\(/);
+  });
+
+  it("no tabular figures or monospace face on the dashboard; amounts carry ui-amount", () => {
+    for (const [file, source] of [["page", PAGE], ["StatusCard", CARD]] as const) {
+      expect(source, file).not.toMatch(/tabular-nums|font-mono|monospace|font-variant-numeric/);
+    }
+    expect(JSX).toMatch(/className="[^"]*\bui-amount\b[^"]*">\{row\.amount\}/);
   });
 
   it("drops the previous next step before the request, and sets it only from the checked body", () => {

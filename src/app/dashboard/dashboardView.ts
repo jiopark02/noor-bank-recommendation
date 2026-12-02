@@ -6,63 +6,63 @@
 // here formats an amount or adds one up. The rules, executed by
 // dashboardView.test.ts:
 //   - While loading, after a failed load and with no bank connected, no
-//     amount is drawn anywhere.
-//   - The safe-to-spend sentence is drawn only with an amount the engine
-//     sent (safeToSpendView).
-//   - The next step carries at most one link, and a link only goes
-//     somewhere (nextStepLink).
-//   - The update line is counted in the time zone the summary request
-//     carried, the same rule as Money and Plan (connectionsUpdatedLine).
+//     amount is drawn anywhere, and a failed load is one fixed sentence, never
+//     text from the server.
+//   - The status card is dashboardStatus's: one amount the summary sent, in
+//     one of three states.
+//   - The charges coming up are comingUp's, over the figure's period, counted
+//     from today on the calendar of the zone the request carried.
+//   - The update line is counted in that zone too, the same rule as Money and
+//     Plan (connectionsUpdatedLine). A bank that needs signing in again adds
+//     one Reconnect link to that line, whatever the status says.
 //   - What the user owns and owes is the Plan screen's figure, from the same
-//     functions (planNetWorth, netWorthView).
+//     function (planNetWorth), as one number (netWorthFigure).
 // =============================================================================
 
 import {
+  DASHBOARD_RECONNECT,
+  calendarDayIn,
+  comingUp,
   connectionsUpdatedLine,
-  nextActionCard,
-  nextStepLink,
-  safeToSpendView,
+  dashboardStatus,
   type BankView,
-  type NextStepLink,
-  type SafeToSpendView,
+  type ComingUpRow,
+  type DashboardLink,
+  type DashboardStatus,
   type ScreenNextAction,
   type ScreenSummaryResponse,
 } from "@/lib/bankSummaryView";
-import { netWorthView, planNetWorth, type NetWorthView, type PlanAccount } from "@/lib/planView";
+import { netWorthFigure, planNetWorth, type NetWorthFigure, type PlanAccount } from "@/lib/planView";
 
 export const DASHBOARD_LOADING = "Loading your bank data...";
+/** The same sentence Money draws for a failed load (moneyView's MONEY_LOAD_FAILED). */
 export const DASHBOARD_NOT_READ = "We couldn't read any of your banks just now.";
 export const DASHBOARD_NO_CONNECTION =
   "Connect a bank to see what you can spend and what you own and owe.";
-export const DASHBOARD_CONNECT_LINK: NextStepLink = { href: "/money", label: "Go to Money" };
-
-/** Today in the browser's own calendar, as the page title: "Tuesday, December 1". */
-export function todayHeading(now: Date): string {
-  return now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
-}
-
-export interface DashboardNextStep {
-  text: string;
-  link: NextStepLink | null;
-}
+export const DASHBOARD_CONNECT_LINK: DashboardLink = { href: "/money", label: "Go to Money" };
+export const COMING_UP_TITLE = "Coming up";
 
 /**
  *   loading     - draw `line`, no amount
  *   none        - no bank connected: draw `line` and `link`, no amount
  *   unavailable - the load failed: draw `line`, no amount
- *   ready       - draw each part that is not null or hidden
+ *   ready       - draw the update line with its Reconnect link, the status
+ *                 card, the charges coming up and the net worth, each that
+ *                 is not null
  */
 export type DashboardMoney =
   | { kind: "loading"; line: string }
-  | { kind: "none"; line: string; link: NextStepLink }
+  | { kind: "none"; line: string; link: DashboardLink }
   | { kind: "unavailable"; line: string }
   | {
       kind: "ready";
-      nextStep: DashboardNextStep | null;
-      spend: SafeToSpendView;
       /** How fresh the figures are; null when no bank was read. */
       updated: string | null;
-      netWorth: NetWorthView;
+      /** Drawn at the end of the update line while a bank needs signing in again. */
+      reconnect: DashboardLink | null;
+      status: DashboardStatus;
+      comingUp: { rows: ComingUpRow[]; allLabel: string; href: string } | null;
+      netWorth: NetWorthFigure;
     };
 
 export interface DashboardInput {
@@ -74,8 +74,8 @@ export interface DashboardInput {
   nextAction: ScreenNextAction | null;
   /** The time zone the summary request carried. */
   timeZone: string | null;
-  /** The text the failed load ended with, if any. */
-  error: string | null;
+  /** When the screen is drawn; the charges coming up are counted from its day. */
+  now: Date;
 }
 
 export function dashboardMoney(input: DashboardInput): DashboardMoney {
@@ -85,16 +85,16 @@ export function dashboardMoney(input: DashboardInput): DashboardMoney {
     return { kind: "none", line: DASHBOARD_NO_CONNECTION, link: DASHBOARD_CONNECT_LINK };
   }
   if (view.figures !== "ready" || response === null || response.summary === null) {
-    return { kind: "unavailable", line: input.error ?? DASHBOARD_NOT_READ };
+    return { kind: "unavailable", line: DASHBOARD_NOT_READ };
   }
   const summary = response.summary;
-  const card = nextActionCard(view, summary, input.nextAction);
+  const coming = comingUp(summary, calendarDayIn(input.now, input.timeZone));
   return {
     kind: "ready",
-    nextStep:
-      card.kind === "line" ? { text: card.text, link: nextStepLink(card, input.nextAction) } : null,
-    spend: safeToSpendView(view, summary),
     updated: connectionsUpdatedLine(response.connections, input.timeZone),
-    netWorth: netWorthView(planNetWorth(response.connections, input.planAccounts, summary)),
+    reconnect: view.actions.some((a) => a.kind === "relink") ? DASHBOARD_RECONNECT : null,
+    status: dashboardStatus(view, summary, input.nextAction),
+    comingUp: coming === null ? null : { rows: coming.rows, allLabel: coming.allLabel, href: "/money" },
+    netWorth: netWorthFigure(planNetWorth(response.connections, input.planAccounts, summary)),
   };
 }

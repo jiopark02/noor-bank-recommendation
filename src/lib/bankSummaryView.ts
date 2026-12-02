@@ -1204,8 +1204,8 @@ export type SpendableCashTile =
  * cash it would have used is not known to be complete or fresh. The one
  * exception is a figure held back only because no bank reported a recurring
  * charge: the balances are known then, so the amount is the cash total the
- * summary carries for that case, when it carries one. nextActionCard reads
- * only whether a checking account is linked from it.
+ * summary carries for that case, when it carries one. No screen draws it
+ * now; the engine-flow tests read it to hold when that cash total is sent.
  */
 export function spendableCashTile(summary: ScreenSummary | null): SpendableCashTile {
   if (summary === null) return { kind: "amount", cents: 0 };
@@ -1274,56 +1274,23 @@ export function safeToSpendHiddenReason(
 }
 
 /**
- * What the dashboard says when it gives no safe-to-spend figure, by reason.
- * A bank that was not read has its own sentence (SAFE_TO_SPEND_BANKS_NOT_READ),
- * drawn below the steps for each bank, so it has no entry here.
+ * What the dashboard says when it gives no spending figure, by reason: a fact
+ * about the data, in the third person, naming no amount. A bank that was not
+ * read has its own sentence (SAFE_TO_SPEND_BANKS_NOT_READ).
  */
 export const HIDDEN_SAFE_TO_SPEND_ANSWER: Readonly<
   Record<Exclude<SafeToSpendHidden, "banks_not_read">, string>
 > = {
-  no_cash_account:
-    "I don't see a checking balance to work from yet, so I can't give a spending number.",
-  balance_unknown:
-    "I can't see an up-to-date balance for your account yet, so I'm not giving a spending number.",
-  recurring_unknown:
-    "I can't tell what recurring charges you have yet, so I'm not giving a spending number.",
-  history_incomplete:
-    "I don't have your full transaction history yet, so I'm not giving a spending number.",
-  other: "I can't work out a spending number from these accounts yet.",
+  no_cash_account: "No checking account is linked, so there is no spending number.",
+  balance_unknown: "A balance isn't up to date yet, so there is no spending number.",
+  recurring_unknown: "Recurring charges aren't known yet, so there is no spending number.",
+  history_incomplete: "The transaction history isn't complete yet, so there is no spending number.",
+  other: "A spending number can't be worked out from these accounts yet.",
 };
 
 /** Said in place of the figure when a bank was not read. */
 export const SAFE_TO_SPEND_BANKS_NOT_READ =
-  "Not every bank synced, so I'm not giving a spending number yet: it could miss a card balance.";
-
-/**
- *   figure    - draw `statement`, then `note` under it
- *   held_back - draw `text`, which names no amount
- *   hidden    - draw nothing: the figures are not ready
- */
-export type SafeToSpendView =
-  | { kind: "figure"; statement: string; note: string }
-  | { kind: "held_back"; text: string }
-  | { kind: "hidden" };
-
-/**
- * The dashboard's safe-to-spend block. A figure is stated only when
- * safeToSpendHiddenReason says it may be shown and the engine sent an amount;
- * a figure the engine computed without an amount is held back with the
- * general sentence, never stated as $0.00.
- */
-export function safeToSpendView(view: BankView, summary: ScreenSummary | null): SafeToSpendView {
-  if (view.figures !== "ready" || summary === null) return { kind: "hidden" };
-  const reason = safeToSpendHiddenReason(view, summary);
-  if (reason === "banks_not_read") return { kind: "held_back", text: SAFE_TO_SPEND_BANKS_NOT_READ };
-  if (reason !== null) return { kind: "held_back", text: HIDDEN_SAFE_TO_SPEND_ANSWER[reason] };
-  const s = summary.safeToSpend;
-  if (s.amountCents === null || s.horizon === null || s.totals === null) {
-    return { kind: "held_back", text: HIDDEN_SAFE_TO_SPEND_ANSWER.other };
-  }
-  const lines = safeToSpendLines(s.amountCents, s.horizon, s.totals.cushionFloorCents);
-  return { kind: "figure", statement: lines.statement, note: lines.note };
-}
+  "Not every bank was read, so there is no spending number yet.";
 
 /** Plain code-unit order, the same on every platform and in every locale. */
 function compareText(a: string, b: string): number {
@@ -1384,186 +1351,201 @@ export function recurringDateLine(item: {
   return "date";
 }
 
-/**
- * The dashboard's safe-to-spend sentence and the line under it. What the
- * figure sets aside is named in words, never itemized, because the parts the
- * summary carries do not add up to it. A negative figure is the shortfall,
- * stated as its absolute value.
- *
- * The figure is what is left after a cushion is kept in the account, and the
- * note says so with the cushion's amount, the only other amount in the
- * lines. That amount is the one the figure was computed with, passed in; it
- * is never written here. With no cushion (0, or none given) the note names
- * none.
- */
-export function safeToSpendLines(
-  amountCents: number,
-  horizon: { to: string; rule: string },
-  cushionFloorCents: number | null
-): { statement: string; note: string } {
-  const reach = safeToSpendHorizonPhrase(horizon);
-  const cushion =
-    cushionFloorCents !== null && cushionFloorCents > 0 ? formatCents(cushionFloorCents) : null;
-  if (amountCents >= 0) {
-    return {
-      statement: `You can spend ${formatCents(amountCents)} ${reach}.`,
-      note:
-        "Upcoming bills, card payments, your usual spending and other expected costs are already set aside" +
-        (cushion === null ? "." : `, and a ${cushion} cushion stays in your account.`),
-    };
-  }
-  return {
-    statement: `What's set aside ${reach} comes to about ${formatCents(
-      -amountCents
-    )} more than your cash.`,
-    note:
-      "That covers upcoming bills, card payments, your usual spending and other expected costs" +
-      (cushion === null ? "." : `, plus a ${cushion} cushion kept in your account.`),
-  };
-}
+// ---- the dashboard's status card and the charges coming up -----------------------
 
-/**
- * How far the safe-to-spend figure reaches, for a sentence: "through Nov 30"
- * when it runs to the end of the month, and "until your next income on
- * Nov 21" when it runs to the next income date, which it does not include.
- */
-export function safeToSpendHorizonPhrase(horizon: { to: string; rule: string }): string {
-  const day = formatCalendarDay(horizon.to);
-  return horizon.rule === "next_income_date"
-    ? `until your next income on ${day}`
-    : `through ${day}`;
-}
-
-// ---- the next step --------------------------------------------------------------
-
-/**
- *   line   - draw this one sentence at the top of the dashboard
- *   hidden - draw nothing
- */
-export type NextActionCard = { kind: "hidden" } | { kind: "line"; text: string };
-
-/** A bank was not read: the steps for each bank are drawn below this line. */
-export const NEXT_ACTION_BANK_NEEDS_ATTENTION =
-  "A bank connection needs your attention. See the steps below.";
-export const NEXT_ACTION_NOT_ENOUGH_DATA =
-  "There isn't enough bank data yet to suggest a next step.";
-export const NEXT_ACTION_NOTHING_TO_MOVE =
-  "Nothing needs moving right now. Your spending number is below.";
-
-/**
- * The dashboard's next-step line, from the step the engine picked. The app
- * writes every sentence; the engine supplies only the kind and the amount,
- * which is the only amount a sentence names. A sentence never names a
- * product, an institution or an account, never states a rate or an expected
- * return, and never says the app moves money: any move is the user's own.
- *
- * Nothing is drawn unless the figures are ready, and nothing when the engine
- * picked no step: that it has nothing to suggest does not mean nothing is
- * wrong, so it is not put into words.
- *
- * By kind:
- *   - The step the engine picks when it could not compute safe-to-spend is
- *     worded from what the screen already decided, never decided again here:
- *     a bank that was not read (view.actions) points at the steps drawn for
- *     each bank. With every bank read, the line asks for a checking account
- *     exactly when spendableCashTile finds none linked; any other reason
- *     gets the general line.
- *   - Every other step is drawn only with an amount above zero.
- *   - A step whose amount comes from the balances behind safe-to-spend is
- *     drawn only where the safe-to-spend figure itself may be: with the
- *     figure held back, a bank that was not read could change the amount.
- *   - The step that is the safe-to-spend figure names no amount: the
- *     dashboard states that figure once already.
- *   - A recurring-charges step names a monthly amount, so it is drawn only
- *     while recurring charges are known and every bank was read: a bank that
- *     was not read (view.actions, the same test the per-bank steps are drawn
- *     under) may hold charges the amount leaves out.
- */
-export function nextActionCard(
-  view: BankView,
-  summary: ScreenSummary | null,
-  next: ScreenNextAction | null
-): NextActionCard {
-  const hidden: NextActionCard = { kind: "hidden" };
-  const line = (text: string): NextActionCard => ({ kind: "line", text });
-  if (view.figures !== "ready" || summary === null || next === null) return hidden;
-  const pick = next.pick;
-  if (pick === null) return hidden;
-  const notShown = safeToSpendHiddenReason(view, summary);
-
-  if (pick.kind === "fix_connection") {
-    // Safe-to-spend is shown, so the screen has no missing data to name.
-    if (notShown === null) return hidden;
-    if (view.actions.length > 0) return line(NEXT_ACTION_BANK_NEEDS_ATTENTION);
-    if (spendableCashTile(summary).kind === "no_cash_account") return line(NO_CASH_ACCOUNT_HINT);
-    return line(NEXT_ACTION_NOT_ENOUGH_DATA);
-  }
-
-  if (pick.amountCents === null || pick.amountCents <= 0) return hidden;
-  const amount = formatCents(pick.amountCents);
-
-  if (pick.kind === "review_recurring") {
-    if (view.actions.length > 0 || summary.recurring.totalMonthlyCents === null) return hidden;
-    return line(
-      `About ${amount} a month goes to subscriptions and other optional recurring charges. ` +
-        "It's worth checking you still want them all."
-    );
-  }
-
-  const horizon = summary.safeToSpend.horizon;
-  if (!view.showSafeToSpend || notShown !== null || horizon === null) return hidden;
-  if (pick.kind === "safe_spend") return line(NEXT_ACTION_NOTHING_TO_MOVE);
-  const due =
-    `Bills and payments coming up ${safeToSpendHorizonPhrase(horizon)} come to about ${amount} ` +
-    "more than the cash in your checking.";
-  switch (pick.kind) {
-    case "cover_bills":
-      return line(`${due} Adding ${amount} before then would cover them.`);
-    case "move_to_checking":
-      return line(`${due} You could move ${amount} over from your savings to cover them.`);
-    case "move_to_emergency":
-      return line(
-        `You have about ${amount} beyond what your bills and usual spending need. ` +
-          "You could move it into savings as an emergency cushion."
-      );
-    case "pay_card":
-      return line(`You could put about ${amount} toward your credit card balance.`);
-    default:
-      return hidden;
-  }
-}
-
-/** A link drawn under the next-step line: where the user can see the step. */
-export interface NextStepLink {
+/** A link drawn on the dashboard: where the user can do something. It changes nothing. */
+export interface DashboardLink {
   href: string;
   label: string;
 }
 
-/**
- * The one link under each kind of next step. A link only goes somewhere: it
- * changes nothing, and every move it points to is the user's own. A step with
- * nothing to do has none.
- */
-export const NEXT_STEP_LINKS: Readonly<
-  Record<(typeof NEXT_ACTION_KINDS)[number], NextStepLink | null>
-> = {
-  fix_connection: { href: "/money", label: "Reconnect" },
-  cover_bills: { href: "/money", label: "See your accounts" },
-  move_to_checking: { href: "/money", label: "See your accounts" },
-  move_to_emergency: { href: "/money", label: "See your accounts" },
-  pay_card: { href: "/money", label: "See your cards" },
-  review_recurring: { href: "/money", label: "See recurring charges" },
-  safe_spend: null,
-};
+/** The one place the dashboard sends a bank that needs signing in again. */
+export const DASHBOARD_RECONNECT: DashboardLink = { href: "/money", label: "Reconnect" };
 
 /**
- * The link for a next-step line: null unless nextActionCard drew a line for
- * this step, and null for a step with nothing to do.
+ * The status card at the top of the dashboard. Every amount in it is one
+ * amount the summary sent, formatted once; nothing is added or taken away.
+ *   short     - draw a status dot and `line`; `action`, when not null, is a
+ *               link row under it to where the move can be made
+ *   free      - draw a status dot and `line`
+ *   held_back - draw a grey dot and `line`, which names no amount
+ * `cushion`, when not null, is the one line the status line opens to.
  */
-export function nextStepLink(
-  card: NextActionCard,
+export type DashboardStatus =
+  | { kind: "short"; line: string; action: DashboardLink | null; cushion: string | null }
+  | { kind: "free"; line: string; cushion: string | null }
+  | { kind: "held_back"; line: string };
+
+/** The cushion line under a figure the cushion was kept out of. */
+export function cushionLine(cushionFloorCents: number | null): string | null {
+  if (cushionFloorCents === null || cushionFloorCents <= 0) return null;
+  return `Your ${formatCents(cushionFloorCents)} cushion isn't counted as spendable.`;
+}
+
+/**
+ * The status, decided in this order:
+ *   1. The figure may not be shown (safeToSpendHiddenReason), or the engine
+ *      sent no amount: held back, with the sentence for the reason.
+ *   2. The engine's pick is a shortfall in checking (cover_bills or
+ *      move_to_checking) with an amount above zero: short by that amount,
+ *      with the move as the action. It is the one shortfall amount on the
+ *      card; the safe-to-spend amount is not drawn beside it.
+ *   3. Otherwise the safe-to-spend amount: 0 or more is free to spend, below
+ *      0 is short by its absolute value, with no action.
+ * The engine picks a shortfall only when it computed the figure, so rule 1
+ * never hides a shortfall the figure would have shown.
+ *
+ * The date is the figure's horizon: "until" the next income date, which the
+ * figure does not include, and "through" the month's last day, which it does.
+ * The action names no account: the engine sends none to the browser, and it
+ * takes a move from savings only from a savings-type account.
+ */
+export function dashboardStatus(
+  view: BankView,
+  summary: ScreenSummary,
   next: ScreenNextAction | null
-): NextStepLink | null {
-  if (card.kind !== "line" || next === null || next.pick === null) return null;
-  return NEXT_STEP_LINKS[next.pick.kind];
+): DashboardStatus {
+  const s = summary.safeToSpend;
+  const reason = safeToSpendHiddenReason(view, summary);
+  if (reason === "banks_not_read") return { kind: "held_back", line: SAFE_TO_SPEND_BANKS_NOT_READ };
+  if (reason !== null) return { kind: "held_back", line: HIDDEN_SAFE_TO_SPEND_ANSWER[reason] };
+  if (s.amountCents === null || s.horizon === null || s.totals === null) {
+    return { kind: "held_back", line: HIDDEN_SAFE_TO_SPEND_ANSWER.other };
+  }
+  const day = formatCalendarDay(s.horizon.to);
+  const pick = next === null ? null : next.pick;
+  if (
+    pick !== null &&
+    (pick.kind === "cover_bills" || pick.kind === "move_to_checking") &&
+    pick.amountCents !== null &&
+    pick.amountCents > 0
+  ) {
+    const amount = formatCents(pick.amountCents);
+    return {
+      kind: "short",
+      line: `${amount} short by ${day}`,
+      action: {
+        href: "/money",
+        label: pick.kind === "move_to_checking" ? `Move ${amount} from savings` : `Add ${amount} to checking`,
+      },
+      // The shortfall is bills against the cash in checking; no cushion is in it.
+      cushion: null,
+    };
+  }
+  const cushion = cushionLine(s.totals.cushionFloorCents);
+  if (s.amountCents < 0) {
+    return { kind: "short", line: `${formatCents(-s.amountCents)} short by ${day}`, action: null, cushion };
+  }
+  const word = s.horizon.rule === "next_income_date" ? "until" : "through";
+  return { kind: "free", line: `${formatCents(s.amountCents)} free to spend ${word} ${day}`, cushion };
+}
+
+/** One charge coming up: its first letter, name, expected date and amount. */
+export interface ComingUpRow {
+  key: string;
+  initial: string;
+  name: string;
+  date: string;
+  amount: string;
+}
+
+/** At most this many charges are listed; the rest are on the money screen. */
+export const COMING_UP_ROWS = 3;
+
+/** Without a safe-to-spend horizon, charges this many days ahead are listed. */
+export const COMING_UP_DEFAULT_DAYS = 30;
+
+/** A recurring charge's amount as the money screen writes it. */
+export function monthlyAmountLabel(monthlyCents: number | null): string {
+  return monthlyCents === null ? "Amount unknown" : `${formatCents(monthlyCents)} a month`;
+}
+
+/** The first character of a name, upper-cased, kept whole when it is a surrogate pair. */
+export function nameInitial(name: string): string {
+  const t = name.trim();
+  if (t === "") return "?";
+  const code = t.charCodeAt(0);
+  const first = code >= 0xd800 && code <= 0xdbff && t.length > 1 ? t.slice(0, 2) : t.charAt(0);
+  return first.toUpperCase();
+}
+
+/** A calendar date (YYYY-MM-DD) plus `days`, on the UTC axis. */
+function addDays(isoDate: string, days: number): string {
+  const at = new Date(isoDate + "T00:00:00Z").getTime() + days * 86_400_000;
+  return new Date(at).toISOString().slice(0, 10);
+}
+
+/**
+ * Today as a calendar date (YYYY-MM-DD) in `timeZone`, the zone the summary
+ * request carried. A zone that is null, or that the browser does not know,
+ * reads the day on the UTC calendar.
+ */
+export function calendarDayIn(at: Date, timeZone: string | null): string {
+  const read = (zone: string) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(at);
+    const part = (type: string) => {
+      for (let i = 0; i < parts.length; i++) if (parts[i].type === type) return parts[i].value;
+      return "";
+    };
+    return `${part("year")}-${part("month")}-${part("day")}`;
+  };
+  if (timeZone !== null) {
+    try {
+      return read(timeZone);
+    } catch {
+      // A zone this browser does not know: the UTC calendar instead.
+    }
+  }
+  return read("UTC");
+}
+
+/**
+ * The recurring charges expected from today to the end of the safe-to-spend
+ * horizon, by date, at most COMING_UP_ROWS. Only the period is decided here;
+ * no amount is added up.
+ *   - A charge is listed only with a date the engine expected that has not
+ *     passed (recurringDateLine is "date" and the charge is not past due).
+ *   - The period ends at the horizon: before the next income date, which the
+ *     figure does not include, and on the month's last day, which it does.
+ *     With no horizon (the figure held back) it ends COMING_UP_DEFAULT_DAYS
+ *     after today.
+ *   - Charges on the same day keep the money screen's order.
+ * null when no charge falls in the period. `total` is the number of
+ * recurring charges the money screen lists.
+ */
+export function comingUp(
+  summary: ScreenSummary,
+  today: string
+): { rows: ComingUpRow[]; total: number; allLabel: string } | null {
+  const horizon = summary.safeToSpend.horizon;
+  const end = horizon === null ? addDays(today, COMING_UP_DEFAULT_DAYS) : horizon.to;
+  const endIncluded = horizon === null || horizon.rule !== "next_income_date";
+  const items = summary.recurring.items.filter((item) => {
+    if (recurringDateLine(item) !== "date" || item.pastDue || item.nextDate === null) return false;
+    if (item.nextDate < today) return false;
+    return endIncluded ? item.nextDate <= end : item.nextDate < end;
+  });
+  if (items.length === 0) return null;
+  const ordered = items.slice().sort((a, b) => {
+    const da = a.nextDate as string;
+    const db = b.nextDate as string;
+    return da < db ? -1 : da > db ? 1 : compareRecurringItems(a, b);
+  });
+  const total = summary.recurring.items.length;
+  return {
+    rows: ordered.slice(0, COMING_UP_ROWS).map((item) => ({
+      key: item.streamId,
+      initial: nameInitial(item.label),
+      name: item.label,
+      date: formatCalendarDay(item.nextDate as string),
+      amount: monthlyAmountLabel(item.monthlyCents),
+    })),
+    total,
+    allLabel: `All ${total} in Money`,
+  };
 }

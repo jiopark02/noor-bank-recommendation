@@ -6,7 +6,8 @@ import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { PageLayout } from "@/components/layout";
 import HouseholdCard from "./HouseholdCard";
-import { dashboardMoney, todayHeading } from "./dashboardView";
+import StatusCard from "./StatusCard";
+import { COMING_UP_TITLE, dashboardMoney } from "./dashboardView";
 import { buildJsonAuthorizedHeaders } from "@/lib/supabaseAuthHeaders";
 import { getSupabaseBearerHeaders, readSession } from "@/lib/supabase-browser";
 import {
@@ -30,7 +31,6 @@ import {
 import {
   browserTimeZone,
   decideBankView,
-  describeBankAction,
   parseFinanceSummaryResponse,
   parseSummaryNextAction,
   type ScreenNextAction,
@@ -335,15 +335,16 @@ export default function HomePage() {
     fetchState: moneyError ? "failed" : hasMoneyData ? "loaded" : "loading",
     response: bank,
   });
-  // Everything drawn below the date is decided by dashboardView from this
-  // load; the page lays it out and formats no amount.
+  // Everything drawn from bank data is decided by dashboardView from this
+  // load; the page lays it out and formats no amount. A failed load is one
+  // fixed sentence there, so no text from the server reaches the screen.
   const money = dashboardMoney({
     view,
     response: bank,
     planAccounts,
     nextAction,
     timeZone: sentTimeZone,
-    error: moneyError,
+    now: new Date(),
   });
 
   // Reloads rather than reading again: a client whose auth read has hung stays
@@ -387,112 +388,83 @@ export default function HomePage() {
 
   return (
     <PageLayout>
-      <header className="mb-8">
-        <h1 className="font-display text-[30px] text-ui-ink">
-          {todayHeading(new Date())}
-        </h1>
-      </header>
-
-      <section className="flex flex-col gap-8 font-ui">
-        {money.kind === "ready" && money.nextStep !== null && (
-          <div aria-labelledby="dashboard-next-step">
-            <h2 id="dashboard-next-step" className="sr-only">
-              Next step
-            </h2>
-            <p className="font-display text-[28px] leading-snug text-ui-ink tabular-nums">
-              {money.nextStep.text}
-            </p>
-            {money.nextStep.link !== null && (
+      <section className="flex flex-col gap-10 font-ui">
+        {money.kind === "ready" && (money.updated !== null || money.reconnect !== null) && (
+          <div className="flex min-h-[44px] items-center gap-3 text-[13px] text-ui-muted">
+            {money.updated !== null && <p>{money.updated}</p>}
+            {money.reconnect !== null && (
               <Link
-                href={money.nextStep.link.href}
-                className="mt-4 flex min-h-[44px] w-full items-center justify-center rounded-ui-lg bg-ui-ink px-4 text-[15px] text-white"
+                href={money.reconnect.href}
+                className="inline-flex min-h-[44px] items-center text-ui-ink underline underline-offset-2"
               >
-                {money.nextStep.link.label}
+                {money.reconnect.label}
               </Link>
             )}
           </div>
         )}
 
-        {view.actions.length > 0 && (
-          <div className="rounded-ui-lg bg-ui-dangerSoft px-4 py-3 space-y-3">
-            {view.actions.map((action) => (
-              <div key={action.itemId}>
-                <p className="text-[14px] text-ui-ink">
-                  {describeBankAction(action)}
-                </p>
-                {action.kind === "relink" && (
-                  <Link
-                    href="/money"
-                    className="mt-2 inline-flex min-h-[44px] items-center rounded-ui-lg bg-ui-ink px-4 text-[14px] text-white"
-                  >
-                    Fix connection
-                  </Link>
-                )}
-                {action.kind === "retry" && (
-                  <button
-                    type="button"
-                    onClick={() => fetchLiveMoneyData()}
-                    className="mt-2 min-h-[44px] rounded-ui-lg border border-ui-line bg-white px-4 text-[14px] text-ui-ink"
-                  >
-                    Try again
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-
         {money.kind === "loading" && (
-          <p className="text-[14px] text-ui-muted" role="status">
+          <p className="text-[15px] text-ui-muted" role="status">
             {money.line}
           </p>
         )}
 
         {money.kind === "unavailable" && (
-          <p className="rounded-ui-lg bg-ui-surface px-4 py-3 text-[14px] text-ui-ink">
-            {money.line}
-          </p>
+          <p className="text-[15px] text-ui-ink">{money.line}</p>
         )}
 
         {money.kind === "none" && (
-          <div className="rounded-ui-lg bg-ui-surface px-4 py-4">
+          <div>
             <p className="text-[15px] text-ui-ink">{money.line}</p>
             <Link
               href={money.link.href}
-              className="mt-3 flex min-h-[44px] w-full items-center justify-center rounded-ui-lg bg-ui-ink px-4 text-[15px] text-white"
+              className="mt-1 inline-flex min-h-[44px] items-center text-[15px] text-ui-ink underline underline-offset-2"
             >
               {money.link.label}
             </Link>
           </div>
         )}
 
-        {money.kind === "ready" && money.spend.kind !== "hidden" && (
+        {money.kind === "ready" && <StatusCard status={money.status} />}
+
+        {money.kind === "ready" && money.comingUp !== null && (
           <div>
-            {money.spend.kind === "figure" ? (
-              <>
-                <p className="font-display text-[24px] leading-snug text-ui-ink tabular-nums">
-                  {money.spend.statement}
-                </p>
-                <p className="mt-2 text-[14px] text-ui-muted tabular-nums">
-                  {money.spend.note}
-                </p>
-              </>
-            ) : (
-              <p className="text-[15px] text-ui-ink">{money.spend.text}</p>
-            )}
+            <h2 className="text-[15px] text-ui-ink">{COMING_UP_TITLE}</h2>
+            <ul className="mt-3">
+              {money.comingUp.rows.map((row) => (
+                <li key={row.key} className="flex items-center gap-3 py-2">
+                  <span
+                    aria-hidden="true"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ui-surface text-[14px] text-ui-ink"
+                  >
+                    {row.initial}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[15px] text-ui-ink">{row.name}</p>
+                    <p className="text-[13px] text-ui-muted">{row.date}</p>
+                  </div>
+                  <p className="shrink-0 text-[15px] text-ui-ink ui-amount">{row.amount}</p>
+                </li>
+              ))}
+            </ul>
+            <Link
+              href={money.comingUp.href}
+              className="inline-flex min-h-[44px] items-center text-[14px] text-ui-ink underline underline-offset-2"
+            >
+              {money.comingUp.allLabel}
+            </Link>
           </div>
         )}
 
-        {money.kind === "ready" && money.updated !== null && (
-          <p className="text-[13px] text-ui-muted">{money.updated}</p>
-        )}
-
-        {money.kind === "ready" && (
+        {money.kind === "ready" && money.netWorth.kind !== "hidden" && (
           <div>
-            {money.netWorth.kind === "total" && (
-              <p className="text-[15px] text-ui-ink tabular-nums">
-                {money.netWorth.sentence}
-              </p>
+            {money.netWorth.kind === "amount" && (
+              <>
+                <h2 className="text-[15px] text-ui-muted">{money.netWorth.label}</h2>
+                <p className="mt-1 font-display text-[28px] leading-tight text-ui-ink">
+                  {money.netWorth.amount}
+                </p>
+              </>
             )}
             {money.netWorth.kind === "lines" &&
               money.netWorth.lines.map((line, i) => (

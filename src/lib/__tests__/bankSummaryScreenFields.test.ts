@@ -2,8 +2,14 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import {
+  calendarDayIn,
+  comingUp,
+  COMING_UP_DEFAULT_DAYS,
+  COMING_UP_ROWS,
   formatCentsOrDash,
   HIDDEN_SAFE_TO_SPEND_ANSWER,
+  monthlyAmountLabel,
+  nameInitial,
   orderRecurringItems,
   NO_CASH_ACCOUNT_HINT,
   parseFinanceSummaryResponse,
@@ -11,8 +17,6 @@ import {
   pickFields,
   recurringDateLine,
   safeToSpendHiddenReason,
-  safeToSpendHorizonPhrase,
-  safeToSpendLines,
   spendableCashTile,
   SUMMARY_RESPONSE_FIELDS,
   type BankView,
@@ -35,8 +39,7 @@ import {
  *   - the cash total drawn for any reason but the one where no bank
  *     reported a recurring charge, or not drawn for that one     -> tile
  *   - an unknown monthly amount drawn as $0.00/mo                 -> items
- *   - "through" used for the next-income horizon, or "until your next
- *     income" for the month-end one                              -> horizon
+ *   - a charge outside the safe-to-spend period listed as coming up -> T6
  *   - pickFields passing a field the list does not name, or passing a value
  *     that does not fit                                          -> pickFields
  *   - a hidden figure explained with the wrong reason             -> hidden
@@ -53,8 +56,6 @@ import {
  *     not taken as the payment hiding the date                    -> items
  *   - an item without paymentSincePredicted, or with a value the list
  *     does not name, read                                         -> items
- *   - the cushion's amount written into the lines instead of passed in,
- *     or left out of either line that has one                     -> cushion
  */
 
 function screenSummary(over: {
@@ -337,134 +338,135 @@ describe("recurring items", () => {
   });
 });
 
-describe("the safe-to-spend horizon in a sentence", () => {
-  it("the month-end horizon reads 'through' its last day", () => {
-    expect(safeToSpendHorizonPhrase({ to: "2026-11-30", rule: "end_of_calendar_month" })).toBe(
-      "through Nov 30"
-    );
-  });
-
-  it("the next-income horizon reads 'until your next income on' that day", () => {
-    expect(safeToSpendHorizonPhrase({ to: "2026-11-21", rule: "next_income_date" })).toBe(
-      "until your next income on Nov 21"
-    );
-  });
-});
-
-/*
- * The dashboard's safe-to-spend sentence and the note under it. The figure
- * also sets aside money the summary does not itemize, so the lines carry no
- * breakdown; a listed breakdown would not add up to it. The one other amount
- * is the cushion the figure leaves in the account, passed in from the
- * summary. The dashboard never reads the uncovered-obligations field
- * (dashboardBankReadErrors.test.ts), and the field lists carry neither that
- * field nor the itemized totals.
- *
- * Mutations that turn this block red:
- *   - a negative figure stated as anything but its absolute value  -> shortfall
- *   - the cash, recurring, card or buffer amounts listed again     -> amounts
- *   - the cushion's amount written in instead of passed in, or
- *     left out of the line for a figure of either sign             -> cushion
- *   - a cushion clause drawn for no cushion (0, or none given)     -> no cushion
- *   - uncoveredObligationsCents or an itemized total listed again  -> field list
- */
-describe("the dashboard's safe-to-spend lines", () => {
-  const monthEnd = { to: "2026-11-30", rule: "end_of_calendar_month" };
-  const nextIncome = { to: "2026-11-21", rule: "next_income_date" };
-  // Without a cushion: the lines as they read when none is kept.
-  const linesFor = (amountCents: number, horizon: { to: string; rule: string }) =>
-    safeToSpendLines(amountCents, horizon, 0);
-  const amountsIn = (text: string) => text.match(/\$[\d,]+\.\d{2}/g) ?? [];
-  // Not the engine's default, so an amount written into the lines shows.
-  const CUSHION = 30000;
-
-  it("a figure of 0 or more names the cushion it keeps, with the amount passed in", () => {
-    for (const horizon of [monthEnd, nextIncome]) {
-      const lines = safeToSpendLines(12345, horizon, CUSHION);
-      expect(lines.statement).toBe(linesFor(12345, horizon).statement);
-      expect(lines.note).toBe(
-        "Upcoming bills, card payments, your usual spending and other expected costs are already set aside, and a $300.00 cushion stays in your account."
-      );
-    }
-  });
-
-  it("a negative figure names the cushion too", () => {
-    for (const horizon of [monthEnd, nextIncome]) {
-      const lines = safeToSpendLines(-12345, horizon, CUSHION);
-      expect(lines.statement).toBe(linesFor(-12345, horizon).statement);
-      expect(lines.note).toBe(
-        "That covers upcoming bills, card payments, your usual spending and other expected costs, plus a $300.00 cushion kept in your account."
-      );
-    }
-  });
-
-  it("the figure and the cushion are the only amounts in the lines", () => {
-    for (const amount of [12345, -12345]) {
-      for (const horizon of [monthEnd, nextIncome]) {
-        const lines = safeToSpendLines(amount, horizon, CUSHION);
-        expect(amountsIn(lines.statement)).toEqual(["$123.45"]);
-        expect(amountsIn(lines.note)).toEqual(["$300.00"]);
-      }
-    }
-    expect(amountsIn(safeToSpendLines(12345, monthEnd, 75000).note)).toEqual(["$750.00"]);
-  });
-
-  it("no cushion, 0 or none given, reads as the lines without one", () => {
-    for (const amount of [12345, -12345]) {
-      for (const horizon of [monthEnd, nextIncome]) {
-        expect(safeToSpendLines(amount, horizon, null)).toEqual(linesFor(amount, horizon));
-        const lines = safeToSpendLines(amount, horizon, null);
-        expect(lines.note).not.toContain("cushion");
-        expect(linesFor(amount, horizon).note).not.toContain("cushion");
-      }
-    }
-  });
-
-  it("a figure of 0 or more, through the month's end", () => {
-    expect(linesFor(12345, monthEnd)).toEqual({
-      statement: "You can spend $123.45 through Nov 30.",
-      note:
-        "Upcoming bills, card payments, your usual spending and other expected costs are already set aside.",
-    });
-    expect(linesFor(0, monthEnd).statement).toBe("You can spend $0.00 through Nov 30.");
-  });
-
-  it("a figure of 0 or more, until the next income", () => {
-    expect(linesFor(12345, nextIncome)).toEqual({
-      statement: "You can spend $123.45 until your next income on Nov 21.",
-      note:
-        "Upcoming bills, card payments, your usual spending and other expected costs are already set aside.",
-    });
-  });
-
-  it("a negative figure, through the month's end, states its absolute value", () => {
-    expect(linesFor(-12345, monthEnd)).toEqual({
-      statement: "What's set aside through Nov 30 comes to about $123.45 more than your cash.",
-      note: "That covers upcoming bills, card payments, your usual spending and other expected costs.",
-    });
-  });
-
-  it("a negative figure, until the next income, states its absolute value", () => {
-    expect(linesFor(-12345, nextIncome)).toEqual({
-      statement:
-        "What's set aside until your next income on Nov 21 comes to about $123.45 more than your cash.",
-      note: "That covers upcoming bills, card payments, your usual spending and other expected costs.",
-    });
-  });
-
-  it("the field list carries the figure, the cash it starts from and the cushion, not a breakdown", () => {
+describe("the safe-to-spend field list", () => {
+  // Red if: uncoveredObligationsCents or an itemized total is listed again.
+  it("carries the figure, the cash it starts from and the cushion, not a breakdown", () => {
     const safe = SUMMARY_RESPONSE_FIELDS.summary.orNull.safeToSpend;
     expect(Object.keys(safe).sort()).toEqual(["amountCents", "horizon", "reason", "status", "totals"]);
     expect(Object.keys(safe.totals.orNull).sort()).toEqual(["cushionFloorCents", "spendableCashCents"]);
   });
+});
 
-  it("without a cushion the figure is the only amount in the lines", () => {
-    for (const amount of [12345, -12345]) {
-      for (const horizon of [monthEnd, nextIncome]) {
-        const lines = linesFor(amount, horizon);
-        expect(amountsIn(lines.statement + " " + lines.note)).toEqual(["$123.45"]);
-      }
-    }
+/*
+ * T6. The dashboard's charges coming up (comingUp): the period ends at the
+ * safe-to-spend horizon, and nothing is added up.
+ *
+ * Mutations that turn this block red:
+ *   - the end-of-period check removed, so a charge after the horizon is listed
+ *   - the next income date counted as inside the period, or the month's last
+ *     day as outside it
+ *   - the 30-day period used while a horizon is known, or none used without one
+ *   - a passed, assumed or already-paid date listed
+ *   - more than three rows, or rows not in date order
+ *   - a total of the amounts carried in the answer
+ */
+describe("T6: the charges coming up stay inside the figure's period", () => {
+  type Item = ScreenSummary["recurring"]["items"][number];
+  const item = (id: string, nextDate: string | null, over: Partial<Item> = {}): Item => ({
+    streamId: id,
+    label: id,
+    monthlyCents: 1000,
+    nextDate,
+    nextDateAssumedToday: false,
+    pastDue: false,
+    paymentSincePredicted: null,
+    ...over,
+  });
+  const TODAY = "2026-11-18";
+  const withItems = (items: Item[], horizon: ScreenSummary["safeToSpend"]["horizon"]) =>
+    screenSummary({ recurring: { totalMonthlyCents: 9999, items }, safeToSpend: { horizon } });
+  const names = (s: ScreenSummary) => (comingUp(s, TODAY)?.rows ?? []).map((r) => r.name);
+
+  it("month-end horizon: through its last day, not the day after", () => {
+    const s = withItems(
+      [item("in", "2026-11-25"), item("last", "2026-11-30"), item("after", "2026-12-01")],
+      { to: "2026-11-30", rule: "end_of_calendar_month" }
+    );
+    expect(names(s)).toEqual(["in", "last"]);
+  });
+
+  it("next-income horizon: up to the day before the income, not the income day", () => {
+    const s = withItems(
+      [item("before", "2026-11-19"), item("payday", "2026-11-20"), item("after", "2026-11-21")],
+      { to: "2026-11-20", rule: "next_income_date" }
+    );
+    expect(names(s)).toEqual(["before"]);
+  });
+
+  it("no horizon: the next 30 days, counting today", () => {
+    const s = withItems(
+      [item("today", "2026-11-18"), item("day30", "2026-12-18"), item("day31", "2026-12-19")],
+      null
+    );
+    expect(names(s)).toEqual(["today", "day30"]);
+    expect(COMING_UP_DEFAULT_DAYS).toBe(30);
+  });
+
+  it("lists only dates the engine expected that have not passed", () => {
+    const s = withItems(
+      [
+        item("yesterday", "2026-11-17"),
+        item("pastDue", "2026-11-19", { pastDue: true }),
+        item("assumed", "2026-11-19", { nextDateAssumedToday: true }),
+        item("paid", "2026-11-19", { paymentSincePredicted: "counted" }),
+        item("pending", "2026-11-19", { paymentSincePredicted: "pending" }),
+        item("noDate", null),
+        item("kept", "2026-11-19"),
+      ],
+      { to: "2026-11-30", rule: "end_of_calendar_month" }
+    );
+    expect(names(s)).toEqual(["kept"]);
+  });
+
+  it("by date, at most three rows, with the money screen's order on the same day", () => {
+    const s = withItems(
+      [
+        item("d", "2026-11-28"),
+        item("b", "2026-11-20", { monthlyCents: 500 }),
+        item("a", "2026-11-20", { monthlyCents: 900 }),
+        item("c", "2026-11-22"),
+      ],
+      { to: "2026-11-30", rule: "end_of_calendar_month" }
+    );
+    const answer = comingUp(s, TODAY);
+    expect(answer?.rows.map((r) => r.name)).toEqual(["a", "b", "c"]);
+    expect(answer?.rows).toHaveLength(COMING_UP_ROWS);
+    expect(COMING_UP_ROWS).toBe(3);
+  });
+
+  it("each row is the charge's own first letter, name, date and monthly amount; no total of amounts", () => {
+    const s = withItems(
+      [item("s1", "2026-11-20", { label: " netflix", monthlyCents: 1549 }), item("s2", "2026-11-21", { label: "Gym", monthlyCents: null })],
+      { to: "2026-11-30", rule: "end_of_calendar_month" }
+    );
+    expect(comingUp(s, TODAY)).toEqual({
+      rows: [
+        { key: "s1", initial: "N", name: " netflix", date: "Nov 20", amount: "$15.49 a month" },
+        { key: "s2", initial: "G", name: "Gym", date: "Nov 21", amount: "Amount unknown" },
+      ],
+      total: 2,
+      allLabel: "All 2 in Money",
+    });
+    expect(monthlyAmountLabel(1549)).toBe("$15.49 a month");
+    expect(monthlyAmountLabel(null)).toBe("Amount unknown");
+  });
+
+  it("nothing in the period: no block", () => {
+    const s = withItems([item("later", "2026-12-15")], { to: "2026-11-30", rule: "end_of_calendar_month" });
+    expect(comingUp(s, TODAY)).toBeNull();
+  });
+
+  it("today is the calendar day in the zone given, UTC when the zone is unknown", () => {
+    const at = new Date("2026-11-18T15:00:00Z");
+    expect(calendarDayIn(at, "America/Los_Angeles")).toBe("2026-11-18");
+    expect(calendarDayIn(at, "Asia/Seoul")).toBe("2026-11-19");
+    expect(calendarDayIn(at, null)).toBe("2026-11-18");
+    expect(calendarDayIn(at, "Not/AZone")).toBe("2026-11-18");
+  });
+
+  it("a name's first letter keeps a surrogate pair whole", () => {
+    expect(nameInitial("\u{1D400}bc")).toBe("\u{1D400}");
+    expect(nameInitial("  ")).toBe("?");
   });
 });
 
@@ -572,16 +574,19 @@ describe("the order recurring charges are drawn in", () => {
   });
 
   // Red if: a screen draws recurring charges from anything but the parsed
-  // body, or puts them in another order on its own; or the dashboard draws
-  // them again (the list lives on the money screen only).
-  it("the money screen draws recurring charges only from the parsed body, in its order, and the dashboard draws none", () => {
+  // body, or puts them in another order on its own; or the dashboard reads
+  // the charges itself instead of drawing comingUp's rows (the full list
+  // lives on the money screen).
+  it("the money screen draws recurring charges only from the parsed body, in its order, and the dashboard only comingUp's rows", () => {
     const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
     for (const page of ["../../app/dashboard/page.tsx", "../../app/money/page.tsx"]) {
       expect(read(page), page).toContain("parseFinanceSummaryResponse(");
     }
     for (const file of ["../../app/dashboard/page.tsx", "../../app/dashboard/dashboardView.ts"]) {
-      expect(read(file), file).not.toMatch(/\brecurring\b/);
+      expect(read(file), file).not.toMatch(/\.recurring\b|orderRecurringItems|\.sort\(/);
     }
+    expect(read("../../app/dashboard/dashboardView.ts").match(/\bcomingUp\(/g) ?? []).toHaveLength(1);
+    expect(read("../../app/dashboard/page.tsx")).toContain("{money.comingUp.rows.map((row) => (");
     // The money screen: moneyView maps the parsed summary's items as they
     // came, and the spend tab draws that list as it is given.
     const view = read("../../app/money/moneyView.ts");
