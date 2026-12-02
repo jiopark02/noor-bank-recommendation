@@ -1,0 +1,59 @@
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import {
+  buildStaticSystemPrompt,
+  generateSystemPrompt,
+  type UserContext,
+} from "../noorAIPrompt";
+
+/**
+ * The system prompt's text, pinned by SHA-256 and length. Any change to a
+ * single character of the prompt, the fixed part or the per-user context
+ * section, turns this red.
+ *
+ * Mutation that turns it red: any edit to the text buildStaticSystemPrompt or
+ * buildContextSection produces. A deliberate prompt change records new
+ * values here in the same commit, so the change is visible in review.
+ *
+ * The context's amounts stay under 1000 so toLocaleString adds no separator
+ * and the hash does not depend on the runner's locale.
+ */
+
+const CONTEXT: UserContext = {
+  firstName: "Ada",
+  lastName: "Lovelace",
+  hasCreditHistory: false,
+  monthlyIncome: 900,
+  monthlySpending: 800,
+  savingsGoal: 500,
+};
+
+function fingerprint(text: string): { sha256: string; length: number } {
+  return {
+    sha256: createHash("sha256").update(text, "utf8").digest("hex"),
+    length: text.length,
+  };
+}
+
+describe("system prompt text is pinned", () => {
+  it("the fixed part with bank data off", () => {
+    expect(fingerprint(buildStaticSystemPrompt({ plaidStateEnabled: false }))).toEqual({
+      sha256: "5da3cb5ec1b399ff17fbc77d06caf5d417a39a47b673d20f677c0d0b2d1da01c",
+      length: 7329,
+    });
+  });
+
+  it("the fixed part with bank data on", () => {
+    expect(fingerprint(buildStaticSystemPrompt({ plaidStateEnabled: true }))).toEqual({
+      sha256: "beb18e5ec871b306e62dd63877ebeefaf915c8a192014ca551e81ba1c0048f51",
+      length: 7277,
+    });
+  });
+
+  it("the whole prompt for a fixed user context", () => {
+    expect(fingerprint(generateSystemPrompt(CONTEXT))).toEqual({
+      sha256: "a6e2965278bd668174de2828112e3a536911db7612088433d2fbc2571698139b",
+      length: 7484,
+    });
+  });
+});
