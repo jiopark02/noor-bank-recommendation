@@ -520,7 +520,8 @@ describe("planIndicators and the spending chart", () => {
       const chart = insights();
       chart.monthlyFlow.months = { value: null, missing: c.reason };
       expect(planSpendingChart(chart).kind, `months ${c.reason}`).toBe(c.chart);
-      expect(planIndicators(chart).dataProblem, `months ${c.reason}`).toBe(c.problem);
+      // The monthly rows are drawn on the spend tab, not on this screen.
+      expect(planIndicators(chart).dataProblem, `months ${c.reason}`).toBe(false);
     }
     const top = insights();
     top.monthlyFlow.average = { value: null, missing: "data_problem" };
@@ -603,18 +604,20 @@ describe("planIndicators and the spending chart", () => {
     }
   });
 
-  // T14 (data). Mutation: planScreen handing the plan screen a chart again.
-  // The chart is drawn on the money screen's spend tab; a data problem in its
-  // months still turns this screen's note on.
-  it("T14: the plan screen is given no spending chart, and its months' data problem still shows the note", () => {
+  // T14 (data). Mutations: planScreen handing the plan screen a chart again;
+  // the chart's data problem turning this screen's note on again, from
+  // planScreen or from planIndicators. The chart is drawn on the money
+  // screen's spend tab, which says so itself.
+  it("T14: the plan screen is given no spending chart, and its months' data problem alone shows no note", () => {
     const i = insights();
     i.monthlyFlow.months = { value: months(["2026-09", "2026-10"]), missing: null };
     expect("chart" in screenOf([ok(1)], [account({ accountId: "chk", currentCents: 1000 })], i)).toBe(false);
     const broken = insights();
     broken.monthlyFlow.months = { value: null, missing: "data_problem" };
-    expect(screenOf([ok(1)], [account({ accountId: "chk", currentCents: 1000 })], broken).topNote).toBe(
-      PLAN_DATA_PROBLEM_NOTE
-    );
+    expect(planSpendingChart(broken).kind).toBe("data_problem");
+    expect(planIndicators(broken).flow.length).toBeGreaterThan(0);
+    expect(planIndicators(broken).cushion.length).toBeGreaterThan(0);
+    expect(screenOf([ok(1)], [account({ accountId: "chk", currentCents: 1000 })], broken).topNote).toBeNull();
   });
 
   // Mutation: the singular branch is removed.

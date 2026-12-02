@@ -681,8 +681,8 @@ export function planIndicators(insights: ScreenInsights | null): PlanIndicators 
     dataProblem = true;
   }
 
-  if (sectionView(insights.monthlyFlow.months).kind === "data_problem") dataProblem = true;
-
+  // The monthly spending rows are not read here: they are drawn on the money
+  // screen's spend tab, which says itself when they could not be used.
   return { dataProblem, flow, cushion };
 }
 
@@ -993,16 +993,15 @@ export function planScreen(
   timeZone: string | null
 ): PlanScreen {
   const { response, accounts, insights } = answer;
+  // Only the sections this screen draws turn its note on; the monthly
+  // spending chart is on the money screen's spend tab.
   const indicators = planIndicators(insights);
-  // The monthly spending chart is drawn on the money screen's spend tab; its
-  // data problem still turns this screen's note on.
-  const dataProblem = indicators.dataProblem || planSpendingChart(insights).kind === "data_problem";
 
   const netWorth = netWorthView(planNetWorth(response.connections, accounts, response.summary));
 
   return {
     asOf: connectionsUpdatedLine(response.connections, timeZone) ?? "",
-    topNote: planTopNote(response.connections, dataProblem),
+    topNote: planTopNote(response.connections, indicators.dataProblem),
     netWorth,
     indicators,
   };
