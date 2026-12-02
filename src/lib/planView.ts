@@ -58,8 +58,13 @@ export const FLOW_BLOCK_TITLE = "Money in and out";
 export const CUSHION_BLOCK_TITLE = "Savings cushion";
 export const SPENDING_CHART_TITLE = "Spending by month";
 export const SPENDING_CHART_NOTE = "Uncategorized spending isn't included.";
-/** A month, or a series of it, whose refunds were larger than its spending. */
+/** A month whose refunds were larger than its spending. */
 export const SPENDING_REFUNDS_EXCEEDED = "Refunds were more than spending";
+/**
+ * Written after the amount of a series whose refunds were larger than its
+ * spending, so the amount itself carries no minus sign.
+ */
+export const SPENDING_BACK = "back";
 /** A month whose refunds and spending came to exactly the same. */
 export const SPENDING_REFUNDS_MATCHED = "Refunds matched spending";
 /** A month with nothing spent and nothing refunded. */
@@ -703,7 +708,11 @@ export interface SpendingSegment {
 export interface SpendingDetailLine {
   key: SpendingSeriesKey;
   label: string;
-  /** A positive amount, or a sentence when the refunds were larger. */
+  /**
+   * The series' net sum as a positive amount; when the refunds were larger,
+   * its size followed by SPENDING_BACK ("$400.00 back"). Read with that word
+   * as a minus, a month's lines add up to its net sum.
+   */
   amount: string;
 }
 
@@ -774,6 +783,14 @@ function monthTotalText(totalCents: number, segments: SpendingSegment[]): string
   return segments.some((s) => s.cents !== 0) ? SPENDING_REFUNDS_MATCHED : SPENDING_NONE;
 }
 
+/**
+ * A series' net sum in words, never with a minus sign: the amount at or
+ * above zero, else its size followed by SPENDING_BACK.
+ */
+function seriesAmountText(cents: number): string {
+  return cents >= 0 ? formatCents(cents) : `${formatCents(-cents)} ${SPENDING_BACK}`;
+}
+
 /** The latest full months of spending, oldest first, each stacked by series. */
 export function planSpendingChart(insights: ScreenInsights | null): SpendingChart {
   if (insights === null) return { kind: "data_problem" };
@@ -826,12 +843,10 @@ export function planSpendingChart(insights: ScreenInsights | null): SpendingChar
         (s): SpendingDetailLine => ({
           key: s.key,
           label: s.label,
-          amount: s.cents > 0 ? formatCents(s.cents) : SPENDING_REFUNDS_EXCEEDED,
+          amount: seriesAmountText(s.cents),
         })
       );
-    const spoken = segments.map((s) =>
-      s.cents >= 0 ? `${s.label} ${formatCents(s.cents)}` : `${s.label} (${SPENDING_REFUNDS_EXCEEDED.toLowerCase()})`
-    );
+    const spoken = segments.map((s) => `${s.label} ${seriesAmountText(s.cents)}`);
     return {
       month: row.month,
       label,

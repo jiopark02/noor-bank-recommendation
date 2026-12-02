@@ -649,7 +649,7 @@ describe("planIndicators and the spending chart", () => {
       expect(row.segments).toHaveLength(4);
     }
     expect(chart.rows[0].srText).toBe(
-      "Sep 2026: Essentials $1,000.00, One-off costs $0.00, Flexible (refunds were more than spending), Loan payments $100.00."
+      "Sep 2026: Essentials $1,000.00, One-off costs $0.00, Flexible $20.00 back, Loan payments $100.00."
     );
     expect(chart.rows[1].srText).toBe("Oct 2026: Essentials $0.00, One-off costs $0.00, Flexible $0.00, Loan payments $0.00.");
   });
@@ -745,7 +745,7 @@ describe("planSpendingChart with refunds larger than spending", () => {
     expect(negative.rows[1].detail).toEqual([
       { key: "essentialCents", label: "Essentials", amount: "$117.46" },
       { key: "lumpyCents", label: "One-off costs", amount: "$50.00" },
-      { key: "discretionaryCents", label: "Flexible", amount: SPENDING_REFUNDS_EXCEEDED },
+      { key: "discretionaryCents", label: "Flexible", amount: "$550.00 back" },
     ]);
     const positive = rowsOf(mixed);
     expect(positive.rows[1].total).toBe("$600.00");
@@ -757,6 +757,30 @@ describe("planSpendingChart with refunds larger than spending", () => {
     ]);
     expect(zero.rows.map((r) => r.total)).toEqual([SPENDING_REFUNDS_MATCHED, SPENDING_NONE]);
     expect(zero.rows[1].detail).toEqual([]);
+  });
+
+  // Mutations: a series below zero written without its amount, or with its
+  // signed amount; the word after it dropped.
+  it("a month's detail lines, read with \"back\" as a minus, add up to its total", () => {
+    const row = rowsOf(mixed).rows[1];
+    expect(row.total).toBe("$600.00");
+    expect(row.detail).toEqual([
+      { key: "essentialCents", label: "Essentials", amount: "$600.00" },
+      { key: "lumpyCents", label: "One-off costs", amount: "$300.00" },
+      { key: "discretionaryCents", label: "Flexible", amount: "$400.00 back" },
+      { key: "debtPaymentsCents", label: "Loan payments", amount: "$100.00" },
+    ]);
+    const signed = row.detail.map((line) => {
+      const m = /^\$([\d,]+)\.(\d{2})( back)?$/.exec(line.amount);
+      if (m === null) throw new Error(`not an amount: ${line.amount}`);
+      const cents = Number(m[1].replace(/,/g, "")) * 100 + Number(m[2]);
+      return m[3] ? -cents : cents;
+    });
+    expect(signed.reduce((n, c) => n + c, 0)).toBe(row.totalCents);
+    expect(row.srText).toBe(
+      "Oct 2026: Essentials $600.00, One-off costs $300.00, Flexible $400.00 back, Loan payments $100.00."
+    );
+    for (const text of [row.srText, ...row.detail.map((l) => l.amount)]) expect(text).not.toContain("-$");
   });
 
   // Mutations: the branch for nothing to draw is removed; the two sentences
