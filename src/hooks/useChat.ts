@@ -1,9 +1,9 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import {
-  UserContext,
-  getContextualPrompts,
-  QUICK_PROMPTS,
-} from "@/lib/noorAIPrompt";
+  StarterPromptContext,
+  getStarterPrompts,
+  STARTER_PROMPTS,
+} from "@/lib/chatStarterPrompts";
 import {
   buildBearerOnlyHeaders,
   buildJsonAuthorizedHeaders,
@@ -27,7 +27,7 @@ export interface ChatMessage {
 
 interface UseChatOptions {
   userId?: string | null;
-  userContext?: UserContext;
+  userContext?: StarterPromptContext;
   loadHistory?: boolean;
 }
 
@@ -255,8 +255,8 @@ export function useChat({
 
   // Get contextual or default quick prompts
   const quickPrompts = userContext
-    ? getContextualPrompts(userContext)
-    : QUICK_PROMPTS.slice(0, 4);
+    ? getStarterPrompts(userContext)
+    : STARTER_PROMPTS.slice(0, 4);
 
   return {
     messages,

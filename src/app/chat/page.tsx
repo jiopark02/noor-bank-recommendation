@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { BottomNav, BOTTOM_NAV_CLEARANCE } from "@/components/layout";
 import { UserLevel, getUserFinanceLevel } from "@/lib/financeProTips";
 import { useChat } from "@/hooks/useChat";
-import { UserContext } from "@/lib/noorAIPrompt";
+import type { UserContext } from "@/lib/noorAIPrompt";
 import { supabase, readSession } from "@/lib/supabase-browser";
 import {
   PROTECTED_SESSION_RETRY,

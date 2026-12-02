@@ -5,6 +5,7 @@ import {
   generateSystemPrompt,
   type UserContext,
 } from "../noorAIPrompt";
+import { codeBySourceFile } from "./sourceProbe";
 
 /**
  * The system prompt's text, pinned by SHA-256 and length. Any change to a
@@ -55,5 +56,34 @@ describe("system prompt text is pinned", () => {
       sha256: "a6e2965278bd668174de2828112e3a536911db7612088433d2fbc2571698139b",
       length: 7484,
     });
+  });
+});
+
+/**
+ * The system prompt module stays on the server: the chat route is the only
+ * application file that imports a value from it, and the screen's starter
+ * prompts live in their own module (chatStarterPrompts.ts).
+ *
+ * Mutations that turn it red: the chat hook or page importing a value from
+ * the prompt module again, or the starter prompts moving back into it.
+ * A source probe: it reads comment-free text, so a dynamic import or a path
+ * built at run time is not seen.
+ */
+describe("the system prompt module is imported by the chat route only", () => {
+  const IMPORT_FROM_PROMPT =
+    /import\s+(?!type\s)[^;]*?from\s+["'](?:@\/lib\/|\.{1,2}\/(?:[\w.-]+\/)*)noorAIPrompt["']/;
+
+  it("no other application file imports a value from it", () => {
+    const found: string[] = [];
+    codeBySourceFile().forEach((source, file) => {
+      if (IMPORT_FROM_PROMPT.test(source)) found.push(file);
+    });
+    expect(found.sort()).toEqual(["app/api/chat/route.ts"]);
+  });
+
+  it("holds no starter prompts", () => {
+    const prompt = codeBySourceFile().get("lib/noorAIPrompt.ts") ?? "";
+    expect(prompt).not.toBe("");
+    expect(prompt).not.toMatch(/\bQUICK_PROMPTS\b|\bgetContextualPrompts\b|\bSTARTER_PROMPTS\b/);
   });
 });
