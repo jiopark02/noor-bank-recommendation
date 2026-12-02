@@ -17,6 +17,7 @@ import {
   cushionSentence,
   netWorthComposition,
   netWorthSentence,
+  netWorthTotalSentence,
   netWorthView,
   notCountedLine,
   planAccountGroups,
@@ -394,6 +395,33 @@ describe("planNetWorth", () => {
     }
     const owing = total(totalFor([account({ accountId: "chk", currentCents: 32000 }), card("visa", 1)]));
     expect(netWorthComposition(owing).owe).toMatchObject({ heading: "You owe $0.01", cents: 1 });
+  });
+
+  // Mutation: the branch for owing nothing is removed.
+  it("T35: owing nothing reads as what the user owns, alone", () => {
+    for (const accounts of [
+      [account({ accountId: "chk", currentCents: 32000 })],
+      [account({ accountId: "chk", currentCents: 32000 }), card("visa", 0)],
+    ]) {
+      const r = total(totalFor(accounts));
+      expect(netWorthTotalSentence(r)).toBe("You own $320.00.");
+      const screen = screenOf([ok(1)], accounts, insights());
+      if (screen.netWorth.kind !== "total") throw new Error("expected a total");
+      expect(screen.netWorth.sentence).toBe("You own $320.00.");
+    }
+  });
+
+  // Mutation: the branch is taken whenever the amount owed is zero or more.
+  it("T36: owing something, or a net of zero or below, keeps the sentence as it was", () => {
+    const some = total(totalFor([account({ accountId: "chk", currentCents: 52000 }), card("visa", 20000)]));
+    expect(netWorthTotalSentence(some)).toBe("You own $320.00 more than you owe.");
+    const below = total(totalFor([account({ accountId: "chk", currentCents: 10000 }), card("visa", 15000)]));
+    expect(netWorthTotalSentence(below)).toBe("You owe $50.00 more than you own.");
+    const even = total(totalFor([account({ accountId: "chk", currentCents: 10000 }), card("visa", 10000)]));
+    expect(netWorthTotalSentence(even)).toBe("You own $0.00 more than you owe.");
+    const empty = total(totalFor([account({ accountId: "chk", currentCents: 0 })]));
+    expect(netWorthTotalSentence(empty)).toBe(netWorthSentence(0));
+    for (const r of [some, below, even, empty]) expect(netWorthTotalSentence(r)).toBe(netWorthSentence(r.netCents));
   });
 
   // Mutation: the below-zero check on loans, investments and brokerage is removed.

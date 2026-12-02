@@ -392,6 +392,16 @@ export function netWorthSentence(netCents: number): string {
     : `You owe ${formatCents(-netCents)} more than you own.`;
 }
 
+/**
+ * The sentence for a total. When nothing is owed and the net is above zero
+ * there is nothing to compare against, so it says only what the user owns;
+ * otherwise it is netWorthSentence.
+ */
+export function netWorthTotalSentence(total: Extract<PlanNetWorth, { kind: "total" }>): string {
+  if (total.oweCents === 0 && total.netCents > 0) return `You own ${formatCents(total.netCents)}.`;
+  return netWorthSentence(total.netCents);
+}
+
 export function notCountedLine(item: NotCounted): string {
   if (item.reason === "not_usd") return `Not counted: ${item.name} (not in US dollars)`;
   if (item.reason === "currency_unknown") return `Not counted: ${item.name} (currency unknown)`;
@@ -882,7 +892,7 @@ export function netWorthView(worth: PlanNetWorth): NetWorthView {
     const sides = netWorthComposition(worth);
     return {
       kind: "total",
-      sentence: netWorthSentence(worth.netCents),
+      sentence: netWorthTotalSentence(worth),
       own: sides.own,
       owe: sides.owe,
       notCounted,
