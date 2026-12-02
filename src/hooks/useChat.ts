@@ -35,7 +35,6 @@ interface UseChatReturn {
   messages: ChatMessage[];
   isLoading: boolean;
   error: string | null;
-  currentModel: string | null;
   sendMessage: (content: string) => Promise<void>;
   clearMessages: () => void;
   quickPrompts: Array<{ label: string; prompt: string }>;
@@ -49,7 +48,6 @@ export function useChat({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [currentModel, setCurrentModel] = useState<string | null>(null);
   const isSendingRef = useRef(false);
 
   const loadChatHistory = useCallback(async () => {
@@ -202,7 +200,6 @@ export function useChat({
           model: typeof data.model === "string" ? data.model : undefined,
         };
 
-        setCurrentModel(typeof data.model === "string" ? data.model : null);
         setMessages((prev) => [...prev, assistantMessage]);
       } catch (err) {
         setError(err instanceof Error ? err.message : "An error occurred");
@@ -262,7 +259,6 @@ export function useChat({
     messages,
     isLoading,
     error,
-    currentModel,
     sendMessage,
     clearMessages,
     quickPrompts,

@@ -4,9 +4,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { BottomNav, BOTTOM_NAV_CLEARANCE } from "@/components/layout";
-import { UserLevel, getUserFinanceLevel } from "@/lib/financeProTips";
 import { useChat } from "@/hooks/useChat";
-import type { UserContext } from "@/lib/noorAIPrompt";
+import type { StarterPromptContext } from "@/lib/chatStarterPrompts";
 import { supabase, readSession } from "@/lib/supabase-browser";
 import {
   PROTECTED_SESSION_RETRY,
@@ -20,19 +19,13 @@ import { renderInlineBold } from "@/lib/inlineBold";
 
 const FONT = "'SF Pro Display', 'Helvetica Neue', -apple-system, Inter, sans-serif";
 
-function buildUserContext(profile: Record<string, unknown>): UserContext {
+// Only the values that pick the starter prompts. The name is kept apart, for
+// the greeting.
+function buildUserContext(profile: Record<string, unknown>): StarterPromptContext {
   return {
-    firstName: profile.firstName as string | undefined,
-    lastName: profile.lastName as string | undefined,
-    university: profile.university as string | undefined,
-    institutionType: profile.institutionType as string | undefined,
     hasCreditHistory: profile.hasCreditHistory as boolean | undefined,
     monthlyIncome: profile.monthlyIncome as number | undefined,
-    campusSide: profile.campusSide as string | undefined,
-    isTransferStudent: profile.isTransferStudent as boolean | undefined,
-    targetSchools: profile.targetSchools as string[] | undefined,
     monthlySpending: profile.monthlySpending as number | undefined,
-    savingsGoal: profile.savingsGoal as number | undefined,
   };
 }
 
@@ -52,37 +45,17 @@ function formatContent(content: string): React.ReactNode {
   });
 }
 
-const LEVEL_LABEL: Record<UserLevel, string> = {
-  beginner: "Foundations",
-  intermediate: "Building",
-  advanced: "Advanced",
-};
-
 export default function ChatPage() {
   const router = useRouter();
   const [input, setInput] = useState("");
-  const [userLevel, setUserLevel] = useState<UserLevel>("beginner");
   const [userId, setUserId] = useState<string | null>(null);
-  const [userContext, setUserContext] = useState<UserContext>({});
+  const [userContext, setUserContext] = useState<StarterPromptContext>({});
   const [userName, setUserName] = useState("");
   const [isBooting, setIsBooting] = useState(true);
   const [sessionDelayed, setSessionDelayed] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
 
-  // Read and clear the pending prompt synchronously on first render so it
-  // can be displayed immediately — before auth/boot completes.
-  const [initialPrompt] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      const qp = localStorage.getItem("noor_quick_prompt");
-      if (qp) { localStorage.removeItem("noor_quick_prompt"); return qp; }
-    } catch { /* ignore */ }
-    return null;
-  });
-
-  const quickPromptHandledRef = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   const { messages, isLoading, error, sendMessage, clearMessages, quickPrompts } = useChat({
     userId,
@@ -126,19 +99,11 @@ export default function ChatPage() {
         if (!isMounted) return;
         if (userRow?.first_name) setUserName(userRow.first_name);
         const profile = {
-          firstName: userRow?.first_name, lastName: userRow?.last_name,
-          university: surveyRow?.university, institutionType: surveyRow?.institution_type,
-          hasSSN: surveyRow?.has_ssn, hasCreditHistory: surveyRow?.has_us_credit_history,
-          monthlyIncome: surveyRow?.monthly_income, campusSide: surveyRow?.campus_side,
+          hasCreditHistory: surveyRow?.has_us_credit_history,
+          monthlyIncome: surveyRow?.monthly_income,
           monthlySpending: surveyRow?.expected_monthly_spending,
         } as Record<string, unknown>;
         setUserContext(buildUserContext(profile));
-        setUserLevel(getUserFinanceLevel({
-          studentLevel: profile.studentLevel as string | undefined,
-          academicLevel: profile.academicLevel as string | undefined,
-          year: profile.graduationYear ? new Date().getFullYear() - (parseInt(profile.graduationYear as string, 10) - 4) : undefined,
-          visaStatus: profile.visaStatus as string | undefined,
-        }));
       } catch { /* keep defaults */ }
       finally { if (isMounted) setIsBooting(false); }
     };
@@ -149,27 +114,6 @@ export default function ChatPage() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
-
-  useEffect(() => {
-    if (!quickPromptHandledRef.current && userId) {
-      const source =
-        typeof window !== "undefined"
-          ? new URLSearchParams(window.location.search).get("source")
-          : null;
-
-      if (source !== "quickprompt") {
-        localStorage.removeItem("noor_quick_prompt");
-        return;
-      }
-
-      const quickPrompt = localStorage.getItem("noor_quick_prompt")?.trim();
-      if (quickPrompt) {
-        quickPromptHandledRef.current = true;
-        localStorage.removeItem("noor_quick_prompt");
-        void sendMessage(quickPrompt);
-      }
-    }
-  }, [sendMessage, userId, initialPrompt]);
 
   const handleSend = async (text?: string) => {
     const msg = (text ?? input).trim();
@@ -202,10 +146,7 @@ export default function ChatPage() {
     );
   }
 
-  // Only block the whole page on boot if there's no question to show yet.
-  // If a quick prompt was tapped, render the page immediately so the user
-  // sees their question right away — auth resolves in the background.
-  if (isBooting && !initialPrompt) {
+  if (isBooting) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-white">
         <motion.div
@@ -216,14 +157,6 @@ export default function ChatPage() {
       </div>
     );
   }
-
-  // While still booting but we have a pending prompt, show it optimistically
-  // so the user sees their question and the typing indicator immediately.
-  const displayMessages =
-    isBooting && initialPrompt && messages.length === 0
-      ? [{ id: "pending", role: "user" as const, content: initialPrompt, timestamp: new Date() }]
-      : messages;
-  const displayLoading = (isBooting && !!initialPrompt) || isLoading;
 
   return (
     <div className="min-h-screen flex flex-col bg-white" style={{ fontFamily: FONT }}>
@@ -255,12 +188,6 @@ export default function ChatPage() {
               <span className="text-[15px] font-semibold text-black" style={{ fontFamily: FONT }}>
                 Noor AI
               </span>
-              <span
-                className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-gray-100 text-gray-500"
-                style={{ fontFamily: FONT }}
-              >
-                {LEVEL_LABEL[userLevel]}
-              </span>
             </div>
             <p className="text-[11px] text-gray-400 mt-0.5" style={{ fontFamily: FONT }}>
               AI assistant
@@ -269,7 +196,7 @@ export default function ChatPage() {
         </div>
 
         <AnimatePresence>
-          {displayMessages.length > 0 && (
+          {messages.length > 0 && (
             <motion.button
               onClick={clearMessages}
               className="text-[12px] text-gray-400 hover:text-black transition-colors px-2 py-1"
@@ -286,7 +213,7 @@ export default function ChatPage() {
 
       {/* ── MESSAGES ── */}
       <div className="flex-1 overflow-y-auto pt-[64px] pb-[168px]">
-        {displayMessages.length === 0 ? (
+        {messages.length === 0 ? (
           /* ── EMPTY STATE ── */
           <motion.div
             className="max-w-md mx-auto px-5 pt-14 pb-4"
@@ -344,7 +271,7 @@ export default function ChatPage() {
           /* ── CONVERSATION ── */
           <div className="max-w-lg mx-auto px-4 py-5 space-y-3">
             <AnimatePresence>
-              {displayMessages.map((msg, i) => {
+              {messages.map((msg, i) => {
                 const isUser = msg.role === "user";
                 return (
                   <motion.div
@@ -380,7 +307,7 @@ export default function ChatPage() {
             </AnimatePresence>
 
             <AnimatePresence>
-              {displayLoading && (
+              {isLoading && (
                 <motion.div
                   className="flex items-end gap-2 justify-start"
                   initial={{ opacity: 0, y: 8 }}
@@ -425,7 +352,7 @@ export default function ChatPage() {
 
         {/* Inline quick prompts when conversation active */}
         <AnimatePresence>
-          {displayMessages.length > 0 && !displayLoading && (
+          {messages.length > 0 && !isLoading && (
             <motion.div
               className="relative flex gap-2 overflow-x-auto pb-2.5"
               style={{ scrollbarWidth: "none" }}
@@ -479,7 +406,6 @@ export default function ChatPage() {
           }}
         >
           <input
-            ref={inputRef}
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}

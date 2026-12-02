@@ -39,6 +39,7 @@ function count(source: string, needle: string): number {
 
 const MONEY = flat(code(read("../../app/money/page.tsx")));
 const CHAT = flat(code(read("../../app/chat/page.tsx")));
+const CHAT_HOOK = flat(code(read("../../hooks/useChat.ts")));
 const DASHBOARD = flat(code(read("../../app/dashboard/page.tsx")));
 const PLAN = flat(code(read("../../app/plan/page.tsx")));
 const SETTINGS = flat(code(read("../../app/settings/page.tsx")));
@@ -130,6 +131,15 @@ describe("chat mount", () => {
   it("no longer reloads itself on a missing session", () => {
     expect(CHAT).not.toContain("noor_auth_stale_reload");
     expect(CHAT).not.toContain("sessionStorage");
+  });
+
+  // S9. Red if: the chat page or its hook reads or writes browser storage
+  // again (a pending prompt read from localStorage, say). A source probe of
+  // comment-free text.
+  it("the chat page and its hook touch no browser storage", () => {
+    for (const source of [CHAT, CHAT_HOOK]) {
+      expect(source).not.toMatch(/localStorage|sessionStorage/);
+    }
   });
 });
 
