@@ -10,6 +10,10 @@ import {
   NET_WORTH_UNAVAILABLE,
   NOT_ENOUGH_HISTORY,
   PLAN_DATA_PROBLEM_NOTE,
+  SPENDING_NONE,
+  SPENDING_NOTHING_TO_CHART,
+  SPENDING_REFUNDS_EXCEEDED,
+  SPENDING_REFUNDS_MATCHED,
   cushionSentence,
   netWorthComposition,
   netWorthSentence,
@@ -22,7 +26,9 @@ import {
   planScreen,
   planSpendingChart,
   planSummaryAnswer,
+  selectedSpendingRow,
   type PlanAccount,
+  type SpendingChart,
   type PlanNetWorth,
   type PlanScreen,
 } from "../planView";
@@ -572,7 +578,9 @@ describe("planIndicators and the spending chart", () => {
       }
       expect(row.segments).toHaveLength(4);
     }
-    expect(chart.rows[0].srText).toBe("Sep 2026: Essentials $1,000.00, One-off costs $0.00, Flexible -$20.00, Loan payments $100.00.");
+    expect(chart.rows[0].srText).toBe(
+      "Sep 2026: Essentials $1,000.00, One-off costs $0.00, Flexible (refunds were more than spending), Loan payments $100.00."
+    );
     expect(chart.rows[1].srText).toBe("Oct 2026: Essentials $0.00, One-off costs $0.00, Flexible $0.00, Loan payments $0.00.");
   });
 
@@ -600,6 +608,104 @@ describe("planIndicators and the spending chart", () => {
     const one = insights();
     one.emergencyFund = { value: { currentCents: 300000, monthsCoveredTimes100: 100, monthsMissing: null }, missing: null };
     expect(planIndicators(one).cushion).toEqual(["Your savings would cover 1.0 month of essential spending."]);
+  });
+});
+
+// ---- the spending chart: refunds, the axis and the chosen month ----------------------
+
+describe("planSpendingChart with refunds larger than spending", () => {
+  type Month = { month: string; essentialCents: number; lumpyCents: number; discretionaryCents: number; debtPaymentsCents: number };
+  const chartOf = (value: Month[]): SpendingChart => {
+    const i = insights();
+    i.monthlyFlow.months = { value, missing: null };
+    return planSpendingChart(i);
+  };
+  const rowsOf = (value: Month[]) => {
+    const chart = chartOf(value);
+    if (chart.kind !== "rows") throw new Error(`expected rows, got ${chart.kind}`);
+    return chart;
+  };
+  // Every month's net sum is below zero, but each has a series above zero.
+  const allNegative: Month[] = [
+    { month: "2026-09", essentialCents: 20000, lumpyCents: 0, discretionaryCents: -50000, debtPaymentsCents: 0 },
+    { month: "2026-10", essentialCents: 11746, lumpyCents: 5000, discretionaryCents: -55000, debtPaymentsCents: 0 },
+  ];
+  // A month whose series above zero sum to more than its net sum.
+  const mixed: Month[] = [
+    { month: "2026-09", essentialCents: 10000, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
+    { month: "2026-10", essentialCents: 60000, lumpyCents: 30000, discretionaryCents: -40000, debtPaymentsCents: 10000 },
+  ];
+
+  // Mutation: the axis is the largest net sum again.
+  it("T29: months whose net sums are all below zero still draw their series above zero", () => {
+    const chart = rowsOf(allNegative);
+    expect(chart.rows[0].bars.map((b) => b.key)).toEqual(["essentialCents"]);
+    expect(chart.rows[1].bars.map((b) => b.key)).toEqual(["essentialCents", "lumpyCents"]);
+    // The tallest month's drawn series fill the axis.
+    expect(chart.rows[0].bars[0].percent).toBe(100);
+    for (const row of chart.rows) for (const bar of row.bars) expect(bar.percent).toBeGreaterThan(0);
+  });
+
+  // Mutation: a month's heights are divided by its net sum.
+  it("T30: a month's heights together never pass 100", () => {
+    for (const value of [allNegative, mixed, months(["2026-08", "2026-09", "2026-10"])]) {
+      const chart = rowsOf(value);
+      for (const row of chart.rows) {
+        const height = row.bars.reduce((n, b) => n + b.percent, 0);
+        expect(height, row.month).toBeLessThanOrEqual(100 + 1e-9);
+      }
+    }
+    const tallest = rowsOf(mixed).rows[1];
+    expect(tallest.bars.reduce((n, b) => n + b.percent, 0)).toBeCloseTo(100, 9);
+  });
+
+  // Mutation: the month's total is formatCents of its net sum.
+  it("T31: no amount in the chart or its detail carries a minus sign", () => {
+    for (const value of [allNegative, mixed]) {
+      const chart = rowsOf(value);
+      const texts: string[] = [];
+      for (const row of chart.rows) {
+        texts.push(row.total, row.srText, row.label, row.shortLabel);
+        for (const line of row.detail) texts.push(line.label, line.amount);
+      }
+      expect(texts.filter((t) => t.indexOf("-$") >= 0)).toEqual([]);
+    }
+    const negative = rowsOf(allNegative);
+    expect(negative.rows.map((r) => r.total)).toEqual([SPENDING_REFUNDS_EXCEEDED, SPENDING_REFUNDS_EXCEEDED]);
+    expect(negative.rows[1].detail).toEqual([
+      { key: "essentialCents", label: "Essentials", amount: "$117.46" },
+      { key: "lumpyCents", label: "One-off costs", amount: "$50.00" },
+      { key: "discretionaryCents", label: "Flexible", amount: SPENDING_REFUNDS_EXCEEDED },
+    ]);
+    const positive = rowsOf(mixed);
+    expect(positive.rows[1].total).toBe("$600.00");
+    expect(positive.rows[0].total).toBe("$100.00");
+    // A net sum of exactly zero is a sentence too, never $0.00.
+    const zero = rowsOf([
+      { month: "2026-09", essentialCents: 5000, lumpyCents: 0, discretionaryCents: -5000, debtPaymentsCents: 0 },
+      { month: "2026-10", essentialCents: 0, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
+    ]);
+    expect(zero.rows.map((r) => r.total)).toEqual([SPENDING_REFUNDS_MATCHED, SPENDING_NONE]);
+    expect(zero.rows[1].detail).toEqual([]);
+  });
+
+  // Mutation: the branch for nothing to draw is removed.
+  it("T32: months with nothing above zero give one sentence in place of the chart", () => {
+    const nothing: Month[] = [
+      { month: "2026-09", essentialCents: 0, lumpyCents: 0, discretionaryCents: -2000, debtPaymentsCents: 0 },
+      { month: "2026-10", essentialCents: 0, lumpyCents: 0, discretionaryCents: 0, debtPaymentsCents: 0 },
+    ];
+    expect(chartOf(nothing)).toEqual({ kind: "no_spending", line: SPENDING_NOTHING_TO_CHART });
+  });
+
+  // Mutation: the month chosen first is the oldest.
+  it("T33: the latest month is chosen first, and a month no longer shown falls back to it", () => {
+    const chart = rowsOf(months(["2026-10", "2026-08", "2026-09"]));
+    expect(chart.selected).toBe("2026-10");
+    expect(selectedSpendingRow(chart.rows, chart.selected).month).toBe("2026-10");
+    expect(selectedSpendingRow(chart.rows, "2026-08").month).toBe("2026-08");
+    expect(selectedSpendingRow(chart.rows, "2025-01").month).toBe("2026-10");
+    expect(chart.rows.map((r) => r.shortLabel)).toEqual(["Aug", "Sep", "Oct"]);
   });
 });
 

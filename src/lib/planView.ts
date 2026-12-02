@@ -58,6 +58,14 @@ export const FLOW_BLOCK_TITLE = "Money in and out";
 export const CUSHION_BLOCK_TITLE = "Savings cushion";
 export const SPENDING_CHART_TITLE = "Spending by month";
 export const SPENDING_CHART_NOTE = "Uncategorized spending isn't included.";
+/** A month, or a series of it, whose refunds were larger than its spending. */
+export const SPENDING_REFUNDS_EXCEEDED = "Refunds were more than spending";
+/** A month whose refunds and spending came to exactly the same. */
+export const SPENDING_REFUNDS_MATCHED = "Refunds matched spending";
+/** A month with nothing spent and nothing refunded. */
+export const SPENDING_NONE = "No spending";
+/** Every month shown has nothing above zero to draw. */
+export const SPENDING_NOTHING_TO_CHART = "No spending to chart for these months.";
 
 export const CASH_LABEL = "Cash";
 export const INVESTMENTS_LABEL = "Investments";
@@ -658,30 +666,63 @@ export function planIndicators(insights: ScreenInsights | null): PlanIndicators 
 export interface SpendingSegment {
   key: SpendingSeriesKey;
   label: string;
+  /**
+   * The series' net amount for the month: spending minus refunds within the
+   * series, so it is below zero when the refunds were larger.
+   */
   cents: number;
-  /** Width against the largest month, 0 to 100. */
+  /**
+   * Height against the chart's axis, 0 to 100. The axis is the largest sum,
+   * over the months shown, of a month's series above zero; a series at or
+   * below zero is 0. A month's heights together never pass 100.
+   */
   percent: number;
+}
+
+/** One line of a month's detail: a series and what it came to, in words. */
+export interface SpendingDetailLine {
+  key: SpendingSeriesKey;
+  label: string;
+  /** A positive amount, or a sentence when the refunds were larger. */
+  amount: string;
 }
 
 export interface SpendingRow {
   month: string;
+  /** "Oct 2026". */
   label: string;
+  /** "Oct", under the month's bar. */
+  shortLabel: string;
+  /** The net sum of the month's series; below zero when refunds were larger. */
   totalCents: number;
+  /**
+   * The month's spending as a positive amount, or, when its net sum is zero
+   * or below, a sentence in its place. Never a minus sign.
+   */
   total: string;
   /** Every series of the month, zero and below included. */
   segments: SpendingSegment[];
   /**
-   * The parts of the bar that are drawn: the segments above zero with a width
-   * above zero, in series order. A part at or below zero is not drawn at all,
-   * so no outline is left for it.
+   * The parts of the bar that are drawn: the segments above zero with a
+   * height above zero, in series order, the first at the bottom. A part at or
+   * below zero is not drawn at all, so no outline is left for it.
    */
   bars: SpendingSegment[];
-  /** The month's four amounts in words, for screen readers. */
+  /** The month's detail: one line per series whose net sum is not zero. */
+  detail: SpendingDetailLine[];
+  /** The month's four series in words, for screen readers. */
   srText: string;
 }
 
+/**
+ *   rows        - draw a bar per month; `selected` is the month chosen first
+ *                 (the latest)
+ *   no_spending - there are months, but nothing above zero to draw: `line`
+ *                 in place of the chart
+ */
 export type SpendingChart =
-  | { kind: "rows"; rows: SpendingRow[] }
+  | { kind: "rows"; rows: SpendingRow[]; selected: string }
+  | { kind: "no_spending"; line: string }
   | { kind: "data_problem" }
   | { kind: "not_enough_history" }
   | { kind: "hidden" };
@@ -697,6 +738,22 @@ export function formatMonth(month: string): string {
   return date.toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 }
 
+/** "2026-10" as "Oct", read on the UTC axis; anything else as given. */
+export function formatMonthShort(month: string): string {
+  const m = MONTH.exec(month);
+  if (!m) return month;
+  const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1));
+  if (isNaN(date.getTime())) return month;
+  return date.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
+}
+
+/** A month's net sum in words: a positive amount, else a sentence. */
+function monthTotalText(totalCents: number, segments: SpendingSegment[]): string {
+  if (totalCents > 0) return formatCents(totalCents);
+  if (totalCents < 0) return SPENDING_REFUNDS_EXCEEDED;
+  return segments.some((s) => s.cents !== 0) ? SPENDING_REFUNDS_MATCHED : SPENDING_NONE;
+}
+
 /** The latest full months of spending, oldest first, each stacked by series. */
 export function planSpendingChart(insights: ScreenInsights | null): SpendingChart {
   if (insights === null) return { kind: "data_problem" };
@@ -709,13 +766,22 @@ export function planSpendingChart(insights: ScreenInsights | null): SpendingChar
     .sort((a, b) => (a.month < b.month ? -1 : a.month > b.month ? 1 : 0))
     .slice(-SPENDING_CHART_MONTHS);
 
+  // The axis is the tallest bar: the largest sum of a month's series above
+  // zero. A series below zero is refunds larger than spending; it is not
+  // drawn and does not shorten the month's other series.
   let scale = 0;
   const totals = latest.map((row) => {
     let total = 0;
-    for (let i = 0; i < SPENDING_SERIES.length; i++) total += row[SPENDING_SERIES[i].key];
-    scale = Math.max(scale, total);
+    let drawn = 0;
+    for (let i = 0; i < SPENDING_SERIES.length; i++) {
+      const cents = row[SPENDING_SERIES[i].key];
+      total += cents;
+      if (cents > 0) drawn += cents;
+    }
+    scale = Math.max(scale, drawn);
     return total;
   });
+  if (scale <= 0) return { kind: "no_spending", line: SPENDING_NOTHING_TO_CHART };
 
   const rows = latest.map((row, index): SpendingRow => {
     const label = formatMonth(row.month);
@@ -724,20 +790,43 @@ export function planSpendingChart(insights: ScreenInsights | null): SpendingChar
         key: s.key,
         label: s.label,
         cents: row[s.key],
-        percent: scale <= 0 ? 0 : (Math.max(0, row[s.key]) / scale) * 100,
+        percent: (Math.max(0, row[s.key]) / scale) * 100,
       })
+    );
+    const detail = segments
+      .filter((s) => s.cents !== 0)
+      .map(
+        (s): SpendingDetailLine => ({
+          key: s.key,
+          label: s.label,
+          amount: s.cents > 0 ? formatCents(s.cents) : SPENDING_REFUNDS_EXCEEDED,
+        })
+      );
+    const spoken = segments.map((s) =>
+      s.cents >= 0 ? `${s.label} ${formatCents(s.cents)}` : `${s.label} (${SPENDING_REFUNDS_EXCEEDED.toLowerCase()})`
     );
     return {
       month: row.month,
       label,
+      shortLabel: formatMonthShort(row.month),
       totalCents: totals[index],
-      total: formatCents(totals[index]),
+      total: monthTotalText(totals[index], segments),
       segments,
       bars: segments.filter((s) => s.cents > 0 && s.percent > 0),
-      srText: `${label}: ${segments.map((s) => `${s.label} ${formatCents(s.cents)}`).join(", ")}.`,
+      detail,
+      srText: `${label}: ${spoken.join(", ")}.`,
     };
   });
-  return { kind: "rows", rows };
+  return { kind: "rows", rows, selected: rows[rows.length - 1].month };
+}
+
+/**
+ * The row the chart's detail shows for a chosen month: that month's row, or
+ * the latest when the chosen month is no longer among the rows.
+ */
+export function selectedSpendingRow(rows: SpendingRow[], month: string): SpendingRow {
+  for (let i = 0; i < rows.length; i++) if (rows[i].month === month) return rows[i];
+  return rows[rows.length - 1];
 }
 
 // ---- the top line -------------------------------------------------------------------
