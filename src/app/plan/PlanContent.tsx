@@ -63,7 +63,7 @@ export default function PlanContent() {
           <>
             <p className="font-display text-[24px] leading-snug text-ui-ink">{netWorth.sentence}</p>
             <BalanceSide side={netWorth.own} fill="own" />
-            <BalanceSide side={netWorth.owe} fill="owe" />
+            {netWorth.owe !== null && <BalanceSide side={netWorth.owe} fill="owe" />}
           </>
         )}
         {netWorth.kind === "lines" &&

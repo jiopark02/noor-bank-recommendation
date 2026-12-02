@@ -128,6 +128,13 @@ describe("the plan screen's summary read", () => {
     expect(bars).not.toContain("row.segments");
   });
 
+  // Mutation: the owe side drawn without its condition, so a null side is
+  // handed to BalanceSide.
+  it("W10: the owe side is drawn only when planView gives one", () => {
+    expect(count(CONTENT, "<BalanceSide side={netWorth.owe}")).toBe(1);
+    expect(CONTENT).toContain('{netWorth.owe !== null && <BalanceSide side={netWorth.owe} fill="owe" />}');
+  });
+
   // T14. Mutations: the spending chart's section put back on the plan
   // screen, or planScreen handing it a chart again.
   it("T14: the plan screen draws no spending-by-month chart", () => {

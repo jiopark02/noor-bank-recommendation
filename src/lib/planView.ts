@@ -441,11 +441,13 @@ export interface CompositionSide {
  * is listed when an account of that kind is counted or its amount is not 0,
  * so the parts still add up to their side; an account of that kind with a
  * balance of $0.00 keeps its line. The overdrawn line is listed only when
- * something is overdrawn.
+ * something is overdrawn. When the user owes nothing, a counted card or loan
+ * at $0.00 included, there is no owe side at all (null), so no heading, bar
+ * or line is drawn for it.
  */
 export function netWorthComposition(
   total: Extract<PlanNetWorth, { kind: "total" }>
-): { own: CompositionSide; owe: CompositionSide } {
+): { own: CompositionSide; owe: CompositionSide | null } {
   const scale = Math.max(total.ownCents, total.oweCents, 0);
   const bar = (cents: number) => (scale === 0 ? 0 : (Math.max(0, cents) / scale) * 100);
   const part = (label: string, cents: number): CompositionPart => ({
@@ -471,12 +473,15 @@ export function netWorthComposition(
       barPercent: bar(total.ownCents),
       parts: ownParts,
     },
-    owe: {
-      heading: `You owe ${formatCents(total.oweCents)}`,
-      cents: total.oweCents,
-      barPercent: bar(total.oweCents),
-      parts: oweParts,
-    },
+    owe:
+      total.oweCents === 0
+        ? null
+        : {
+            heading: `You owe ${formatCents(total.oweCents)}`,
+            cents: total.oweCents,
+            barPercent: bar(total.oweCents),
+            parts: oweParts,
+          },
   };
 }
 
@@ -856,7 +861,8 @@ export type NetWorthView =
       kind: "total";
       sentence: string;
       own: CompositionSide;
-      owe: CompositionSide;
+      /** Null when the user owes nothing: the owe side is not drawn. */
+      owe: CompositionSide | null;
       notCounted: string[];
     }
   | { kind: "lines"; lines: string[]; notCounted: string[] }

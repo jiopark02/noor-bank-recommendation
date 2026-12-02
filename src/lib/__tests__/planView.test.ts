@@ -221,7 +221,9 @@ describe("planNetWorth", () => {
       expect(netWorthSentence(r.netCents)).toContain(formatCents(Math.abs(r.netCents)));
       const sides = netWorthComposition(r);
       expect(sides.own.heading).toBe(`You own ${formatCents(r.ownCents)}`);
-      expect(sides.owe.heading).toBe(`You owe ${formatCents(r.oweCents)}`);
+      // Nothing owed means no owe side (T34).
+      if (r.oweCents === 0) expect(sides.owe).toBeNull();
+      else expect(sides.owe?.heading).toBe(`You owe ${formatCents(r.oweCents)}`);
       // A kind is listed when an account of that kind is counted or its amount is not zero.
       const ownKinds: Array<[boolean, number]> = [
         [r.held.cash, r.cashCents],
@@ -370,7 +372,28 @@ describe("planNetWorth", () => {
     const alone = total(totalFor([account({ accountId: "chk", currentCents: -5000 })]));
     expect(netWorthSentence(alone.netCents)).toBe("You owe $50.00 more than you own.");
     const none = total(totalFor([account({ accountId: "chk", currentCents: 5000 })]));
-    expect(netWorthComposition(none).owe.parts.map((p) => p.label)).not.toContain("Overdrawn accounts");
+    // Nothing is owed, so there is no owe side to list an overdrawn line in.
+    expect(netWorthComposition(none).owe).toBeNull();
+  });
+
+  // Mutation: the owe side is left out only when the amount owed is below zero.
+  it("T34: the owe side is drawn only when the user owes something", () => {
+    const nothingOwed = [
+      [account({ accountId: "chk", currentCents: 32000 })],
+      // A counted card with a $0.00 balance still owes nothing.
+      [account({ accountId: "chk", currentCents: 32000 }), card("visa", 0)],
+    ];
+    for (const accounts of nothingOwed) {
+      const r = total(totalFor(accounts));
+      expect(r.oweCents).toBe(0);
+      expect(netWorthComposition(r).owe).toBeNull();
+      const screen = screenOf([ok(1)], accounts, insights());
+      if (screen.netWorth.kind !== "total") throw new Error("expected a total");
+      expect(screen.netWorth.owe).toBeNull();
+      expect(strings(screen).filter((s) => s.indexOf("You owe") === 0)).toEqual([]);
+    }
+    const owing = total(totalFor([account({ accountId: "chk", currentCents: 32000 }), card("visa", 1)]));
+    expect(netWorthComposition(owing).owe).toMatchObject({ heading: "You owe $0.01", cents: 1 });
   });
 
   // Mutation: the below-zero check on loans, investments and brokerage is removed.
