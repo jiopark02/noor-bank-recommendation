@@ -1,20 +1,42 @@
 "use client";
 
+import {
+  NOT_ENOUGH_HISTORY,
+  SPENDING_CHART_NOTE,
+  SPENDING_CHART_TITLE,
+  type SpendingChart,
+} from "@/lib/planView";
 import type { SpendTabValue, TabView } from "./moneyView";
+import { SpendingBars } from "./SpendingBars";
 import { TabState } from "./TabState";
 
 /**
- * The spend tab: recurring charges, then the display window's transactions.
- * Every string comes from spendTab; this file only lays them out.
+ * The spend tab: spending by month, then recurring charges, then the display
+ * window's transactions. Every string comes from spendTab and spendChart;
+ * this file only lays them out.
  */
-export default function SpendTab({ tab }: { tab: TabView<SpendTabValue> }) {
+export default function SpendTab({ tab, chart }: { tab: TabView<SpendTabValue>; chart: SpendingChart }) {
   if (tab.kind !== "ready") return <TabState tab={tab} />;
   const value = tab.value;
   const recurring = value.recurring;
 
   return (
     <div className="font-ui">
-      <section className="mt-6">
+      {(chart.kind === "rows" || chart.kind === "not_enough_history") && (
+        <section className="mt-6">
+          <h2 className="font-display text-[20px] text-ui-ink">{SPENDING_CHART_TITLE}</h2>
+          {chart.kind === "rows" ? (
+            <>
+              <SpendingBars rows={chart.rows} />
+              <p className="mt-3 text-[13px] text-ui-muted">{SPENDING_CHART_NOTE}</p>
+            </>
+          ) : (
+            <p className="mt-2 text-[15px] text-ui-ink">{NOT_ENOUGH_HISTORY}</p>
+          )}
+        </section>
+      )}
+
+      <section className="mt-10">
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="font-display text-[20px] text-ui-ink">Recurring charges</h2>
           {recurring.kind === "items" && (

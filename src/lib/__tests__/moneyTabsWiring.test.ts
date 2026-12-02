@@ -34,6 +34,7 @@ const TAB_FILES: Array<[string, string]> = [
   ["DebtTab", read("../../app/money/DebtTab.tsx")],
   ["ConnectionManager", read("../../app/money/ConnectionManager.tsx")],
   ["TabState", read("../../app/money/TabState.tsx")],
+  ["SpendingBars", read("../../app/money/SpendingBars.tsx")],
 ];
 const MANAGER = TAB_FILES[4][1];
 
@@ -111,6 +112,21 @@ describe("the money screen's tabs", () => {
     expect(managerAt).toBeGreaterThan(-1);
     expect(accountsAt).toBeGreaterThan(managerAt);
     expect(PAGE.split("<ConnectionManager").length - 1).toBe(1);
+  });
+
+  // T15 — mutations: the chart's section removed from the spend tab, moved
+  // below the recurring charges, or fed anything but spendChart's answer.
+  it("T15: the spend tab opens with spending by month, from spendChart", () => {
+    const spend = TAB_FILES[2][1];
+    expect(spend.split("<SpendingBars rows={chart.rows} />").length - 1).toBe(1);
+    const chartAt = spend.indexOf("{SPENDING_CHART_TITLE}");
+    expect(chartAt).toBeGreaterThan(-1);
+    expect(chartAt).toBeLessThan(spend.indexOf("Recurring charges"));
+    expect(spend).toContain("{SPENDING_CHART_NOTE}");
+    expect(spend).not.toMatch(/\.reduce\(|\bformat\w*\(/);
+    expect(PAGE).toContain("const spendingChart = spendChart(insights);");
+    expect(PAGE).toContain("<SpendTab tab={spend} chart={spendingChart} />");
+    expect(TAB_FILES[6][1]).not.toMatch(/\.reduce\(|\bformat\w*\(/);
   });
 
   // T20 — mutation: the key removed from the add button.

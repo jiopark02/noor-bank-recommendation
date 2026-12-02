@@ -46,8 +46,8 @@ Spacing and touch
 
 - Bottom tabs: Dashboard, AI, Money, Plan. Settings opens from the top-right of Dashboard and Plan.
 - Dashboard top: the next move, large, with equal-size choices. When a move depends on an account whose connection is broken, its main button asks to reconnect instead.
-- Money: Accounts, Cash flow, Spend, Debt. Lists live in Money; the overall shape lives in Plan. The same table never appears on two screens.
-- Plan: one page. One sentence, two small charts, plain-sentence indicators, one check-in button.
+- Money: Accounts, Cash flow, Spend, Debt. Lists live in Money; the overall shape lives in Plan. The same table never appears on two screens; a preview of up to three rows that links to the full list is allowed.
+- Plan: one page. One sentence, one small chart, plain-sentence indicators, one check-in button.
 - AI: the person's messages sit in black bubbles; NOOR's replies are plain text without a bubble.
 - A breakdown is listed only if its parts add up to the total it explains.
 

@@ -520,6 +520,20 @@ describe("planIndicators and the spending chart", () => {
     }
   });
 
+  // T14 (data). Mutation: planScreen handing the plan screen a chart again.
+  // The chart is drawn on the money screen's spend tab; a data problem in its
+  // months still turns this screen's note on.
+  it("T14: the plan screen is given no spending chart, and its months' data problem still shows the note", () => {
+    const i = insights();
+    i.monthlyFlow.months = { value: months(["2026-09", "2026-10"]), missing: null };
+    expect("chart" in screenOf([ok(1)], [account({ accountId: "chk", currentCents: 1000 })], i)).toBe(false);
+    const broken = insights();
+    broken.monthlyFlow.months = { value: null, missing: "data_problem" };
+    expect(screenOf([ok(1)], [account({ accountId: "chk", currentCents: 1000 })], broken).topNote).toBe(
+      PLAN_DATA_PROBLEM_NOTE
+    );
+  });
+
   // Mutation: the singular branch is removed.
   it("T23: one full month reads in the singular", () => {
     const one = insights();

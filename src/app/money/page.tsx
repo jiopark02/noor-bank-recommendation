@@ -54,6 +54,7 @@ import {
   debtTab,
   moneyLoadFailedLine,
   moneyUpdatedLine,
+  spendChart,
   spendTab,
 } from "./moneyView";
 import AccountsTab from "./AccountsTab";
@@ -505,6 +506,7 @@ export default function MoneyPage() {
   const accounts = accountsTab(view, bank, planAccounts);
   const cashFlow = cashFlowTab(view, insights);
   const spend = spendTab(view, bank, transactionList);
+  const spendingChart = spendChart(insights);
   const debt = debtTab(view, bank, planAccounts, insights);
 
   // Reloads rather than reading again: a client whose auth read has hung stays
@@ -678,7 +680,7 @@ export default function MoneyPage() {
         </>
       )}
       {activeTab === "cash_flow" && <CashFlowTab tab={cashFlow} />}
-      {activeTab === "spend" && <SpendTab tab={spend} />}
+      {activeTab === "spend" && <SpendTab tab={spend} chart={spendingChart} />}
       {activeTab === "debt" && <DebtTab tab={debt} />}
     </PageLayout>
   );

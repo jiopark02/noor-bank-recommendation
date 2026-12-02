@@ -810,7 +810,6 @@ export interface PlanScreen {
   topNote: string | null;
   netWorth: NetWorthView;
   indicators: PlanIndicators;
-  chart: SpendingChart;
 }
 
 /**
@@ -824,8 +823,9 @@ export function planScreen(
 ): PlanScreen {
   const { response, accounts, insights } = answer;
   const indicators = planIndicators(insights);
-  const chart = planSpendingChart(insights);
-  const dataProblem = indicators.dataProblem || chart.kind === "data_problem";
+  // The monthly spending chart is drawn on the money screen's spend tab; its
+  // data problem still turns this screen's note on.
+  const dataProblem = indicators.dataProblem || planSpendingChart(insights).kind === "data_problem";
 
   const netWorth = netWorthView(planNetWorth(response.connections, accounts, response.summary));
 
@@ -834,6 +834,5 @@ export function planScreen(
     topNote: planTopNote(response.connections, dataProblem),
     netWorth,
     indicators,
-    chart,
   };
 }
