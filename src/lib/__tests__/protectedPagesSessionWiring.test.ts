@@ -40,6 +40,7 @@ function count(source: string, needle: string): number {
 const MONEY = flat(code(read("../../app/money/page.tsx")));
 const CHAT = flat(code(read("../../app/chat/page.tsx")));
 const CHAT_HOOK = flat(code(read("../../hooks/useChat.ts")));
+const CHAT_VIEW = flat(code(read("../../app/chat/ChatView.tsx")));
 const DASHBOARD = flat(code(read("../../app/dashboard/page.tsx")));
 const PLAN = flat(code(read("../../app/plan/page.tsx")));
 const SETTINGS = flat(code(read("../../app/settings/page.tsx")));
@@ -140,6 +141,12 @@ describe("chat mount", () => {
     for (const source of [CHAT, CHAT_HOOK]) {
       expect(source).not.toMatch(/localStorage|sessionStorage/);
     }
+  });
+
+  // S9, the drawing half. Red if: the chat view reads or writes browser
+  // storage.
+  it("the chat view touches no browser storage", () => {
+    expect(CHAT_VIEW).not.toMatch(/localStorage|sessionStorage/);
   });
 });
 
