@@ -403,12 +403,14 @@ export function netWorthSentence(netCents: number): string {
 }
 
 /**
- * The sentence for a total. When nothing is owed and the net is above zero
- * there is nothing to compare against, so it says only what the user owns;
- * otherwise it is netWorthSentence.
+ * The sentence for a total. When nothing is owed there is nothing to compare
+ * against, so it says only what the user owns, $0.00 included; otherwise it
+ * is netWorthSentence. With nothing owed the net is what the user owns and
+ * never below zero: an overdrawn balance is owed, and an investment below
+ * zero gives no total.
  */
 export function netWorthTotalSentence(total: Extract<PlanNetWorth, { kind: "total" }>): string {
-  if (total.oweCents === 0 && total.netCents > 0) return `You own ${formatCents(total.netCents)}.`;
+  if (total.oweCents === 0) return `You own ${formatCents(total.netCents)}.`;
   return netWorthSentence(total.netCents);
 }
 
@@ -903,10 +905,18 @@ export function planTopNote(
  *   parts - its parts only, when there is no owe side: the sentence already
  *           gives the total, and a bar with nothing to compare against says
  *           nothing
+ *   none  - no owe side and no part to list (only cards at $0.00 were
+ *           counted, say): nothing is drawn under the sentence
  */
 export type OwnSideView =
   | { kind: "side"; side: CompositionSide }
-  | { kind: "parts"; parts: CompositionPart[] };
+  | { kind: "parts"; parts: CompositionPart[] }
+  | { kind: "none" };
+
+function ownSideView(sides: { own: CompositionSide; owe: CompositionSide | null }): OwnSideView {
+  if (sides.owe !== null) return { kind: "side", side: sides.own };
+  return sides.own.parts.length > 0 ? { kind: "parts", parts: sides.own.parts } : { kind: "none" };
+}
 
 export type NetWorthView =
   | {
@@ -935,7 +945,7 @@ export function netWorthView(worth: PlanNetWorth): NetWorthView {
     return {
       kind: "total",
       sentence: netWorthTotalSentence(worth),
-      own: sides.owe === null ? { kind: "parts", parts: sides.own.parts } : { kind: "side", side: sides.own },
+      own: ownSideView(sides),
       owe: sides.owe,
       notCounted,
     };

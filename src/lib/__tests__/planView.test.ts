@@ -431,16 +431,35 @@ describe("planNetWorth", () => {
   });
 
   // Mutation: the branch is taken whenever the amount owed is zero or more.
-  it("T36: owing something, or a net of zero or below, keeps the sentence as it was", () => {
+  it("T36: owing something keeps the sentence as it was, a net of zero or below included", () => {
     const some = total(totalFor([account({ accountId: "chk", currentCents: 52000 }), card("visa", 20000)]));
     expect(netWorthTotalSentence(some)).toBe("You own $320.00 more than you owe.");
     const below = total(totalFor([account({ accountId: "chk", currentCents: 10000 }), card("visa", 15000)]));
     expect(netWorthTotalSentence(below)).toBe("You owe $50.00 more than you own.");
     const even = total(totalFor([account({ accountId: "chk", currentCents: 10000 }), card("visa", 10000)]));
     expect(netWorthTotalSentence(even)).toBe("You own $0.00 more than you owe.");
+    for (const r of [some, below, even]) expect(netWorthTotalSentence(r)).toBe(netWorthSentence(r.netCents));
+  });
+
+  // Mutations: the owing-nothing branch narrowed back to a net above zero; an
+  // own side with no part handed to the screen as an empty list.
+  it("owing nothing with nothing owned reads as owning $0.00, with no empty list under it", () => {
     const empty = total(totalFor([account({ accountId: "chk", currentCents: 0 })]));
-    expect(netWorthTotalSentence(empty)).toBe(netWorthSentence(0));
-    for (const r of [some, below, even, empty]) expect(netWorthTotalSentence(r)).toBe(netWorthSentence(r.netCents));
+    expect(empty.oweCents).toBe(0);
+    expect(empty.netCents).toBe(0);
+    expect(netWorthTotalSentence(empty)).toBe("You own $0.00.");
+    const withCash = screenOf([ok(1)], [account({ accountId: "chk", currentCents: 0 })], insights());
+    if (withCash.netWorth.kind !== "total") throw new Error("expected a total");
+    expect(withCash.netWorth.sentence).toBe("You own $0.00.");
+    expect(withCash.netWorth.own).toEqual({ kind: "parts", parts: [{ label: "Cash", amount: "$0.00" }] });
+
+    // Only a card at $0.00 is counted: nothing owned and nothing owed, and no
+    // part to list on the own side.
+    const cardOnly = screenOf([ok(1)], [card("visa", 0)], insights());
+    if (cardOnly.netWorth.kind !== "total") throw new Error("expected a total");
+    expect(cardOnly.netWorth.sentence).toBe("You own $0.00.");
+    expect(cardOnly.netWorth.owe).toBeNull();
+    expect(cardOnly.netWorth.own).toEqual({ kind: "none" });
   });
 
   // Mutation: the below-zero check on loans, investments and brokerage is removed.
