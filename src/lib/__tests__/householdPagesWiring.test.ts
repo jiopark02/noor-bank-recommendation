@@ -150,7 +150,7 @@ describe("household screens", () => {
     const view = slice(ACCEPT, '{view.kind === "join-unconfirmed" && (', ")}");
     expect(view).toContain("{HOUSEHOLD_UI.joinUnconfirmed}");
     expect(ACCEPT).toContain(
-      '{view.kind === "join-unconfirmed" && ( <div> <p className="text-gray-800 mb-6">{HOUSEHOLD_UI.joinUnconfirmed}</p> <button type="button" onClick={() => router.push("/settings/household")} className={`${BUTTON} bg-black text-white`} > {HOUSEHOLD_UI.goToHousehold} </button>'
+      '{view.kind === "join-unconfirmed" && ( <div> <p className="text-[15px] text-ui-ink mb-6">{HOUSEHOLD_UI.joinUnconfirmed}</p> <button type="button" onClick={() => router.push("/settings/household")} className={`${BUTTON} bg-ui-ink text-white`} > {HOUSEHOLD_UI.goToHousehold} </button>'
     );
   });
 

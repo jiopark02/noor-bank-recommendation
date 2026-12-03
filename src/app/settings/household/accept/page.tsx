@@ -49,7 +49,7 @@ function removeFragment(): void {
   );
 }
 
-const BUTTON = "w-full py-3 rounded-xl text-[14px] font-medium";
+const BUTTON = "w-full min-h-[44px] rounded-ui-lg text-[15px]";
 
 export default function HouseholdAcceptPage() {
   const router = useRouter();
@@ -185,13 +185,13 @@ export default function HouseholdAcceptPage() {
   // the link has to be opened again.
   if (sessionDelayed) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white px-6">
+      <div className="min-h-screen flex items-center justify-center bg-white px-6 font-ui">
         <div className="max-w-sm w-full text-center">
-          <p className="text-gray-500 mb-6">{HOUSEHOLD_UI.sessionUnconfirmed}</p>
+          <p className="text-[15px] text-ui-muted mb-6">{HOUSEHOLD_UI.sessionUnconfirmed}</p>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className={`${BUTTON} bg-black text-white`}
+            className={`${BUTTON} bg-ui-ink text-white`}
           >
             {HOUSEHOLD_UI.reload}
           </button>
@@ -201,26 +201,26 @@ export default function HouseholdAcceptPage() {
   }
 
   return (
-    <div className="min-h-screen pb-28 bg-white">
-      <div className="max-w-sm mx-auto px-6 pt-16">
-        <h1 className="text-xl font-semibold text-black mb-6">{HOUSEHOLD_UI.acceptTitle}</h1>
+    <div className="min-h-screen bg-white font-ui text-ui-ink">
+      <div className="max-w-2xl mx-auto px-6 pt-8 pb-8">
+        <h1 className="font-display text-[30px] text-ui-ink mb-6">{HOUSEHOLD_UI.acceptTitle}</h1>
 
-        {view.kind === "checking" && <p className="text-gray-500">{HOUSEHOLD_UI.checking}</p>}
+        {view.kind === "checking" && <p className="text-[15px] text-ui-muted">{HOUSEHOLD_UI.checking}</p>}
 
-        {view.kind === "no-link" && <p className="text-gray-700">{HOUSEHOLD_UI.openLinkAgain}</p>}
+        {view.kind === "no-link" && <p className="text-[15px] text-ui-ink">{HOUSEHOLD_UI.openLinkAgain}</p>}
 
         {(view.kind === "ready" || view.kind === "joining") && (
           <div>
             {view.kind === "ready" && view.notice && (
-              <p className="text-[13px] text-white bg-black rounded-xl px-4 py-3 mb-4">{view.notice}</p>
+              <p className="text-[14px] text-ui-ink bg-ui-surface rounded-ui-lg px-4 py-3 mb-4">{view.notice}</p>
             )}
-            <p className="text-gray-800 mb-2">{invitedSentence(view.inviterFirstName)}</p>
-            <p className="text-gray-500 text-[13px] mb-6">{HOUSEHOLD_UI.joinMoves}</p>
+            <p className="text-[15px] text-ui-ink mb-2">{invitedSentence(view.inviterFirstName)}</p>
+            <p className="text-[13px] text-ui-muted mb-6">{HOUSEHOLD_UI.joinMoves}</p>
             <button
               type="button"
               onClick={() => handleJoin(view.inviterFirstName)}
               disabled={view.kind === "joining"}
-              className={`${BUTTON} bg-black text-white disabled:opacity-40`}
+              className={`${BUTTON} bg-ui-ink text-white disabled:opacity-40`}
             >
               {view.kind === "joining" ? HOUSEHOLD_UI.joining : HOUSEHOLD_UI.joinButton}
             </button>
@@ -228,7 +228,7 @@ export default function HouseholdAcceptPage() {
               type="button"
               onClick={() => router.push("/settings/household")}
               disabled={view.kind === "joining"}
-              className={`${BUTTON} mt-3 bg-gray-100 text-black disabled:opacity-40`}
+              className={`${BUTTON} mt-3 bg-ui-surface text-ui-ink disabled:opacity-40`}
             >
               {HOUSEHOLD_UI.notNow}
             </button>
@@ -237,15 +237,18 @@ export default function HouseholdAcceptPage() {
 
         {(view.kind === "must-leave" || view.kind === "leaving") && (
           <div>
-            <p className="text-gray-800 mb-4">{HOUSEHOLD_MESSAGES.MUST_LEAVE_FIRST}</p>
+            <p className="text-[15px] text-ui-ink mb-4">{HOUSEHOLD_MESSAGES.MUST_LEAVE_FIRST}</p>
             {view.kind === "must-leave" && view.error && (
-              <p className="text-[13px] text-red-600 mb-4">{view.error}</p>
+              <p className="flex items-start gap-2 text-[14px] text-ui-ink mb-4">
+                <span aria-hidden="true" className="mt-[6px] h-2 w-2 shrink-0 rounded-full bg-ui-danger" />
+                <span>{view.error}</span>
+              </p>
             )}
             <button
               type="button"
               onClick={() => handleLeaveCurrent(view.inviterFirstName)}
               disabled={view.kind === "leaving"}
-              className={`${BUTTON} bg-black text-white disabled:opacity-40`}
+              className={`${BUTTON} bg-ui-ink text-white disabled:opacity-40`}
             >
               {view.kind === "leaving" ? HOUSEHOLD_UI.leavingCurrent : HOUSEHOLD_UI.leaveCurrentButton}
             </button>
@@ -254,12 +257,12 @@ export default function HouseholdAcceptPage() {
 
         {view.kind === "joined" && (
           <div>
-            <p className="text-gray-800 mb-6">{HOUSEHOLD_UI.joined}</p>
+            <p className="text-[15px] text-ui-ink mb-6">{HOUSEHOLD_UI.joined}</p>
             <SharePrompt refreshKey={0} />
             <button
               type="button"
               onClick={() => router.push("/settings/household")}
-              className={`${BUTTON} bg-black text-white`}
+              className={`${BUTTON} bg-ui-ink text-white`}
             >
               {HOUSEHOLD_UI.goToHousehold}
             </button>
@@ -268,11 +271,11 @@ export default function HouseholdAcceptPage() {
 
         {view.kind === "join-unconfirmed" && (
           <div>
-            <p className="text-gray-800 mb-6">{HOUSEHOLD_UI.joinUnconfirmed}</p>
+            <p className="text-[15px] text-ui-ink mb-6">{HOUSEHOLD_UI.joinUnconfirmed}</p>
             <button
               type="button"
               onClick={() => router.push("/settings/household")}
-              className={`${BUTTON} bg-black text-white`}
+              className={`${BUTTON} bg-ui-ink text-white`}
             >
               {HOUSEHOLD_UI.goToHousehold}
             </button>
@@ -281,9 +284,9 @@ export default function HouseholdAcceptPage() {
 
         {view.kind === "failed" && (
           <div>
-            <p className="text-gray-800 mb-6">{view.message}</p>
+            <p className="text-[15px] text-ui-ink mb-6">{view.message}</p>
             {view.retry && (
-              <button type="button" onClick={handleRetry} className={`${BUTTON} bg-black text-white`}>
+              <button type="button" onClick={handleRetry} className={`${BUTTON} bg-ui-ink text-white`}>
                 {HOUSEHOLD_UI.tryAgain}
               </button>
             )}
