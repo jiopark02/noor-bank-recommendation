@@ -31,9 +31,6 @@ import {
   type HouseholdData,
 } from '@/lib/householdClient';
 
-const FONT = "'SF Pro Display', 'Helvetica Neue', -apple-system, Inter, sans-serif";
-const ACCENT = '#5B4EE8';
-
 /**
  * /settings/household — the caller's household: who is in it, the invite
  * link (created here, shown once, never stored), and leaving. Every request
@@ -181,13 +178,13 @@ export default function HouseholdPage() {
   // hung until the page recreates it.
   if (sessionDelayed) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white px-6">
+      <div className="min-h-screen flex items-center justify-center bg-white px-6 font-ui">
         <div className="max-w-sm w-full text-center">
-          <p className="text-gray-500 mb-6">{HOUSEHOLD_UI.sessionUnconfirmed}</p>
+          <p className="text-[15px] text-ui-muted mb-6">{HOUSEHOLD_UI.sessionUnconfirmed}</p>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="w-full py-3 bg-black text-white rounded-xl font-medium hover:bg-gray-800 transition-colors"
+            className="w-full min-h-[44px] bg-ui-ink text-white rounded-ui-lg text-[15px]"
           >
             {HOUSEHOLD_UI.reload}
           </button>
@@ -201,226 +198,205 @@ export default function HouseholdPage() {
   const full = data ? data.members.length >= data.maxMembers : false;
 
   return (
-    <div className="min-h-screen pb-28" style={{ background: '#F5F5F5', fontFamily: FONT }}>
-      <div
-        className="sticky top-0 z-30"
-        style={{
-          background: 'rgba(255,255,255,0.94)',
-          backdropFilter: 'blur(16px)',
-          WebkitBackdropFilter: 'blur(16px)',
-          borderBottom: '1px solid rgba(0,0,0,0.06)',
-        }}
-      >
-        <div className="flex items-center gap-3 px-4 py-3.5">
+    <div className="min-h-screen bg-white font-ui text-ui-ink">
+      <div className="max-w-2xl mx-auto px-6 pt-6 pb-8">
+        <div className="flex items-center gap-1 -ml-3">
           <button
             onClick={() => router.replace('/dashboard')}
-            className="w-8 h-8 flex items-center justify-center rounded-full"
-            style={{ background: 'rgba(0,0,0,0.06)' }}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center"
             aria-label="Back"
           >
-            <svg className="w-4 h-4 text-black" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-5 h-5 text-ui-ink" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
           </button>
-          <h1 className="text-[17px] font-semibold text-black tracking-tight">{HOUSEHOLD_UI.title}</h1>
+          <h1 className="font-display text-[30px] text-ui-ink">{HOUSEHOLD_UI.title}</h1>
         </div>
-      </div>
 
-      {notice && (
-        <div className="mx-4 mt-4 px-4 py-3 rounded-2xl text-[13px] text-white" style={{ background: '#111' }}>
-          {notice}
-        </div>
-      )}
-      {error && (
-        <div className="mx-4 mt-4 px-4 py-3 rounded-2xl text-[13px] text-white" style={{ background: '#7F1D1D' }}>
-          {error}
-        </div>
-      )}
-
-      {householdLoadView(data, loadError) === 'loading' && (
-        <p role="status" className="mx-5 mt-5 text-[14px]" style={{ color: 'rgba(0,0,0,0.45)' }}>
-          {HOUSEHOLD_UI.loading}
-        </p>
-      )}
-
-      {loadError && !data && (
-        <div className="mx-4 mt-5 rounded-2xl p-5 bg-white" style={{ border: '1px solid rgba(0,0,0,0.07)' }}>
-          <p className="text-[14px] text-black mb-4">{loadError}</p>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="w-full py-3 bg-black text-white rounded-xl text-[14px] font-medium"
-          >
-            {HOUSEHOLD_UI.reload}
-          </button>
-        </div>
-      )}
-
-      {data && (
-        <>
-          <div className="mx-4 mt-5 rounded-2xl p-5 bg-white" style={{ border: '1px solid rgba(0,0,0,0.07)' }}>
-            {data.members.map((member, i) => {
-              const parts = memberLineParts(member);
-              return (
-                <div key={memberKey(data.members, i)} className="py-1">
-                  {parts.name !== null && <div className="text-[14px] text-black">{parts.name}</div>}
-                  <div className="text-[13px]" style={{ color: 'rgba(0,0,0,0.45)' }}>
-                    {parts.role}
-                  </div>
-                </div>
-              );
-            })}
-            {others.length === 0 && (
-              <p className="text-[13px] mt-2" style={{ color: 'rgba(0,0,0,0.45)' }}>
-                {HOUSEHOLD_UI.alone}
-              </p>
-            )}
-            <p className="text-[12px] mt-3" style={{ color: 'rgba(0,0,0,0.38)' }}>
-              {HOUSEHOLD_UI.explainer}
-            </p>
+        {notice && (
+          <div className="mt-4 px-4 py-3 rounded-ui-lg bg-ui-surface text-[14px] text-ui-ink">
+            {notice}
           </div>
+        )}
+        {error && (
+          <div className="mt-4 px-4 py-3 rounded-ui-lg bg-ui-dangerSoft flex items-start gap-2 text-[14px] text-ui-ink">
+            <span aria-hidden="true" className="mt-[6px] h-2 w-2 shrink-0 rounded-full bg-ui-danger" />
+            <span>{error}</span>
+          </div>
+        )}
 
-          {!isOwner && (
-            <p className="mx-5 mt-4 text-[13px]" style={{ color: 'rgba(0,0,0,0.45)' }}>
-              {HOUSEHOLD_UI.memberCannotInvite}
-            </p>
-          )}
+        {householdLoadView(data, loadError) === 'loading' && (
+          <p role="status" className="mt-5 text-[15px] text-ui-muted">
+            {HOUSEHOLD_UI.loading}
+          </p>
+        )}
 
-          {isOwner && full && (
-            <p className="mx-5 mt-4 text-[13px]" style={{ color: 'rgba(0,0,0,0.45)' }}>
-              {HOUSEHOLD_UI.full}
-            </p>
-          )}
+        {loadError && !data && (
+          <div className="mt-5 rounded-ui-lg border border-ui-line p-4">
+            <p className="text-[15px] text-ui-ink mb-4">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="w-full min-h-[44px] bg-ui-ink text-white rounded-ui-lg text-[15px]"
+            >
+              {HOUSEHOLD_UI.reload}
+            </button>
+          </div>
+        )}
 
-          {isOwner && !full && (
-            <div className="mx-4 mt-4 rounded-2xl p-5 bg-white" style={{ border: '1px solid rgba(0,0,0,0.07)' }}>
-              {createdLink && (
-                <div className="mb-5">
-                  <p className="text-[14px] font-semibold text-black mb-2">{HOUSEHOLD_UI.linkCreated}</p>
-                  <p
-                    className="text-[12px] break-all px-3 py-2 rounded-xl mb-2"
-                    style={{ background: 'rgba(0,0,0,0.04)', color: '#000' }}
-                  >
-                    {createdLink}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleCopy}
-                    className="w-full py-2.5 rounded-xl text-[14px] font-medium text-white"
-                    style={{ background: ACCENT }}
-                  >
-                    {copied ? HOUSEHOLD_UI.copied : HOUSEHOLD_UI.copyLink}
-                  </button>
-                  <p className="text-[12px] mt-2" style={{ color: 'rgba(0,0,0,0.45)' }}>
-                    {HOUSEHOLD_UI.linkNote}
-                  </p>
-                  <p className="text-[12px] mt-1" style={{ color: 'rgba(0,0,0,0.45)' }}>
-                    {HOUSEHOLD_UI.linkSignInNote}
-                  </p>
-                </div>
-              )}
-
-              {data.invite && (
-                <div className="mb-5">
-                  <p className="text-[14px] text-black">
-                    {HOUSEHOLD_UI.pendingPrefix} {data.invite.email}
-                  </p>
-                  <p className="text-[12px] mt-0.5" style={{ color: 'rgba(0,0,0,0.45)' }}>
-                    {HOUSEHOLD_UI.expiresPrefix} {new Date(data.invite.expiresAt).toLocaleString()}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleCancelInvite}
-                    disabled={busy !== null}
-                    className="mt-3 w-full py-2.5 rounded-xl text-[14px] font-medium disabled:opacity-40"
-                    style={{ background: 'rgba(0,0,0,0.06)', color: '#000' }}
-                  >
-                    {cancelButtonLabel(busy)}
-                  </button>
-                </div>
-              )}
-
-              <label
-                className="block text-[11px] font-semibold uppercase tracking-wider mb-1.5"
-                style={{ color: 'rgba(0,0,0,0.35)', letterSpacing: '0.1em' }}
-                htmlFor="household-invite-email"
-              >
-                {HOUSEHOLD_UI.emailLabel}
-              </label>
-              <input
-                id="household-invite-email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                autoComplete="off"
-                className="w-full px-4 py-3 rounded-xl text-[14px] outline-none"
-                style={{ background: 'rgba(0,0,0,0.04)', border: '1px solid rgba(0,0,0,0.08)', color: '#000' }}
-              />
-              <button
-                type="button"
-                onClick={handleCreateInvite}
-                disabled={busy !== null || email.trim() === ''}
-                className="mt-3 w-full py-3 rounded-xl text-[14px] font-medium text-white disabled:opacity-40"
-                style={{ background: ACCENT }}
-              >
-                {createButtonLabel(busy, data.invite !== null)}
-              </button>
-              <p className="text-[12px] mt-2" style={{ color: 'rgba(0,0,0,0.45)' }}>
-                {HOUSEHOLD_UI.formNote}
-              </p>
-              {data.invite && (
-                <p className="text-[12px] mt-1" style={{ color: 'rgba(0,0,0,0.45)' }}>
-                  {HOUSEHOLD_UI.newLinkNote}
+        {data && (
+          <>
+            <div className="mt-5 rounded-ui-lg border border-ui-line p-4">
+              {data.members.map((member, i) => {
+                const parts = memberLineParts(member);
+                return (
+                  <div key={memberKey(data.members, i)} className="py-2">
+                    {parts.name !== null && <p className="text-[15px] text-ui-ink">{parts.name}</p>}
+                    <p className="text-[13px] text-ui-muted">{parts.role}</p>
+                  </div>
+                );
+              })}
+              {others.length === 0 && (
+                <p className="text-[13px] mt-2 text-ui-muted">
+                  {HOUSEHOLD_UI.alone}
                 </p>
               )}
+              <p className="text-[13px] mt-3 text-ui-muted">
+                {HOUSEHOLD_UI.explainer}
+              </p>
             </div>
-          )}
 
-          {others.length > 0 && <SharingSettings refreshKey={others.length} />}
+            {!isOwner && (
+              <p className="mt-4 text-[13px] text-ui-muted">
+                {HOUSEHOLD_UI.memberCannotInvite}
+              </p>
+            )}
 
-          {others.length > 0 && (
-            <div className="mx-4 mt-6">
-              {!confirmLeave ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmLeave(true)}
-                  className="w-full py-3.5 rounded-2xl text-[14px] font-medium"
-                  style={{ background: '#fff', border: '1px solid rgba(239,68,68,0.3)', color: '#EF4444' }}
-                >
-                  {HOUSEHOLD_UI.leaveButton}
-                </button>
-              ) : (
-                <div className="rounded-2xl p-5 bg-white" style={{ border: '1px solid rgba(0,0,0,0.07)' }}>
-                  <p className="text-[15px] font-semibold text-black mb-2">{HOUSEHOLD_UI.leaveTitle}</p>
-                  <p className="text-[13px]" style={{ color: 'rgba(0,0,0,0.55)' }}>
-                    {HOUSEHOLD_UI.leaveBody}
-                    {isOwner ? ` ${HOUSEHOLD_UI.leaveManagerNote}` : ''}
-                  </p>
-                  <div className="flex gap-3 mt-4">
+            {isOwner && full && (
+              <p className="mt-4 text-[13px] text-ui-muted">
+                {HOUSEHOLD_UI.full}
+              </p>
+            )}
+
+            {isOwner && !full && (
+              <div className="mt-4 rounded-ui-lg border border-ui-line p-4">
+                {createdLink && (
+                  <div className="mb-5">
+                    <p className="text-[15px] text-ui-ink mb-2">{HOUSEHOLD_UI.linkCreated}</p>
+                    <p className="text-[13px] break-all px-3 py-2 rounded-ui-sm bg-ui-surface text-ui-ink mb-2">
+                      {createdLink}
+                    </p>
                     <button
                       type="button"
-                      onClick={() => setConfirmLeave(false)}
-                      className="flex-1 py-3 rounded-xl text-[14px] font-medium"
-                      style={{ background: 'rgba(0,0,0,0.06)', color: '#000' }}
+                      onClick={handleCopy}
+                      className="w-full min-h-[44px] rounded-ui-lg bg-ui-ink text-[15px] text-white"
                     >
-                      {HOUSEHOLD_UI.leaveStay}
+                      {copied ? HOUSEHOLD_UI.copied : HOUSEHOLD_UI.copyLink}
                     </button>
+                    <p className="text-[13px] mt-2 text-ui-muted">
+                      {HOUSEHOLD_UI.linkNote}
+                    </p>
+                    <p className="text-[13px] mt-1 text-ui-muted">
+                      {HOUSEHOLD_UI.linkSignInNote}
+                    </p>
+                  </div>
+                )}
+
+                {data.invite && (
+                  <div className="mb-5">
+                    <p className="text-[15px] text-ui-ink break-all">
+                      {HOUSEHOLD_UI.pendingPrefix} {data.invite.email}
+                    </p>
+                    <p className="text-[13px] mt-0.5 text-ui-muted">
+                      {HOUSEHOLD_UI.expiresPrefix} {new Date(data.invite.expiresAt).toLocaleString()}
+                    </p>
                     <button
                       type="button"
-                      onClick={handleLeave}
+                      onClick={handleCancelInvite}
                       disabled={busy !== null}
-                      className="flex-1 py-3 rounded-xl text-[14px] font-medium text-white disabled:opacity-40"
-                      style={{ background: '#EF4444' }}
+                      className="mt-3 w-full min-h-[44px] rounded-ui-lg bg-ui-surface text-[15px] text-ui-ink disabled:opacity-40"
                     >
-                      {leaveConfirmLabel(busy)}
+                      {cancelButtonLabel(busy)}
                     </button>
                   </div>
-                </div>
-              )}
-            </div>
-          )}
-        </>
-      )}
+                )}
+
+                <label
+                  className="block text-[13px] text-ui-muted mb-1.5"
+                  htmlFor="household-invite-email"
+                >
+                  {HOUSEHOLD_UI.emailLabel}
+                </label>
+                <input
+                  id="household-invite-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  autoComplete="off"
+                  className="w-full min-h-[44px] px-3 rounded-ui-sm border border-ui-line bg-white text-[15px] text-ui-ink outline-none focus:border-ui-ink"
+                />
+                <button
+                  type="button"
+                  onClick={handleCreateInvite}
+                  disabled={busy !== null || email.trim() === ''}
+                  className="mt-3 w-full min-h-[44px] rounded-ui-lg bg-ui-ink text-[15px] text-white disabled:opacity-40"
+                >
+                  {createButtonLabel(busy, data.invite !== null)}
+                </button>
+                <p className="text-[13px] mt-2 text-ui-muted">
+                  {HOUSEHOLD_UI.formNote}
+                </p>
+                {data.invite && (
+                  <p className="text-[13px] mt-1 text-ui-muted">
+                    {HOUSEHOLD_UI.newLinkNote}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {others.length > 0 && <SharingSettings refreshKey={others.length} />}
+
+            {others.length > 0 && (
+              <div className="mt-6">
+                {!confirmLeave ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmLeave(true)}
+                    className="w-full min-h-[44px] rounded-ui-lg border border-ui-line text-[15px] text-ui-ink"
+                  >
+                    {HOUSEHOLD_UI.leaveButton}
+                  </button>
+                ) : (
+                  <div className="rounded-ui-lg border border-ui-line p-4">
+                    <h2 className="font-display text-[20px] text-ui-ink mb-2">{HOUSEHOLD_UI.leaveTitle}</h2>
+                    <p className="text-[14px] text-ui-muted">
+                      {HOUSEHOLD_UI.leaveBody}
+                      {isOwner ? ` ${HOUSEHOLD_UI.leaveManagerNote}` : ''}
+                    </p>
+                    <div className="flex gap-3 mt-4">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmLeave(false)}
+                        className="flex-1 min-h-[44px] rounded-ui-lg bg-ui-surface text-[15px] text-ui-ink"
+                      >
+                        {HOUSEHOLD_UI.leaveStay}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleLeave}
+                        disabled={busy !== null}
+                        className="flex-1 min-h-[44px] rounded-ui-lg bg-ui-ink text-[15px] text-white disabled:opacity-40"
+                      >
+                        {leaveConfirmLabel(busy)}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
 
       <BottomNav />
     </div>

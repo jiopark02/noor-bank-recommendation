@@ -30,6 +30,7 @@ function flat(source: string): string {
 const SCREENS: Array<[string, string, number]> = [
   ["SharePrompt", "../../app/settings/household/SharePrompt.tsx", 2],
   ["accept", "../../app/settings/household/accept/page.tsx", 1],
+  ["household", "../../app/settings/household/page.tsx", 1],
 ];
 
 describe("T5 the settings screens use the design tokens", () => {
