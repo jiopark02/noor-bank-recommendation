@@ -45,10 +45,6 @@ import {
 } from '@/lib/accountReauthClient';
 import { SESSIONS_UI } from '@/lib/accountSessions';
 
-const FONT = "'SF Pro Display', 'Helvetica Neue', -apple-system, Inter, sans-serif";
-const ACCENT = '#5B4EE8';
-const ACCENT_GRADIENT = 'linear-gradient(135deg, #4F46E5 0%, #7C3AED 100%)';
-
 interface UserProfile {
   firstName?: string;
   lastName?: string;
@@ -85,27 +81,11 @@ function getInitials(firstName?: string, lastName?: string): string {
 // ── Sub-components ─────────────────────────────────────────────────────────
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="px-5 pt-7 pb-2">
-      <span
-        className="text-[11px] font-semibold tracking-widest uppercase"
-        style={{ color: 'rgba(0,0,0,0.28)', fontFamily: FONT, letterSpacing: '0.12em' }}
-      >
-        {children}
-      </span>
-    </div>
-  );
+  return <h2 className="mt-7 mb-2 text-[13px] text-ui-muted">{children}</h2>;
 }
 
 function SettingsCard({ children }: { children: React.ReactNode }) {
-  return (
-    <div
-      className="mx-4 rounded-2xl overflow-hidden"
-      style={{ background: '#fff', border: '1px solid rgba(0,0,0,0.07)' }}
-    >
-      {children}
-    </div>
-  );
+  return <div className="rounded-ui-lg border border-ui-line">{children}</div>;
 }
 
 interface RowProps {
@@ -113,42 +93,27 @@ interface RowProps {
   label: string;
   description?: string;
   chevron?: boolean;
-  danger?: boolean;
   onClick?: () => void;
-  last?: boolean;
 }
 
-function SettingsRow({ icon, label, description, chevron, danger, onClick, last }: RowProps) {
+// Rows are separated by one line; the last row in a group draws none.
+const ROW = 'block w-full text-left border-b border-ui-line last:border-b-0';
+
+function SettingsRow({ icon, label, description, chevron, onClick }: RowProps) {
   const inner = (
-    <div className="flex items-center gap-3.5 px-4 py-3.5">
-      <div
-        className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0"
-        style={{ background: danger ? 'rgba(239,68,68,0.08)' : 'rgba(0,0,0,0.05)' }}
-      >
-        <div style={{ color: danger ? '#EF4444' : 'rgba(0,0,0,0.55)' }}>{icon}</div>
+    <div className="flex items-center gap-3 px-4 py-3 min-h-[44px]">
+      <div className="w-9 h-9 rounded-ui-sm bg-ui-surface flex items-center justify-center flex-shrink-0 text-ui-ink">
+        {icon}
       </div>
 
       <div className="flex-1 min-w-0">
-        <div
-          className="text-[14px] font-medium leading-tight truncate"
-          style={{ color: danger ? '#EF4444' : '#000', fontFamily: FONT }}
-        >
-          {label}
-        </div>
-        {description && (
-          <div
-            className="text-[12px] mt-0.5 truncate"
-            style={{ color: 'rgba(0,0,0,0.35)', fontFamily: FONT }}
-          >
-            {description}
-          </div>
-        )}
+        <div className="text-[15px] text-ui-ink truncate">{label}</div>
+        {description && <div className="text-[13px] text-ui-muted truncate">{description}</div>}
       </div>
 
       {chevron && (
         <svg
-          className="w-4 h-4 flex-shrink-0 ml-1"
-          style={{ color: 'rgba(0,0,0,0.18)' }}
+          className="w-4 h-4 flex-shrink-0 ml-1 text-ui-muted"
           fill="none"
           stroke="currentColor"
           viewBox="0 0 24 24"
@@ -159,14 +124,22 @@ function SettingsRow({ icon, label, description, chevron, danger, onClick, last 
     </div>
   );
 
-  const base = `w-full text-left transition-colors active:bg-black/[0.03] ${!last ? 'border-b border-black/[0.05]' : ''}`;
-
   return onClick ? (
-    <button onClick={onClick} className={base} style={{ display: 'block' }}>
+    <button onClick={onClick} className={ROW}>
       {inner}
     </button>
   ) : (
-    <div className={last ? '' : 'border-b border-black/[0.05]'}>{inner}</div>
+    <div className={ROW}>{inner}</div>
+  );
+}
+
+/** A sentence about something that failed: ink text after a status dot. */
+function ErrorLine({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="flex items-start gap-2 text-[14px] text-ui-ink">
+      <span aria-hidden="true" className="mt-[6px] h-2 w-2 shrink-0 rounded-full bg-ui-danger" />
+      <span>{children}</span>
+    </p>
   );
 }
 
@@ -203,6 +176,11 @@ const Ico = {
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M3 12l9-8 9 8M5 10v10h5v-6h4v6h5V10" />
     </svg>
   ),
+  logout: (
+    <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M15 16l4-4m0 0l-4-4m4 4H9m4 4v1a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h5a2 2 0 012 2v1" />
+    </svg>
+  ),
 };
 
 // ── Modal ──────────────────────────────────────────────────────────────────
@@ -215,8 +193,7 @@ function Modal({ children, onClose }: { children: React.ReactNode; onClose: () =
       exit={{ opacity: 0 }}
       // z-[60]: above the bottom tab bar (z-50), which comes later in the page
       // and would otherwise be painted over the sheet's buttons.
-      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4"
-      style={{ background: 'rgba(0,0,0,0.45)', backdropFilter: 'blur(4px)' }}
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-ui-ink/45"
       onClick={onClose}
     >
       <motion.div
@@ -227,8 +204,7 @@ function Modal({ children, onClose }: { children: React.ReactNode; onClose: () =
         // Height: 90vh where dvh is not supported, 90dvh where it is, so the
         // sheet stays inside the visible viewport and scrolls inside itself.
         // Bottom padding adds the device's bottom safe area to the p-6 value.
-        className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] max-h-[90vh] supports-[height:100dvh]:max-h-[90dvh] overflow-y-auto"
-        style={{ fontFamily: FONT }}
+        className="bg-white w-full sm:max-w-sm rounded-t-ui-lg sm:rounded-ui-lg p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] max-h-[90vh] supports-[height:100dvh]:max-h-[90dvh] overflow-y-auto font-ui text-ui-ink"
         onClick={(e) => e.stopPropagation()}
       >
         {children}
@@ -252,10 +228,7 @@ function ModalInput({
 }) {
   return (
     <div>
-      <label
-        className="block text-[11px] font-semibold uppercase tracking-wider mb-1.5"
-        style={{ color: 'rgba(0,0,0,0.35)', fontFamily: FONT, letterSpacing: '0.1em' }}
-      >
+      <label className="block text-[13px] text-ui-muted mb-1.5">
         {label}
       </label>
       <input
@@ -264,21 +237,7 @@ function ModalInput({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         autoFocus={autoFocus}
-        className="w-full px-4 py-3 rounded-xl text-[14px] outline-none transition-all"
-        style={{
-          background: 'rgba(0,0,0,0.04)',
-          border: '1px solid rgba(0,0,0,0.08)',
-          color: '#000',
-          fontFamily: FONT,
-        }}
-        onFocus={(e) => {
-          e.currentTarget.style.borderColor = ACCENT;
-          e.currentTarget.style.boxShadow = `0 0 0 3px rgba(91,78,232,0.1)`;
-        }}
-        onBlur={(e) => {
-          e.currentTarget.style.borderColor = 'rgba(0,0,0,0.08)';
-          e.currentTarget.style.boxShadow = 'none';
-        }}
+        className="w-full min-h-[44px] px-3 rounded-ui-sm border border-ui-line bg-white text-[15px] text-ui-ink outline-none focus:border-ui-ink"
       />
     </div>
   );
@@ -695,18 +654,18 @@ export default function SettingsPage() {
   // hung until the page recreates it.
   if (sessionDelayed) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white px-6">
+      <div className="min-h-screen flex items-center justify-center bg-white px-6 font-ui">
         <div className="max-w-sm w-full text-center">
-          <h1 className="text-xl font-semibold text-black mb-2">
+          <h1 className="font-display text-[24px] text-ui-ink mb-2">
             We couldn&apos;t confirm your sign-in
           </h1>
-          <p className="text-gray-500 mb-6">
+          <p className="text-[15px] text-ui-muted mb-6">
             Please check your connection and try again.
           </p>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="w-full py-3 bg-black text-white rounded-xl font-medium hover:bg-gray-800 transition-colors"
+            className="w-full min-h-[44px] bg-ui-ink text-white rounded-ui-lg text-[15px]"
           >
             Try again
           </button>
@@ -717,227 +676,154 @@ export default function SettingsPage() {
 
   if (!sessionChecked) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <motion.div
-          className="w-8 h-8 border-2 border-gray-200 border-t-black rounded-full"
-          animate={{ rotate: 360 }}
-          transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
-        />
+      <div className="min-h-screen flex items-center justify-center bg-white" role="status" aria-label="Loading">
+        <div className="w-6 h-6 border-2 border-ui-line border-t-ui-ink rounded-full animate-spin" />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen pb-28" style={{ background: '#F5F5F5', fontFamily: FONT }}>
-
-      {/* ── STICKY HEADER ── */}
-      <div
-        className="sticky top-0 z-30"
-        style={{
-          background: 'rgba(255,255,255,0.94)',
-          backdropFilter: 'blur(16px)',
-          WebkitBackdropFilter: 'blur(16px)',
-          borderBottom: '1px solid rgba(0,0,0,0.06)',
-        }}
-      >
-        <div className="flex items-center gap-3 px-4 py-3.5">
+    <div className="min-h-screen bg-white font-ui text-ui-ink">
+      <div className="max-w-2xl mx-auto px-6 pt-6 pb-8">
+        <div className="flex items-center gap-1 -ml-3">
           <button
             onClick={() => router.replace(settingsBackTarget(window.location.search))}
-            className="w-8 h-8 flex items-center justify-center rounded-full transition-colors"
-            style={{ background: 'rgba(0,0,0,0.06)' }}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center"
             aria-label="Back"
           >
-            <svg className="w-4 h-4 text-black" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-5 h-5 text-ui-ink" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
           </button>
-          <h1 className="text-[17px] font-semibold text-black tracking-tight" style={{ fontFamily: FONT }}>
-            Settings
-          </h1>
+          <h1 className="font-display text-[30px] text-ui-ink">Settings</h1>
         </div>
-      </div>
 
-      {/* ── SUCCESS TOAST ── */}
-      <AnimatePresence>
-        {successMessage && (
-          <motion.div
-            initial={{ opacity: 0, y: -16 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -16 }}
-            className="fixed top-4 left-4 right-4 z-50"
-          >
-            <div
-              className="flex items-center gap-2.5 px-4 py-3.5 rounded-2xl text-white text-[13px] font-medium shadow-lg"
-              style={{ background: '#111', fontFamily: FONT }}
+        {/* ── SUCCESS TOAST ── */}
+        <AnimatePresence>
+          {successMessage && (
+            <motion.div
+              initial={{ opacity: 0, y: -16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -16 }}
+              className="fixed top-4 left-6 right-6 z-50"
             >
-              <svg className="w-4 h-4 flex-shrink-0 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-              </svg>
-              {successMessage}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+              <div className="max-w-2xl mx-auto px-4 py-3 rounded-ui-lg bg-ui-ink text-white text-[14px]">
+                {successMessage}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-      {/* ── ERROR TOAST (page-level actions) ── */}
-      <AnimatePresence>
-        {toastError && (
-          <motion.div
-            initial={{ opacity: 0, y: -16 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -16 }}
-            className="fixed top-4 left-4 right-4 z-50"
-          >
-            <div
-              className="flex items-center gap-2.5 px-4 py-3.5 rounded-2xl text-white text-[13px] font-medium shadow-lg"
-              style={{ background: '#7F1D1D', fontFamily: FONT }}
+        {/* ── ERROR TOAST (page-level actions) ── */}
+        <AnimatePresence>
+          {toastError && (
+            <motion.div
+              initial={{ opacity: 0, y: -16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -16 }}
+              className="fixed top-4 left-6 right-6 z-50"
             >
-              <svg className="w-4 h-4 flex-shrink-0 text-red-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 9v2m0 4h.01M12 3l9 16H3L12 3z" />
-              </svg>
-              {toastError}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+              <div className="max-w-2xl mx-auto px-4 py-3 rounded-ui-lg bg-ui-dangerSoft">
+                <ErrorLine>{toastError}</ErrorLine>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-      {/* ── PROFILE HERO CARD ── */}
-      <motion.div
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-        className="mx-4 mt-5 rounded-2xl p-5"
-        style={{ background: '#fff', border: '1px solid rgba(0,0,0,0.07)' }}
-      >
-        <div className="flex items-center gap-4">
-          {/* Avatar */}
-          <div
-            className="w-[54px] h-[54px] rounded-full flex items-center justify-center flex-shrink-0 text-white text-[20px] font-semibold"
-            style={{ background: ACCENT_GRADIENT, fontFamily: FONT }}
-          >
+        {/* ── PROFILE ── */}
+        <div className="mt-6 flex items-center gap-4">
+          <div className="w-[54px] h-[54px] rounded-full bg-ui-surface text-ui-ink text-[20px] flex items-center justify-center flex-shrink-0">
             {initials}
           </div>
-
           <div className="flex-1 min-w-0">
-            <div
-              className="text-[16px] font-semibold text-black truncate leading-tight"
-              style={{ fontFamily: FONT }}
-            >
-              {fullName || 'Your Profile'}
-            </div>
-            <div
-              className="text-[13px] truncate mt-0.5"
-              style={{ color: 'rgba(0,0,0,0.38)', fontFamily: FONT }}
-            >
-              {userProfile?.email || 'No email set'}
-            </div>
+            <div className="text-[15px] text-ui-ink truncate">{fullName || 'Your Profile'}</div>
+            <div className="text-[13px] text-ui-muted truncate">{userProfile?.email || 'No email set'}</div>
           </div>
         </div>
-      </motion.div>
 
-      {/* ── HOUSEHOLD ── */}
-      <SectionLabel>{HOUSEHOLD_UI.settingsSection}</SectionLabel>
-      <SettingsCard>
-        <SettingsRow
-          icon={Ico.home}
-          label={HOUSEHOLD_UI.settingsRowLabel}
-          description={HOUSEHOLD_UI.settingsRowDescription}
-          chevron
-          last
-          onClick={() => router.push('/settings/household')}
-        />
-      </SettingsCard>
+        {/* ── HOUSEHOLD ── */}
+        <SectionLabel>{HOUSEHOLD_UI.settingsSection}</SectionLabel>
+        <SettingsCard>
+          <SettingsRow
+            icon={Ico.home}
+            label={HOUSEHOLD_UI.settingsRowLabel}
+            description={HOUSEHOLD_UI.settingsRowDescription}
+            chevron
+            onClick={() => router.push('/settings/household')}
+          />
+        </SettingsCard>
 
-      {/* ── SECURITY ── */}
-      {/* Password changes go through the email reset flow; there is no
-          in-app change that verifies the current password. */}
-      <SectionLabel>Security</SectionLabel>
-      <SettingsCard>
-        <SettingsRow
-          icon={Ico.lock}
-          label="Change Password"
-          description="We'll email you a reset link"
-          chevron
-          onClick={() => router.push('/forgot-password')}
-        />
-        <SettingsRow
-          icon={Ico.lock}
-          label={SESSIONS_UI.rowLabel}
-          description={SESSIONS_UI.rowDescription}
-          chevron
-          last
-          onClick={() => setActiveModal('signOutOthers')}
-        />
-      </SettingsCard>
+        {/* ── SECURITY ── */}
+        {/* Password changes go through the email reset flow; there is no
+            in-app change that verifies the current password. */}
+        <SectionLabel>Security</SectionLabel>
+        <SettingsCard>
+          <SettingsRow
+            icon={Ico.lock}
+            label="Change Password"
+            description="We'll email you a reset link"
+            chevron
+            onClick={() => router.push('/forgot-password')}
+          />
+          <SettingsRow
+            icon={Ico.lock}
+            label={SESSIONS_UI.rowLabel}
+            description={SESSIONS_UI.rowDescription}
+            chevron
+            onClick={() => setActiveModal('signOutOthers')}
+          />
+        </SettingsCard>
 
-      {/* ── DATA & PRIVACY ── */}
-      <SectionLabel>Your data</SectionLabel>
-      <SettingsCard>
-        <SettingsRow
-          icon={Ico.download}
-          label="Export My Data"
-          description="Download a copy of your data"
-          chevron
-          onClick={() => setActiveModal('export')}
-        />
-        <SettingsRow
-          icon={Ico.document}
-          label="Privacy Policy"
-          chevron
-          onClick={() => router.push('/privacy?back=/settings')}
-        />
-        <SettingsRow
-          icon={Ico.document}
-          label="Terms of Service"
-          chevron
-          last
-          onClick={() => router.push('/terms?back=/settings')}
-        />
-      </SettingsCard>
+        {/* ── YOUR DATA ── */}
+        <SectionLabel>Your data</SectionLabel>
+        <SettingsCard>
+          <SettingsRow
+            icon={Ico.download}
+            label="Export My Data"
+            description="Download a copy of your data"
+            chevron
+            onClick={() => setActiveModal('export')}
+          />
+          <SettingsRow
+            icon={Ico.document}
+            label="Privacy Policy"
+            chevron
+            onClick={() => router.push('/privacy?back=/settings')}
+          />
+          <SettingsRow
+            icon={Ico.document}
+            label="Terms of Service"
+            chevron
+            onClick={() => router.push('/terms?back=/settings')}
+          />
+        </SettingsCard>
 
-      {/* ── ACCOUNT ── */}
-      <SectionLabel>Account</SectionLabel>
-      <SettingsCard>
-        <SettingsRow
-          icon={Ico.clipboard}
-          label="Retake Survey"
-          description="Update your financial profile"
-          chevron
-          last
-          onClick={handleRetakeSurvey}
-        />
-      </SettingsCard>
-
-      {/* ── SIGN OUT ── */}
-      <div className="mx-4 mt-6">
-        <motion.button
-          onClick={handleLogout}
-          className="w-full py-3.5 rounded-2xl text-[14px] font-medium transition-colors"
-          style={{
-            background: '#fff',
-            border: '1px solid rgba(0,0,0,0.1)',
-            color: '#000',
-            fontFamily: FONT,
-          }}
-          whileTap={{ scale: 0.98 }}
-        >
-          Log Out
-        </motion.button>
+        {/* ── ACCOUNT ── */}
+        {/* Log Out runs at once with no dialog; Delete account opens its
+            dialog. */}
+        <SectionLabel>Account</SectionLabel>
+        <SettingsCard>
+          <SettingsRow
+            icon={Ico.clipboard}
+            label="Retake Survey"
+            description="Update your financial profile"
+            chevron
+            onClick={handleRetakeSurvey}
+          />
+          <SettingsRow
+            icon={Ico.logout}
+            label="Log Out"
+            onClick={handleLogout}
+          />
+          <SettingsRow
+            icon={Ico.warning}
+            label="Delete account"
+            description={REAUTH_UI.deleteRowDescription}
+            chevron
+            onClick={() => setActiveModal('delete')}
+          />
+        </SettingsCard>
       </div>
-
-      {/* ── DANGER ZONE ── */}
-      <SectionLabel>Danger Zone</SectionLabel>
-      <SettingsCard>
-        <SettingsRow
-          icon={Ico.warning}
-          label="Delete account"
-          description={REAUTH_UI.deleteRowDescription}
-          chevron
-          danger
-          last
-          onClick={() => setActiveModal('delete')}
-        />
-      </SettingsCard>
 
       {/* ── MODALS ── */}
       <AnimatePresence>
@@ -945,13 +831,10 @@ export default function SettingsPage() {
         {/* Delete Account */}
         {activeModal === 'delete' && (
           <Modal onClose={closeModal}>
-            <div className="text-center mb-5">
-              <div className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-4" style={{ background: 'rgba(239,68,68,0.1)' }}>
-                <div style={{ color: '#EF4444' }}>{Ico.warning}</div>
-              </div>
-              <h3 className="text-[16px] font-semibold text-black mb-2" style={{ fontFamily: FONT }}>{REAUTH_UI.deleteTitle}</h3>
+            <div className="mb-5">
+              <h3 className="font-display text-[20px] text-ui-ink mb-2">{REAUTH_UI.deleteTitle}</h3>
               {REAUTH_UI.deleteBody.map((paragraph) => (
-                <p key={paragraph} className="text-[13px] mt-2" style={{ color: 'rgba(0,0,0,0.45)', fontFamily: FONT }}>
+                <p key={paragraph} className="text-[14px] text-ui-muted mt-2">
                   {paragraph}
                 </p>
               ))}
@@ -960,34 +843,32 @@ export default function SettingsPage() {
             <div className="space-y-4">
               <ModalInput label='Type "DELETE" to confirm' value={deleteConfirmText} onChange={setDeleteConfirmText} placeholder="DELETE" autoFocus />
               {reauthStage === 'verified' && reauthNotice && (
-                <p className="text-[13px]" style={{ color: 'rgba(0,0,0,0.55)', fontFamily: FONT }}>{reauthNotice}</p>
+                <p className="text-[13px] text-ui-muted">{reauthNotice}</p>
               )}
               {showsCodeEntry(reauthStage) && (
                 <>
-                  {reauthNotice && <p className="text-[13px]" style={{ color: 'rgba(0,0,0,0.55)', fontFamily: FONT }}>{reauthNotice}</p>}
+                  {reauthNotice && <p className="text-[13px] text-ui-muted">{reauthNotice}</p>}
                   <ModalInput label={REAUTH_UI.codeLabel} value={reauthCode} onChange={setReauthCode} placeholder="123456" />
                   <button
                     onClick={() => handleNewReauthCode('delete_account')}
                     disabled={isLoading}
-                    className="text-[13px] font-medium underline disabled:opacity-40"
-                    style={{ color: ACCENT, fontFamily: FONT }}
+                    className="min-h-[44px] text-[14px] text-ui-ink underline underline-offset-2 disabled:opacity-40"
                   >
                     {REAUTH_UI.newCode}
                   </button>
                 </>
               )}
-              {error && <p className="text-[13px] text-red-500" style={{ fontFamily: FONT }}>{error}</p>}
+              {error && <ErrorLine>{error}</ErrorLine>}
             </div>
 
             <div className="flex gap-3 mt-6">
-              <button onClick={closeModal} className="flex-1 py-3 rounded-xl text-[14px] font-medium" style={{ background: 'rgba(0,0,0,0.06)', color: '#000', fontFamily: FONT }}>
+              <button onClick={closeModal} className="flex-1 min-h-[44px] rounded-ui-lg bg-ui-surface text-[15px] text-ui-ink">
                 Cancel
               </button>
               <button
                 onClick={handleDeleteAccount}
                 disabled={isLoading || deleteConfirmText !== 'DELETE'}
-                className="flex-1 py-3 rounded-xl text-[14px] font-medium text-white disabled:opacity-40"
-                style={{ background: '#EF4444', fontFamily: FONT }}
+                className="flex-1 min-h-[44px] rounded-ui-lg bg-ui-ink text-[15px] text-white disabled:opacity-40"
               >
                 {deleteButtonLabel(reauthStage, reauthBusy)}
               </button>
@@ -998,27 +879,23 @@ export default function SettingsPage() {
         {/* Sign out other devices */}
         {activeModal === 'signOutOthers' && (
           <Modal onClose={closeModal}>
-            <div className="text-center mb-5">
-              <div className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-4" style={{ background: 'rgba(0,0,0,0.05)' }}>
-                <div style={{ color: 'rgba(0,0,0,0.55)' }}>{Ico.lock}</div>
-              </div>
-              <h3 className="text-[16px] font-semibold text-black mb-2" style={{ fontFamily: FONT }}>{SESSIONS_UI.title}</h3>
-              <p className="text-[13px]" style={{ color: 'rgba(0,0,0,0.45)', fontFamily: FONT }}>
+            <div className="mb-5">
+              <h3 className="font-display text-[20px] text-ui-ink mb-2">{SESSIONS_UI.title}</h3>
+              <p className="text-[14px] text-ui-muted">
                 {SESSIONS_UI.body}
               </p>
             </div>
 
-            {error && <p className="text-[13px] text-red-500 mb-2" style={{ fontFamily: FONT }}>{error}</p>}
+            {error && <ErrorLine>{error}</ErrorLine>}
 
             <div className="flex gap-3 mt-6">
-              <button onClick={closeModal} className="flex-1 py-3 rounded-xl text-[14px] font-medium" style={{ background: 'rgba(0,0,0,0.06)', color: '#000', fontFamily: FONT }}>
+              <button onClick={closeModal} className="flex-1 min-h-[44px] rounded-ui-lg bg-ui-surface text-[15px] text-ui-ink">
                 Cancel
               </button>
               <button
                 onClick={handleSignOutOthers}
                 disabled={isLoading}
-                className="flex-1 py-3 rounded-xl text-[14px] font-medium text-white disabled:opacity-40"
-                style={{ background: ACCENT, fontFamily: FONT }}
+                className="flex-1 min-h-[44px] rounded-ui-lg bg-ui-ink text-[15px] text-white disabled:opacity-40"
               >
                 {isLoading ? SESSIONS_UI.working : SESSIONS_UI.confirm}
               </button>
@@ -1029,12 +906,9 @@ export default function SettingsPage() {
         {/* Export My Data */}
         {activeModal === 'export' && (
           <Modal onClose={closeModal}>
-            <div className="text-center mb-5">
-              <div className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-4" style={{ background: 'rgba(0,0,0,0.05)' }}>
-                <div style={{ color: 'rgba(0,0,0,0.55)' }}>{Ico.download}</div>
-              </div>
-              <h3 className="text-[16px] font-semibold text-black mb-2" style={{ fontFamily: FONT }}>{REAUTH_UI.exportTitle}</h3>
-              <p className="text-[13px]" style={{ color: 'rgba(0,0,0,0.45)', fontFamily: FONT }}>
+            <div className="mb-5">
+              <h3 className="font-display text-[20px] text-ui-ink mb-2">{REAUTH_UI.exportTitle}</h3>
+              <p className="text-[14px] text-ui-muted">
                 {REAUTH_UI.exportBody}
               </p>
             </div>
@@ -1042,30 +916,28 @@ export default function SettingsPage() {
             <div className="space-y-4">
               {showsCodeEntry(reauthStage) && (
                 <>
-                  {reauthNotice && <p className="text-[13px]" style={{ color: 'rgba(0,0,0,0.55)', fontFamily: FONT }}>{reauthNotice}</p>}
+                  {reauthNotice && <p className="text-[13px] text-ui-muted">{reauthNotice}</p>}
                   <ModalInput label={REAUTH_UI.codeLabel} value={reauthCode} onChange={setReauthCode} placeholder="123456" autoFocus />
                   <button
                     onClick={() => handleNewReauthCode('export_data')}
                     disabled={isLoading}
-                    className="text-[13px] font-medium underline disabled:opacity-40"
-                    style={{ color: ACCENT, fontFamily: FONT }}
+                    className="min-h-[44px] text-[14px] text-ui-ink underline underline-offset-2 disabled:opacity-40"
                   >
                     {REAUTH_UI.newCode}
                   </button>
                 </>
               )}
-              {error && <p className="text-[13px] text-red-500" style={{ fontFamily: FONT }}>{error}</p>}
+              {error && <ErrorLine>{error}</ErrorLine>}
             </div>
 
             <div className="flex gap-3 mt-6">
-              <button onClick={closeModal} className="flex-1 py-3 rounded-xl text-[14px] font-medium" style={{ background: 'rgba(0,0,0,0.06)', color: '#000', fontFamily: FONT }}>
+              <button onClick={closeModal} className="flex-1 min-h-[44px] rounded-ui-lg bg-ui-surface text-[15px] text-ui-ink">
                 Cancel
               </button>
               <button
                 onClick={handleExportData}
                 disabled={isLoading}
-                className="flex-1 py-3 rounded-xl text-[14px] font-medium text-white disabled:opacity-40"
-                style={{ background: ACCENT, fontFamily: FONT }}
+                className="flex-1 min-h-[44px] rounded-ui-lg bg-ui-ink text-[15px] text-white disabled:opacity-40"
               >
                 {exportButtonLabel(reauthStage, reauthBusy)}
               </button>

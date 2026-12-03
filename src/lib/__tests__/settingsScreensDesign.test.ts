@@ -35,6 +35,7 @@ const SCREENS: Array<[string, string, number]> = [
   ["SharePrompt", "../../app/settings/household/SharePrompt.tsx", 2],
   ["accept", "../../app/settings/household/accept/page.tsx", 1],
   ["household", "../../app/settings/household/page.tsx", 1],
+  ["settings", "../../app/settings/page.tsx", 3],
 ];
 
 describe("T4 the deletion words promise nothing and do not claim to list everything", () => {

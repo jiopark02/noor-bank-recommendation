@@ -118,7 +118,7 @@ describe("settings screen", () => {
     expect(confirmed).toBeGreaterThan(SETTINGS.indexOf('if (action === "show-delayed"'));
     const gate = SETTINGS.indexOf("if (!sessionChecked) {");
     expect(gate).toBeGreaterThan(-1);
-    const main = SETTINGS.indexOf('<div className="min-h-screen pb-28"');
+    const main = SETTINGS.indexOf('<div className="min-h-screen bg-white font-ui text-ui-ink"');
     expect(main).toBeGreaterThan(gate);
     expect(SETTINGS.indexOf("{fullName ||")).toBeGreaterThan(gate);
   });
