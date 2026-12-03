@@ -542,6 +542,8 @@ describe("why safe-to-spend is not shown", () => {
       ["recurring_empty_unknown", "recurring_unknown"],
       ["recurring_amount_unknown", "recurring_unknown"],
       ["history_incomplete", "history_incomplete"],
+      ["insufficient_buffer_windows", "pay_cycles_short"],
+      ["no_income_cycle", "payday_unconfirmed"],
       ["non_usd_present", "other"],
     ];
     for (const [reason, expected] of cases) {
@@ -556,7 +558,15 @@ describe("why safe-to-spend is not shown", () => {
 
   it("every reason the dashboard answers from the table has an answer; a bank not read is not one", () => {
     expect(Object.keys(HIDDEN_SAFE_TO_SPEND_ANSWER).sort()).toEqual(
-      ["balance_unknown", "history_incomplete", "no_cash_account", "other", "recurring_unknown"]
+      [
+        "balance_unknown",
+        "history_incomplete",
+        "no_cash_account",
+        "other",
+        "pay_cycles_short",
+        "payday_unconfirmed",
+        "recurring_unknown",
+      ]
     );
     for (const key of Object.keys(HIDDEN_SAFE_TO_SPEND_ANSWER)) {
       expect(HIDDEN_SAFE_TO_SPEND_ANSWER[key as keyof typeof HIDDEN_SAFE_TO_SPEND_ANSWER]).not.toBe("");
