@@ -8,7 +8,7 @@ import {
   householdCardView,
   householdRowView,
   loadHouseholdCard,
-  memberLineText,
+  memberLineParts,
   type HouseholdHttp,
   type HouseholdOutcome,
 } from "../householdClient";
@@ -73,21 +73,27 @@ describe("dashboard household card: what it shows", () => {
     if (alone.kind !== "ready") return;
     expect(alone.showInviteLink).toBe(true);
     expect(alone.invite).toEqual(INVITE);
-    expect(memberLineText(alone.members[0])).toBe("You · Manager");
+    expect(memberLineParts(alone.members[0])).toEqual({ name: "You", role: "Manager" });
 
     const two = householdCardView(view([SELF_OWNER, OTHER_MEMBER]));
     expect(two.kind).toBe("ready");
     if (two.kind !== "ready") return;
     expect(two.showInviteLink).toBe(false);
     expect(two.invite).toBeNull();
-    expect(two.members.map(memberLineText)).toEqual(["You · Manager", "Alex · Member"]);
+    expect(two.members.map(memberLineParts)).toEqual([
+      { name: "You", role: "Manager" },
+      { name: "Alex", role: "Member" },
+    ]);
 
     const asMember = householdCardView(
       view([{ self: false, role: "owner", firstName: "Alex" }, { self: true, role: "member", firstName: "Sam" }], null, "member")
     );
     expect(asMember.kind).toBe("ready");
     if (asMember.kind !== "ready") return;
-    expect(asMember.members.map(memberLineText)).toEqual(["Alex · Manager", "You · Member"]);
+    expect(asMember.members.map(memberLineParts)).toEqual([
+      { name: "Alex", role: "Manager" },
+      { name: "You", role: "Member" },
+    ]);
   });
 
   it.each<[string, HouseholdOutcome]>([

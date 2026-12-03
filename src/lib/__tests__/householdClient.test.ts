@@ -14,7 +14,7 @@ import {
   householdCall,
   householdMessage,
   invitedSentence,
-  memberLineText,
+  memberLineParts,
   readHouseholdData,
   readInviteFragment,
   type HouseholdOutcome,
@@ -138,10 +138,10 @@ describe("names", () => {
   it("T-C8 with no first name, the sentences and lines leave the name out", () => {
     expect(invitedSentence(null)).toBe("You've been invited to join a household.");
     expect(invitedSentence("Alex")).toBe("Alex invited you to join their household.");
-    expect(memberLineText({ self: true, role: "owner", firstName: "Sam" })).toBe("You · Manager");
-    expect(memberLineText({ self: false, role: "member", firstName: "Alex" })).toBe("Alex · Member");
-    expect(memberLineText({ self: false, role: "owner", firstName: null })).toBe("Manager");
-    expect(memberLineText({ self: false, role: "member", firstName: null })).toBe("Member");
+    expect(memberLineParts({ self: true, role: "owner", firstName: "Sam" })).toEqual({ name: "You", role: "Manager" });
+    expect(memberLineParts({ self: false, role: "member", firstName: "Alex" })).toEqual({ name: "Alex", role: "Member" });
+    expect(memberLineParts({ self: false, role: "owner", firstName: null })).toEqual({ name: null, role: "Manager" });
+    expect(memberLineParts({ self: false, role: "member", firstName: null })).toEqual({ name: null, role: "Member" });
     const data = readHouseholdData({
       household: {
         role: "member",
@@ -154,13 +154,13 @@ describe("names", () => {
       },
     });
     expect(data?.members[1]).toEqual({ self: false, role: "owner", firstName: null });
-    expect(memberLineText(data!.members[1])).toBe("Manager");
+    expect(memberLineParts(data!.members[1])).toEqual({ name: null, role: "Manager" });
     expect(afterPreview(answer(200, { inviterFirstName: "" })).view).toEqual({
       kind: "ready",
       inviterFirstName: null,
       notice: null,
     });
-    for (const text of [invitedSentence(null), memberLineText(data!.members[1])]) {
+    for (const text of [invitedSentence(null), memberLineParts(data!.members[1]).role]) {
       expect(text).not.toMatch(/undefined|null/);
     }
   });

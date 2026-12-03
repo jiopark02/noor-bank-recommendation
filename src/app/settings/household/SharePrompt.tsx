@@ -83,32 +83,27 @@ export default function SharePrompt({ refreshKey }: { refreshKey: number }) {
   };
 
   return (
-    <div className="noor-card p-5 w-full mb-4">
+    <div className="w-full mb-4 font-ui rounded-ui-lg border border-ui-line p-4">
       {lines.alone && (
-        <p className={`text-[13px] ${view.kind === "ask" ? "mb-3" : ""}`} style={{ color: "#B91C1C" }}>
-          {lines.alone}
-        </p>
+        <NoticeLine className={view.kind === "ask" ? "mb-3" : ""}>{lines.alone}</NoticeLine>
       )}
       {view.kind === "ask" && (
         <>
-          <p className="text-[15px] font-semibold text-black">
+          <p className="text-[15px] text-ui-ink">
             {HOUSEHOLD_UI.shareQuestion(view.institutionName, view.partnerFirstName)}
           </p>
-          <p className="text-[13px] mt-2" style={{ color: "rgba(0,0,0,0.55)" }}>
+          <p className="text-[13px] mt-2 text-ui-muted">
             {HOUSEHOLD_UI.shareExplainer(view.partnerFirstName)}
           </p>
           {lines.underQuestion && (
-            <p className="text-[13px] mt-2" style={{ color: "#B91C1C" }}>
-              {lines.underQuestion}
-            </p>
+            <NoticeLine className="mt-2">{lines.underQuestion}</NoticeLine>
           )}
           <div className="flex gap-3 mt-4">
             <button
               type="button"
               onClick={() => answer(view.itemId, view.institutionName, false)}
               disabled={saving}
-              className="flex-1 py-2.5 rounded-xl text-[14px] font-medium disabled:opacity-40"
-              style={{ background: "rgba(0,0,0,0.06)", color: "#000" }}
+              className="flex-1 min-h-[44px] rounded-ui-lg bg-ui-surface text-[15px] text-ui-ink disabled:opacity-40"
             >
               {HOUSEHOLD_UI.notNow}
             </button>
@@ -116,7 +111,7 @@ export default function SharePrompt({ refreshKey }: { refreshKey: number }) {
               type="button"
               onClick={() => answer(view.itemId, view.institutionName, true)}
               disabled={saving}
-              className="flex-1 py-2.5 rounded-xl text-[14px] font-medium text-white bg-black disabled:opacity-40"
+              className="flex-1 min-h-[44px] rounded-ui-lg bg-ui-ink text-[15px] text-white disabled:opacity-40"
             >
               {saving ? HOUSEHOLD_UI.shareSaving : HOUSEHOLD_UI.shareButton}
             </button>
@@ -124,6 +119,19 @@ export default function SharePrompt({ refreshKey }: { refreshKey: number }) {
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * A sentence about a bank the last answer could not change: ink text after a
+ * small status dot, never coloured text.
+ */
+function NoticeLine({ className, children }: { className: string; children: string }) {
+  return (
+    <p className={`flex items-start gap-2 text-[13px] text-ui-ink ${className}`}>
+      <span aria-hidden="true" className="mt-[5px] h-2 w-2 shrink-0 rounded-full bg-ui-danger" />
+      <span>{children}</span>
+    </p>
   );
 }
 
@@ -167,16 +175,14 @@ export function SharingSettings({ refreshKey }: { refreshKey: number }) {
   if (lines.body === "nothing" && lines.notice === null) return null;
 
   const noticeLine = lines.notice && (
-    <p className="text-[13px] mt-3" style={{ color: "#B91C1C" }}>
-      {lines.notice}
-    </p>
+    <NoticeLine className="mt-3">{lines.notice}</NoticeLine>
   );
 
   if (lines.body !== "list" || data === null) {
     return (
-      <div className="mx-5 mt-4">
+      <div className="mt-4 font-ui">
         {lines.body === "unavailable" && (
-          <p className="text-[13px]" style={{ color: "rgba(0,0,0,0.45)" }}>
+          <p className="text-[13px] text-ui-muted">
             {HOUSEHOLD_UI.sharingUnavailable}
           </p>
         )}
@@ -202,39 +208,43 @@ export function SharingSettings({ refreshKey }: { refreshKey: number }) {
   };
 
   return (
-    <div className="mx-4 mt-4 rounded-2xl p-5 bg-white" style={{ border: "1px solid rgba(0,0,0,0.07)" }}>
-      <p className="text-[15px] font-semibold text-black">{HOUSEHOLD_UI.sharingSection}</p>
-      <p className="text-[13px] mt-1" style={{ color: "rgba(0,0,0,0.55)" }}>
+    <div className="mt-4 font-ui rounded-ui-lg border border-ui-line p-4">
+      <h2 className="font-display text-[20px] text-ui-ink">{HOUSEHOLD_UI.sharingSection}</h2>
+      <p className="text-[13px] mt-1 text-ui-muted">
         {HOUSEHOLD_UI.sharingNote(data.partnerFirstName)}
       </p>
       {data.connections.length === 0 && (
-        <p className="text-[13px] mt-3" style={{ color: "rgba(0,0,0,0.45)" }}>
+        <p className="text-[13px] mt-3 text-ui-muted">
           {HOUSEHOLD_UI.sharingNoBanks}
         </p>
       )}
-      {data.connections.map((connection) => (
-        <div key={connection.itemId} className="flex items-center justify-between gap-3 mt-3">
-          <div>
-            <p className="text-[14px] text-black">{connection.institutionName || "—"}</p>
-            <p className="text-[12px]" style={{ color: "rgba(0,0,0,0.45)" }}>
-              {connection.shared ? HOUSEHOLD_UI.sharedLabel : HOUSEHOLD_UI.notSharedLabel}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => toggle(connection.itemId, connection.institutionName, !connection.shared)}
-            disabled={savingItem !== null}
-            className="px-4 py-2 rounded-xl text-[13px] font-medium disabled:opacity-40"
-            style={{ background: "rgba(0,0,0,0.06)", color: "#000" }}
+      <div className="mt-2">
+        {data.connections.map((connection) => (
+          <div
+            key={connection.itemId}
+            className="flex items-center justify-between gap-3 py-3 border-b border-ui-line last:border-b-0"
           >
-            {savingItem === connection.itemId
-              ? HOUSEHOLD_UI.shareSaving
-              : connection.shared
-                ? HOUSEHOLD_UI.stopSharing
-                : HOUSEHOLD_UI.shareButton}
-          </button>
-        </div>
-      ))}
+            <div className="min-w-0">
+              <p className="text-[15px] text-ui-ink break-words">{connection.institutionName || "—"}</p>
+              <p className="text-[13px] text-ui-muted">
+                {connection.shared ? HOUSEHOLD_UI.sharedLabel : HOUSEHOLD_UI.notSharedLabel}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => toggle(connection.itemId, connection.institutionName, !connection.shared)}
+              disabled={savingItem !== null}
+              className="min-h-[44px] shrink-0 px-4 rounded-ui-lg bg-ui-surface text-[14px] text-ui-ink disabled:opacity-40"
+            >
+              {savingItem === connection.itemId
+                ? HOUSEHOLD_UI.shareSaving
+                : connection.shared
+                  ? HOUSEHOLD_UI.stopSharing
+                  : HOUSEHOLD_UI.shareButton}
+            </button>
+          </div>
+        ))}
+      </div>
       {noticeLine}
     </div>
   );

@@ -122,8 +122,8 @@ describe("household screens", () => {
   it("T-C10 settings links to the household screen from its JSX, outside the handlers the sign-out tests hold", () => {
     const row = SETTINGS.indexOf("onClick={() => router.push('/settings/household')}");
     expect(row).toBeGreaterThan(-1);
-    expect(row).toBeGreaterThan(SETTINGS.indexOf('<div className="min-h-screen pb-28"'));
-    expect(SETTINGS.indexOf('<div className="min-h-screen pb-28"')).toBeGreaterThan(
+    expect(row).toBeGreaterThan(SETTINGS.indexOf('<div className="min-h-screen bg-white font-ui text-ui-ink"'));
+    expect(SETTINGS.indexOf('<div className="min-h-screen bg-white font-ui text-ui-ink"')).toBeGreaterThan(
       SETTINGS.indexOf("const handleLogout = async")
     );
     for (const [from, to] of [
@@ -150,7 +150,7 @@ describe("household screens", () => {
     const view = slice(ACCEPT, '{view.kind === "join-unconfirmed" && (', ")}");
     expect(view).toContain("{HOUSEHOLD_UI.joinUnconfirmed}");
     expect(ACCEPT).toContain(
-      '{view.kind === "join-unconfirmed" && ( <div> <p className="text-gray-800 mb-6">{HOUSEHOLD_UI.joinUnconfirmed}</p> <button type="button" onClick={() => router.push("/settings/household")} className={`${BUTTON} bg-black text-white`} > {HOUSEHOLD_UI.goToHousehold} </button>'
+      '{view.kind === "join-unconfirmed" && ( <div> <p className="text-[15px] text-ui-ink mb-6">{HOUSEHOLD_UI.joinUnconfirmed}</p> <button type="button" onClick={() => router.push("/settings/household")} className={`${BUTTON} bg-ui-ink text-white`} > {HOUSEHOLD_UI.goToHousehold} </button>'
     );
   });
 

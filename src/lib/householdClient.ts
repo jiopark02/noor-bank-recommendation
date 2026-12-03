@@ -159,11 +159,15 @@ export function isOk(outcome: HouseholdOutcome): outcome is { kind: "answer"; st
 
 export type MemberLine = { self: boolean; role: "owner" | "member"; firstName: string | null };
 
-/** "You · Manager", "Alex · Member", or just "Member" when there is no name. */
-export function memberLineText(member: MemberLine): string {
+/**
+ * A member's two lines: the name ("You" for the caller, otherwise the first
+ * name, or null when there is none) and the role label. A screen draws the
+ * role alone when the name is null.
+ */
+export function memberLineParts(member: MemberLine): { name: string | null; role: string } {
   const role = householdRoleLabel(member.role);
-  if (member.self) return `${HOUSEHOLD_UI.you} · ${role}`;
-  return member.firstName ? `${member.firstName} · ${role}` : role;
+  if (member.self) return { name: HOUSEHOLD_UI.you, role };
+  return { name: member.firstName ? member.firstName : null, role };
 }
 
 export type HouseholdData = {
