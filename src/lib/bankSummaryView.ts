@@ -1327,8 +1327,8 @@ export function safeToSpendHiddenReason(
 
 /**
  * What the dashboard says when it gives no spending figure, by reason: a fact
- * about the data, in the third person, naming no amount. A bank that was not
- * read has its own sentence (SAFE_TO_SPEND_BANKS_NOT_READ).
+ * about the data or about the user's own accounts, naming no amount. A bank
+ * that was not read has its own sentence (SAFE_TO_SPEND_BANKS_NOT_READ).
  */
 export const HIDDEN_SAFE_TO_SPEND_ANSWER: Readonly<
   Record<Exclude<SafeToSpendHidden, "banks_not_read">, string>

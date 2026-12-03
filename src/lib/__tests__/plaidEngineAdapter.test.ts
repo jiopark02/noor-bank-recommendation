@@ -1819,9 +1819,10 @@ describe("an instant written in the user's time zone", () => {
   });
 });
 
-// Red if: the instants are rewritten when today was taken in UTC, are not
-// rewritten when it was taken in the user's zone, or a value that cannot be
-// rewritten reaches the engine instead of null.
+// Red if: the instants are rewritten when today was taken in UTC (a zone
+// string given beside it included), are not rewritten when it was taken in
+// the user's zone, or a value that cannot be rewritten reaches the engine
+// instead of null.
 describe("the instants the engine is given", () => {
   function readWithInstants(balanceAsOf: string | null, lastSuccessfulUpdate: string | null) {
     return {
@@ -1862,6 +1863,19 @@ describe("the instants the engine is given", () => {
 
   it("with today taken in UTC, the instants are given as the bank sent them", () => {
     const input = toPackageInput(readWithInstants(AS_OF, LAST), DATES);
+    expect(input.accounts[0].balanceAsOf).toBe(AS_OF);
+    expect(input.connections[0].lastSuccessfulUpdate).toBe(LAST);
+  });
+
+  it("with today taken in UTC, a zone string beside it does not rewrite the instants", () => {
+    // TodayBasis pairs "utc" with a null zone; the cast builds the pairing the
+    // guard must still refuse to act on.
+    const utcWithZone = {
+      ...DATES,
+      dateBasis: "utc",
+      timeZone: "America/Los_Angeles",
+    } as unknown as EngineInputDates;
+    const input = toPackageInput(readWithInstants(AS_OF, LAST), utcWithZone);
     expect(input.accounts[0].balanceAsOf).toBe(AS_OF);
     expect(input.connections[0].lastSuccessfulUpdate).toBe(LAST);
   });
