@@ -1268,3 +1268,92 @@ describe("POST /api/finance/summary — the insights", () => {
     expect(text).not.toMatch(/insight|card-1|150000|insufficient_history|not_enough_history|data_problem/);
   });
 });
+
+// Red if: the line is not written when the figure is held back, is written
+// when it is not, names another reason than the one that held it back, takes
+// the branches in another order, or carries an amount or an id.
+describe("POST /api/finance/summary — the held-back safe-to-spend log line", () => {
+  const PREFIX = "[finance-engine] safe_to_spend=hidden";
+
+  beforeEach(() => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    for (const method of [console.log, console.info, console.warn, console.error]) {
+      (method as unknown as { mockClear: () => void }).mockClear();
+    }
+  });
+
+  function hiddenLines(): string[] {
+    const lines: string[] = [];
+    for (const method of [console.log, console.info, console.warn, console.error]) {
+      const calls = (method as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+      for (const call of calls) {
+        const line = call.map(String).join(" ");
+        if (line.startsWith(PREFIX)) lines.push(line);
+      }
+    }
+    return lines;
+  }
+
+  function infoCalls(): unknown[][] {
+    return (console.info as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+  }
+
+  /** The real engine's answer to the default read, as plain JSON. */
+  async function realAnswer(): Promise<Record<string, any>> {
+    await post();
+    const real = await vi.importActual<typeof import("@sungwon0162/cf-engine")>("@sungwon0162/cf-engine");
+    return JSON.parse(JSON.stringify(real.analyzeCashFlow(state.engineInputs[0] as never, {}))) as Record<
+      string,
+      any
+    >;
+  }
+
+  it("the engine holding the figure back writes one info line with the engine's reason, and nothing else", async () => {
+    const res = await post();
+    expect(res.status).toBe(200);
+    const reason = res.json.summary.safeToSpend.reason;
+    expect(res.json.summary.safeToSpend.status).toBe("unavailable");
+    expect(typeof reason).toBe("string");
+    // Every bank's recurring read was empty too: the engine's reason still wins.
+    expect(state.engineInputs[0].connections.map((c: { recurringRead: string }) => c.recurringRead)).toEqual([
+      "empty",
+    ]);
+    expect(infoCalls().filter((c) => String(c[0]).startsWith(PREFIX))).toEqual([[`${PREFIX} reason=${reason}`]]);
+    expect(hiddenLines()).toHaveLength(1);
+    expect(hiddenLines()[0]).not.toMatch(/item-|user-1|chk-|Bank \d|\$|\d{3,}/);
+  });
+
+  it("a computed figure the engine says may not be shown is engine_not_showable", async () => {
+    const answer = await realAnswer();
+    answer.safeToSpend = { ...answer.safeToSpend, status: "computed", reason: null };
+    answer.coverage.safeToSpendShowable = false;
+    state.engineAnswer = answer;
+    (console.info as unknown as { mockClear: () => void }).mockClear();
+
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.json.summary.safeToSpend.status).toBe("computed");
+    expect(hiddenLines()).toEqual([`${PREFIX} reason=engine_not_showable`]);
+  });
+
+  it("a computed figure the app holds back because every recurring read was empty is app_recurring_all_empty", async () => {
+    const answer = await realAnswer();
+    answer.safeToSpend = { ...answer.safeToSpend, status: "computed", reason: null };
+    answer.coverage.safeToSpendShowable = true;
+    state.engineAnswer = answer;
+    (console.info as unknown as { mockClear: () => void }).mockClear();
+
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.json.summary.coverage).toEqual({ safeToSpendShowable: false });
+    expect(hiddenLines()).toEqual([`${PREFIX} reason=app_recurring_all_empty`]);
+  });
+
+  it("no bank read means no engine run and no line", async () => {
+    state.failItems = { "item-1": "ITEM_LOGIN_REQUIRED" };
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.json.summary).toBeNull();
+    expect(hiddenLines()).toEqual([]);
+  });
+});

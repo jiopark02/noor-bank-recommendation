@@ -27,6 +27,7 @@ import {
   isUsableTransaction,
   readBankData,
   resolveToday,
+  safeToSpendHiddenLogLine,
   collapsedAccountIds,
   summaryConnections,
   toDisplayTransaction,
@@ -1714,5 +1715,62 @@ describe("an accounts-only read and its window", () => {
 
     expect(b).toStrictEqual(a);
     expect(a.lines.some((l) => l.includes("history_days=none"))).toBe(true);
+  });
+});
+
+// Red if: a character outside [a-z0-9_] reaches the line, the code is not cut
+// to 64 characters, an empty or non-string reason is written as anything but
+// "other", or a branch is reordered or dropped.
+describe("the safe-to-spend hidden log line", () => {
+  const PREFIX = "[finance-engine] safe_to_spend=hidden reason=";
+  const unavailable = (reason: unknown) => ({ status: "unavailable", reason });
+  const computed = { status: "computed", reason: null };
+
+  it("an engine reason is written as given when it is already a plain code", () => {
+    expect(safeToSpendHiddenLogLine(unavailable("stale_balance"), true, false)).toBe(
+      `${PREFIX}stale_balance`
+    );
+    expect(safeToSpendHiddenLogLine(unavailable("no_income_cycle"), true, false)).toBe(
+      `${PREFIX}no_income_cycle`
+    );
+  });
+
+  it("only [a-z0-9_] reaches the line, so the reason cannot break or forge a line", () => {
+    expect(safeToSpendHiddenLogLine(unavailable("a\nb [x] reason=1"), true, false)).toBe(
+      `${PREFIX}abxreason1`
+    );
+    expect(safeToSpendHiddenLogLine(unavailable("Stale_Balance\r\n"), true, false)).toBe(
+      `${PREFIX}tale_alance`
+    );
+  });
+
+  it("the code is cut to 64 characters", () => {
+    expect(safeToSpendHiddenLogLine(unavailable("x".repeat(65)), true, false)).toBe(
+      `${PREFIX}${"x".repeat(64)}`
+    );
+    expect(safeToSpendHiddenLogLine(unavailable("x".repeat(64)), true, false)).toBe(
+      `${PREFIX}${"x".repeat(64)}`
+    );
+  });
+
+  it("a reason that is empty after cleaning, or not a string, is other", () => {
+    for (const reason of ["", "!!!", "ABC", null, 42, undefined, {}]) {
+      expect(safeToSpendHiddenLogLine(unavailable(reason), true, false), String(reason)).toBe(
+        `${PREFIX}other`
+      );
+    }
+  });
+
+  it("the engine's own reason comes first, then the engine's coverage, then the app's decision", () => {
+    expect(safeToSpendHiddenLogLine(unavailable("recurring_empty_unknown"), false, true)).toBe(
+      `${PREFIX}recurring_empty_unknown`
+    );
+    expect(safeToSpendHiddenLogLine(computed, false, true)).toBe(`${PREFIX}engine_not_showable`);
+    expect(safeToSpendHiddenLogLine(computed, false, false)).toBe(`${PREFIX}engine_not_showable`);
+    expect(safeToSpendHiddenLogLine(computed, true, true)).toBe(`${PREFIX}app_recurring_all_empty`);
+  });
+
+  it("a computed figure the engine and the app both let through writes no line", () => {
+    expect(safeToSpendHiddenLogLine(computed, true, false)).toBeNull();
   });
 });

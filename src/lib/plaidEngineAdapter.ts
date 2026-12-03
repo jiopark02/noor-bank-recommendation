@@ -2476,6 +2476,40 @@ export function insightsOf(answer: unknown, read: BankRead): RouteInsights | nul
  */
 export const RECURRING_EMPTY_REASON = "recurring_empty_unknown";
 
+/** Characters a held-back reason may carry into the log; anything else is removed. */
+const HIDDEN_REASON_STRIP = /[^a-z0-9_]/g;
+const HIDDEN_REASON_MAX_LENGTH = 64;
+
+function hiddenReasonCode(reason: unknown): string {
+  if (typeof reason !== "string") return "other";
+  const code = reason.replace(HIDDEN_REASON_STRIP, "").slice(0, HIDDEN_REASON_MAX_LENGTH);
+  return code === "" ? "other" : code;
+}
+
+/**
+ * The log line for a safe-to-spend figure held back from the screens, or null
+ * when it is not held back. The first that applies names the reason:
+ *   - the engine did not compute the figure: the engine's reason, with every
+ *     character outside [a-z0-9_] removed and cut to 64 characters ("other"
+ *     when it is not a string or nothing is left);
+ *   - the engine computed it but says it may not be shown: engine_not_showable;
+ *   - the app holds it back itself (`appHidden`): app_recurring_all_empty.
+ * A bank that was not read is not a reason here: the screens say so from the
+ * connection statuses. No amount, id or other value of the user is written.
+ */
+export function safeToSpendHiddenLogLine(
+  safeToSpend: { status: unknown; reason: unknown },
+  engineShowable: boolean,
+  appHidden: boolean
+): string | null {
+  let code: string;
+  if (safeToSpend.status !== "computed") code = hiddenReasonCode(safeToSpend.reason);
+  else if (!engineShowable) code = "engine_not_showable";
+  else if (appHidden) code = "app_recurring_all_empty";
+  else return null;
+  return `[finance-engine] safe_to_spend=hidden reason=${code}`;
+}
+
 /** Every connection answered its recurring read, and none returned a stream. */
 export function recurringAllEmpty(connections: EngineConnection[]): boolean {
   return connections.length > 0 && connections.every((c) => c.recurringRead === "empty");
@@ -2591,11 +2625,16 @@ function summaryOf(answer: unknown, read: BankRead): RouteSummary {
     });
   }
 
+  const appHidden = allEmpty && SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY === "hide";
+  const hiddenLine = safeToSpendHiddenLogLine(
+    engine.safeToSpend,
+    engine.coverage.safeToSpendShowable,
+    appHidden
+  );
+
   const summary = {
     coverage: {
-      safeToSpendShowable:
-        engine.coverage.safeToSpendShowable &&
-        !(allEmpty && SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY === "hide"),
+      safeToSpendShowable: engine.coverage.safeToSpendShowable && !appHidden,
     },
     cashFlow: engine.cashFlow,
     safeToSpend: engine.safeToSpend,
@@ -2611,6 +2650,8 @@ function summaryOf(answer: unknown, read: BankRead): RouteSummary {
   // screen reads yet.
   const checked = pickFields(SCREEN_SUMMARY_FIELDS, summary);
   if (!checked.ok) throw new EngineOutputUnexpected("screen summary");
+  // Written only for a summary that is sent.
+  if (hiddenLine !== null) console.info(hiddenLine);
   // Picked by its own list, so only the listed fields of it are sent.
   const next = pickFields({ orNull: SUMMARY_NEXT_ACTION_FIELDS }, nextActionOf(answer));
   const nextAction = next.ok ? (next.value as ScreenNextAction | null) : null;

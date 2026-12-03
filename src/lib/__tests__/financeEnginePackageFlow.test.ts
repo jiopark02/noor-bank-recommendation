@@ -286,6 +286,19 @@ describe("adapter -> engine package -> summary", () => {
     expect(summary.cashFlow).not.toHaveProperty("spendingNetCents");
   });
 
+  // "hidden line". Red if: the held-back log line is written for a figure
+  // that is computed and shown.
+  it("a computed figure that is shown writes no held-back log line", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const read = await readWith(oneBank());
+    info.mockClear();
+    const summary = runCashFlowEngine(read, DATES);
+    expect(summary.safeToSpend.status).toBe("computed");
+    expect(summary.coverage.safeToSpendShowable).toBe(true);
+    const lines = info.mock.calls.map((c) => c.map(String).join(" "));
+    expect(lines.filter((l) => l.includes("safe_to_spend=hidden"))).toEqual([]);
+  });
+
   // "insights". Red if: a field of the insights is read from another field of
   // the engine's answer than the one it names, or the insights carry a field
   // their list does not name.
