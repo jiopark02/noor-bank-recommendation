@@ -11,15 +11,20 @@ import { stripComments } from "./sourceProbe";
  *
  * Mutations and the test each one turns red:
  *   the delete row calling handleDeleteAccount itself                      -> T1a
- *   the DELETE check removed from the handler, or from the button          -> T1b
- *   the email-code step's early return removed from the delete handler     -> T1c
+ *   the DELETE check removed from the handler, or from the button, or the
+ *     return inside that check removed                                     -> T1b
+ *   the email-code step's early return removed from the delete handler,
+ *     or the return removed from any guard that stops before the request   -> T1c
  *   the export row calling handleExportData itself                         -> T2a
- *   the code step's early return removed from the export handler, or a
+ *   the code step's early return removed from the export handler, the
+ *     return removed from any guard that stops before the request, or a
  *     DELETE field added to the export dialog                              -> T2b
  *   the row for other devices calling handleSignOutOthers itself           -> T3a
  *   the Leave button calling handleLeave without the inline confirmation  -> T3b
- *   a second element wired to handleLogout, or the handler opening a
- *     dialog                                                               -> T3c
+ *   a second element wired to handleLogout, the Log Out row reaching the
+ *     handler through anything but its own onClick (a dialog in between),
+ *     a statement before the handler's sign-out call, or a browser
+ *     confirm, alert or prompt dialog anywhere on the screen              -> T3c
  */
 
 function read(relativePath: string): string {
@@ -41,6 +46,31 @@ function slice(source: string, from: string, to: string): string {
     throw new Error(`could not bound the region between \`${from}\` and \`${to}\`; re-point these anchors.`);
   }
   return source.slice(start, end);
+}
+
+/**
+ * The text between `opener`, which ends with an opening brace, and the brace
+ * that closes it, trimmed. Braces are matched by depth only, so the block must
+ * hold no brace inside a string.
+ */
+function blockBody(source: string, opener: string): string {
+  const start = source.indexOf(opener);
+  if (start < 0 || !opener.endsWith("{")) {
+    throw new Error(`could not find the block opened by \`${opener}\`; re-point this anchor.`);
+  }
+  let depth = 1;
+  for (let i = start + opener.length; i < source.length; i += 1) {
+    if (source[i] === "{") depth += 1;
+    if (source[i] === "}") depth -= 1;
+    if (depth === 0) return source.slice(start + opener.length, i).trim();
+  }
+  throw new Error(`the block opened by \`${opener}\` never closes.`);
+}
+
+/** A guard stops the handler: its block is there once and ends with a bare return. */
+function expectStops(handler: string, opener: string): void {
+  expect(count(handler, opener)).toBe(1);
+  expect(blockBody(handler, opener)).toMatch(/(?:^|[;}] )return;$/);
 }
 
 const SETTINGS = flat(read("../../app/settings/page.tsx"));
@@ -70,6 +100,7 @@ describe("account deletion asks three times", () => {
     const dialog = modal("delete");
     expect(dialog).toContain("disabled={isLoading || deleteConfirmText !== 'DELETE'}");
     expect(dialog).toContain("value={deleteConfirmText} onChange={setDeleteConfirmText}");
+    expectStops(DELETE_HANDLER, GUARD);
   });
 
   it("T1c the email-code step comes before the request, and the dialog shows the code field", () => {
@@ -79,6 +110,11 @@ describe("account deletion asks three times", () => {
     expect(step).toBeGreaterThan(-1);
     expect(stop).toBeGreaterThan(step);
     expect(request).toBeGreaterThan(stop);
+    expectStops(DELETE_HANDLER, "if (!ready.proceed) {");
+    const noToken = DELETE_HANDLER.indexOf("if (!rawAuth.Authorization) {");
+    expect(noToken).toBeGreaterThan(stop);
+    expect(noToken).toBeLessThan(request);
+    expectStops(DELETE_HANDLER, "if (!rawAuth.Authorization) {");
     const dialog = modal("delete");
     expect(dialog).toContain("{showsCodeEntry(reauthStage) && (");
     expect(dialog).toContain("value={reauthCode} onChange={setReauthCode}");
@@ -101,6 +137,11 @@ describe("data export asks twice", () => {
     expect(step).toBeGreaterThan(-1);
     expect(stop).toBeGreaterThan(step);
     expect(request).toBeGreaterThan(stop);
+    expectStops(EXPORT_HANDLER, "if (!ready.proceed) {");
+    const noToken = EXPORT_HANDLER.indexOf("if (!rawAuth.Authorization) {");
+    expect(noToken).toBeGreaterThan(stop);
+    expect(noToken).toBeLessThan(request);
+    expectStops(EXPORT_HANDLER, "if (!rawAuth.Authorization) {");
     const dialog = modal("export");
     expect(dialog).toContain("{showsCodeEntry(reauthStage) && (");
     expect(dialog).toContain("value={reauthCode} onChange={setReauthCode}");
@@ -129,6 +170,11 @@ describe("the other account actions", () => {
 
   it("T3c logging out has no confirmation and one element wired to it", () => {
     expect(count(SETTINGS, "onClick={handleLogout}")).toBe(1);
+    expect(count(SETTINGS, 'label="Log Out" onClick={handleLogout} />')).toBe(1);
     expect(LOGOUT_HANDLER).not.toContain("setActiveModal");
+    expect(
+      LOGOUT_HANDLER.startsWith("const handleLogout = async () => { const client = supabase; await runSignOut('local', {")
+    ).toBe(true);
+    expect(SETTINGS).not.toMatch(/\b(?:confirm|alert|prompt)\s*\(/);
   });
 });
