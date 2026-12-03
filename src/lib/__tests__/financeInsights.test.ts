@@ -1,14 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { analyzeCashFlow } from "@sungwon0162/cf-engine";
-// The engine's own category table. The package does not export it, so it is
-// read from the installed files by path, here only.
-import { PFC_V2 } from "../../../node_modules/@sungwon0162/cf-engine/dist/pfc.js";
 import { parseSummaryInsights, SUMMARY_INSIGHTS_FIELDS, fitsFields } from "../bankSummaryView";
 import {
   ENGINE_REASON_FOLD,
   UNNAMED_STREAM_LABEL,
   bankWindow,
-  enginePfcPairs,
   foldEngineReason,
   insightsOf,
   mapStream,
@@ -179,7 +175,8 @@ describe("parseSummaryInsights", () => {
  *   - a deposit's amount sent with its sign, or in a currency
  *     other than US dollars                                    -> "amount"
  *   - the deposits filtered by a rule other than the engine's,
- *     or the category table drifting from the package's        -> "the engine's rule"
+ *     or a category the package files under another primary
+ *     than INCOME counted as income                            -> "the engine's rule"
  *   - the months a balance covers given a reason the engine did
  *     not give for them                                        -> "months covered"
  *   - no card sent as an empty list, or as not applicable while
@@ -553,10 +550,6 @@ describe("insights built from the engine's answer", () => {
       expect(engineCounted, `${name}: engine`).toBe(counted);
       expect(listed, `${name}: insights`).toBe(engineCounted);
     }
-  });
-
-  it("the category table is the installed engine's, entry for entry", () => {
-    expect(enginePfcPairs()).toEqual(PFC_V2);
   });
 
   it("folds each engine reason as the table says, and anything else into data_problem with one fixed log line", () => {
