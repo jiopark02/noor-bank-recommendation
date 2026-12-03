@@ -1274,10 +1274,12 @@ export const NO_CASH_ACCOUNT_HINT = "Link a checking account to see your cash ba
 /**
  * Why a safe-to-spend figure is not shown, or null when it is.
  *   banks_not_read     - a connection was not read
- *   no_cash_account    - no cash account, or none with a balance
+ *   no_cash_account    - no cash account is linked
  *   balance_unknown    - a balance is missing or has not updated recently
  *   recurring_unknown  - recurring charges could not be read or are unknown
  *   history_incomplete - the transaction history is not complete yet
+ *   pay_cycles_short   - the pay history does not cover two full pay cycles
+ *   payday_unconfirmed - the next payday cannot be confirmed
  *   other              - any other reason
  */
 export type SafeToSpendHidden =
@@ -1286,6 +1288,8 @@ export type SafeToSpendHidden =
   | "balance_unknown"
   | "recurring_unknown"
   | "history_incomplete"
+  | "pay_cycles_short"
+  | "payday_unconfirmed"
   | "other";
 
 export function safeToSpendHiddenReason(
@@ -1302,7 +1306,6 @@ export function safeToSpendHiddenReason(
   }
   switch (s.reason) {
     case "no_cash_account":
-    case "no_spendable_balance":
       return "no_cash_account";
     case "null_balance":
     case "stale_balance":
@@ -1313,6 +1316,10 @@ export function safeToSpendHiddenReason(
       return "recurring_unknown";
     case "history_incomplete":
       return "history_incomplete";
+    case "insufficient_buffer_windows":
+      return "pay_cycles_short";
+    case "no_income_cycle":
+      return "payday_unconfirmed";
     default:
       return "other";
   }
@@ -1320,8 +1327,8 @@ export function safeToSpendHiddenReason(
 
 /**
  * What the dashboard says when it gives no spending figure, by reason: a fact
- * about the data, in the third person, naming no amount. A bank that was not
- * read has its own sentence (SAFE_TO_SPEND_BANKS_NOT_READ).
+ * about the data or about the user's own accounts, naming no amount. A bank
+ * that was not read has its own sentence (SAFE_TO_SPEND_BANKS_NOT_READ).
  */
 export const HIDDEN_SAFE_TO_SPEND_ANSWER: Readonly<
   Record<Exclude<SafeToSpendHidden, "banks_not_read">, string>
@@ -1330,6 +1337,9 @@ export const HIDDEN_SAFE_TO_SPEND_ANSWER: Readonly<
   balance_unknown: "A balance isn't up to date yet, so there is no spending number.",
   recurring_unknown: "Recurring charges aren't known yet, so there is no spending number.",
   history_incomplete: "The transaction history isn't complete yet, so there is no spending number.",
+  pay_cycles_short:
+    "Your pay history doesn't show two full pay cycles yet, so there is no spending number.",
+  payday_unconfirmed: "Your next payday can't be confirmed yet, so there is no spending number.",
   other: "A spending number can't be worked out from these accounts yet.",
 };
 

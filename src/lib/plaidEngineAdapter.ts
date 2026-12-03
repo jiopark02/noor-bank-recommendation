@@ -64,6 +64,8 @@ import { getPlaidErrorCode } from "@/lib/plaidErrorRedaction";
 import {
   analyzeCashFlow,
   EngineInputError,
+  pfcPrimaryOf,
+  type CardInterest,
   type CfInput,
   type CfResult,
   type ReasonCode,
@@ -130,12 +132,13 @@ export interface BankConnectionStatus {
 
 /**
  * A connection as the finance summary sends it: its status, plus when the
- * bank last sent its transactions. `lastSuccessfulUpdate` is the value the
- * engine was given, after the engine contract (an instant with seconds and a
- * zone of "Z" or ±hh:mm), and null when the bank sent none, the Item read
- * failed, the value did not pass the contract, or the connection was not
- * read. Only the summary route builds this; every other reader of a bank read
- * gets the status alone.
+ * bank last sent its transactions. `lastSuccessfulUpdate` is the value as the
+ * bank wrote it, once it has passed the engine contract (an instant with
+ * seconds and a zone of "Z" or ±hh:mm), and null when the bank sent none, the
+ * Item read failed, the value did not pass the contract, or the connection
+ * was not read. The engine may be given the same instant written in the
+ * user's zone (toPackageInput); that form is not sent. Only the summary route
+ * builds this; every other reader of a bank read gets the status alone.
  */
 export type SummaryConnection = BankConnectionStatus & { lastSuccessfulUpdate: string | null };
 
@@ -366,11 +369,16 @@ function originSuffix(opts: BankReadOptions): string {
 
 // ---- dates --------------------------------------------------------------------
 
+/**
+ * The time zone "today" was taken in: none when it is the UTC date, else the
+ * zone's name as the platform resolved it (never the value the client sent).
+ */
+export type TodayBasis =
+  | { dateBasis: Extract<DateBasis, "utc">; timeZone: null }
+  | { dateBasis: Extract<DateBasis, "user_time_zone">; timeZone: string };
+
 /** What the request said about the user's calendar, as far as it could be used. */
-export interface UserToday {
-  today: string;
-  dateBasis: DateBasis;
-}
+export type UserToday = { today: string } & TodayBasis;
 
 // Characters an IANA zone name (or Etc/GMT±n) can contain. Anything else is
 // refused before the platform sees it.
@@ -378,7 +386,7 @@ const TIME_ZONE_PATTERN = /^[A-Za-z0-9_+\-/]+$/;
 const TIME_ZONE_MAX_LENGTH = 64;
 
 function utcToday(now: Date): UserToday {
-  return { today: now.toISOString().slice(0, 10), dateBasis: "utc" };
+  return { today: now.toISOString().slice(0, 10), dateBasis: "utc", timeZone: null };
 }
 
 /**
@@ -391,8 +399,10 @@ function utcToday(now: Date): UserToday {
  * valid aliases would be refused. An accepted value is normalized through
  * resolvedOptions(), and the date is taken in the normalized zone.
  *
- * Anything else falls back to the UTC date with dateBasis "utc". The value is
- * never returned, logged or stored.
+ * Anything else falls back to the UTC date with dateBasis "utc". The value the
+ * client sent is never returned, logged or stored. The normalized zone is
+ * returned for one use only: writing the instants of the engine's input in
+ * that zone (toPackageInput). It is not logged, sent or stored either.
  */
 export function resolveToday(raw: unknown, now: Date): UserToday {
   if (
@@ -421,7 +431,7 @@ export function resolveToday(raw: unknown, now: Date): UserToday {
     }
     const today = `${year}-${month}-${day}`;
     if (!isIsoDate(today)) return utcToday(now);
-    return { today, dateBasis: "user_time_zone" };
+    return { today, dateBasis: "user_time_zone", timeZone: zone };
   } catch {
     return utcToday(now);
   }
@@ -1162,6 +1172,83 @@ export function isEngineInstant(value: unknown): value is string {
   return true;
 }
 
+/** Reads the calendar date and clock time of an instant in one time zone. */
+type ZoneClock = (epochMs: number) => Record<string, string>;
+
+function zoneClock(timeZone: string): ZoneClock {
+  const format = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  return (epochMs) => {
+    const out: Record<string, string> = {};
+    const parts = format.formatToParts(new Date(epochMs));
+    for (let i = 0; i < parts.length; i++) out[parts[i].type] = parts[i].value;
+    return out;
+  };
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function instantWithClock(value: string, clock: ZoneClock): string | null {
+  if (!isEngineInstant(value)) return null;
+  const m = ENGINE_INSTANT.exec(value) as RegExpExecArray;
+  const [year, month, day] = m[1].split("-").map(Number);
+  const zone = m[6];
+  const offsetMinutes =
+    zone === "Z"
+      ? 0
+      : (zone[0] === "-" ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4, 6)));
+  // Whole seconds of the instant; the fraction is carried over as written.
+  const epochMs =
+    Date.UTC(year, month - 1, day, Number(m[2]), Number(m[3]), Number(m[4])) - offsetMinutes * 60000;
+  const p = clock(epochMs);
+  const localMs = Date.UTC(
+    Number(p.year),
+    Number(p.month) - 1,
+    Number(p.day),
+    Number(p.hour),
+    Number(p.minute),
+    Number(p.second)
+  );
+  const shift = (localMs - epochMs) / 60000;
+  if (!Number.isInteger(shift) || Math.abs(shift) >= 24 * 60) return null;
+  const abs = Math.abs(shift);
+  const written =
+    `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}${m[5] ?? ""}` +
+    `${shift < 0 ? "-" : "+"}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+  return isEngineInstant(written) ? written : null;
+}
+
+/**
+ * The same instant written in `timeZone`: that zone's calendar date and clock
+ * time at the instant, the fraction of a second exactly as written, and the
+ * zone's offset at that instant (not today's, so a value from the other side
+ * of a daylight saving change keeps its own date). The engine reads the date
+ * of an instant from its text, so this makes that date the user's.
+ *
+ * Null when the value is not an instant the engine accepts, when the zone is
+ * one the platform refuses, or when the result would not be one the engine
+ * accepts (a date past the last it takes, say).
+ */
+export function instantInZone(value: string, timeZone: string): string | null {
+  let clock: ZoneClock;
+  try {
+    clock = zoneClock(timeZone);
+  } catch {
+    return null;
+  }
+  return instantWithClock(value, clock);
+}
+
 function nullableCents(value: number | null): number | null {
   return value === null || isCents(value) ? value : null;
 }
@@ -1606,15 +1693,52 @@ export function displayTransactions(read: BankRead, window: BankWindow): Display
   return out;
 }
 
-/** The request-wide dates an engine input is built from, all from one `today`. */
-export interface EngineInputDates {
+/**
+ * The request-wide dates an engine input is built from, all from one `today`,
+ * and the zone it was taken in (TodayBasis), which the instants of the input
+ * are written in.
+ */
+export type EngineInputDates = {
   nowIso: string;
   today: string;
-  dateBasis: DateBasis;
   /** The window the transactions were read over. */
   readWindow: BankWindow;
   /** The cash-flow period, inside readWindow. */
   period: BankWindow;
+} & TodayBasis;
+
+/**
+ * Writes each instant of the engine input in the zone `today` was taken in
+ * (instantInZone), so the date the engine reads from an instant is on the
+ * same calendar as `today`. With today taken in UTC the instants are given as
+ * the bank wrote them. A value that cannot be written in the zone is given as
+ * null, and the number of them is logged as one line with no value in it.
+ */
+function engineInstantWriter(dates: EngineInputDates): {
+  write: (value: string | null) => string | null;
+  finish: () => void;
+} {
+  if (dates.dateBasis !== "user_time_zone" || typeof dates.timeZone !== "string") {
+    return { write: (value) => value, finish: () => {} };
+  }
+  let clock: ZoneClock | null;
+  try {
+    clock = zoneClock(dates.timeZone);
+  } catch {
+    clock = null;
+  }
+  let nulled = 0;
+  return {
+    write: (value) => {
+      if (value === null) return null;
+      const written = clock === null ? null : instantWithClock(value, clock);
+      if (written === null) nulled += 1;
+      return written;
+    },
+    finish: () => {
+      if (nulled > 0) console.warn(`[finance-engine] instant_rewrite_nulled=${nulled}`);
+    },
+  };
 }
 
 // ---- the cash-flow engine package ---------------------------------------------
@@ -1635,8 +1759,14 @@ export const ENGINE_PROFILE: UserProfile = {};
  */
 export const SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY: "hide" | "show" = "hide";
 
-/** The read as the engine package takes it: only the fields its contract names. */
+/**
+ * The read as the engine package takes it: only the fields its contract
+ * names, with each account's balanceAsOf and each connection's
+ * lastSuccessfulUpdate written in the zone today was taken in
+ * (engineInstantWriter). The read itself is not changed.
+ */
 export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput {
+  const instants = engineInstantWriter(dates);
   const stream = (s: EngineRecurringStream) => ({
     streamId: s.streamId,
     label: s.label,
@@ -1653,7 +1783,7 @@ export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput
     pfcDetailed: s.pfcDetailed,
     transactionIds: s.transactionIds.slice(),
   });
-  return {
+  const input: CfInput = {
     schemaVersion: ENGINE_INPUT_SCHEMA_VERSION,
     now: dates.nowIso,
     today: dates.today,
@@ -1669,14 +1799,14 @@ export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput
       availableCents: a.availableCents,
       limitCents: a.limitCents,
       currency: a.currency,
-      balanceAsOf: a.balanceAsOf,
+      balanceAsOf: instants.write(a.balanceAsOf),
       duplicateKey: a.duplicateKey,
       connectionKey: a.connectionKey,
     })),
     connections: read.engineConnections.map((c) => ({
       connectionKey: c.connectionKey,
       state: c.state,
-      lastSuccessfulUpdate: c.lastSuccessfulUpdate,
+      lastSuccessfulUpdate: instants.write(c.lastSuccessfulUpdate),
       recurringRead: c.recurringRead,
       transactionsTruncated: c.transactionsTruncated,
       earliestTransactionDate: c.earliestTransactionDate,
@@ -1706,6 +1836,8 @@ export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput
       incomeStreams: read.incomeStreams.map(stream),
     },
   };
+  instants.finish();
+  return input;
 }
 
 // Messages the engine refuses an input with, as fixed codes. Some messages
@@ -1948,14 +2080,22 @@ export function nextActionOf(answer: unknown): ScreenNextAction | null {
 // ---- insights -----------------------------------------------------------------
 
 /**
- * The engine's reasons for leaving a value out, folded into the app's three
- * (InsightMissing). Keyed by every reason the package declares, so a reason
- * it adds or drops fails to compile here, plus "no_income", which the engine
- * gives for its monthly averages without declaring it. Reasons the insights
- * never meet are folded into data_problem like any other. Read through
- * foldEngineReason only.
+ * Every reason the engine can give for leaving a value out: the reason codes
+ * the package declares, the reason its card interest entries carry, and
+ * "no_income", which the engine gives for its monthly averages. A package
+ * may declare one of the last two among its reason codes or not; the union
+ * is the same either way.
  */
-export const ENGINE_REASON_FOLD: Readonly<Record<ReasonCode | "no_income", InsightMissing>> = {
+type EngineReason = ReasonCode | NonNullable<CardInterest["reason"]> | "no_income";
+
+/**
+ * The engine's reasons for leaving a value out, folded into the app's three
+ * (InsightMissing). Keyed by every EngineReason, so a reason the package
+ * adds or drops fails to compile here. Reasons the insights never meet are
+ * folded into data_problem like any other. Read through foldEngineReason
+ * only.
+ */
+export const ENGINE_REASON_FOLD: Readonly<Record<EngineReason, InsightMissing>> = {
   insufficient_history: "not_enough_history",
   card_interest_history_short: "not_enough_history",
   history_incomplete: "data_problem",
@@ -2004,7 +2144,7 @@ const LOGGED_REASON = /^[a-z_]{1,64}$/;
  */
 export function foldEngineReason(reason: unknown): InsightMissing {
   if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(ENGINE_REASON_FOLD, reason)) {
-    return ENGINE_REASON_FOLD[reason as ReasonCode | "no_income"];
+    return ENGINE_REASON_FOLD[reason as EngineReason];
   }
   const code = typeof reason === "string" && LOGGED_REASON.test(reason) ? reason : "other";
   console.warn(`[finance-engine] reason=${code} unfolded`);
@@ -2012,140 +2152,23 @@ export function foldEngineReason(reason: unknown): InsightMissing {
 }
 
 /**
- * The engine's personal finance category table, as the installed package
- * holds it: each detailed category under its primary category, in the
- * package's order. The package does not export it, and the engine decides
- * whether a deposit counts as income through it, so the deposits the
- * insights list are filtered through the same table. A test holds this copy
- * equal to the package's.
- */
-const ENGINE_PFC_GROUPS: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
-  ["INCOME", [
-    "INCOME_CHILD_SUPPORT", "INCOME_CONTRACTOR", "INCOME_DIVIDENDS", "INCOME_GIG_ECONOMY",
-    "INCOME_INTEREST_EARNED", "INCOME_LONG_TERM_DISABILITY", "INCOME_MILITARY", "INCOME_RENTAL",
-    "INCOME_RETIREMENT_PENSION", "INCOME_SALARY", "INCOME_TAX_REFUND", "INCOME_UNEMPLOYMENT",
-    "INCOME_OTHER",
-  ]],
-  ["LOAN_DISBURSEMENTS", [
-    "LOAN_DISBURSEMENTS_AUTO", "LOAN_DISBURSEMENTS_CASH_ADVANCES", "LOAN_DISBURSEMENTS_EWA",
-    "LOAN_DISBURSEMENTS_MORTGAGE", "LOAN_DISBURSEMENTS_PERSONAL", "LOAN_DISBURSEMENTS_STUDENT",
-    "LOAN_DISBURSEMENTS_OTHER_DISBURSEMENT",
-  ]],
-  ["LOAN_PAYMENTS", [
-    "LOAN_PAYMENTS_BNPL", "LOAN_PAYMENTS_CAR_PAYMENT", "LOAN_PAYMENTS_CASH_ADVANCES",
-    "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", "LOAN_PAYMENTS_EWA", "LOAN_PAYMENTS_MORTGAGE_PAYMENT",
-    "LOAN_PAYMENTS_PERSONAL_LOAN_PAYMENT", "LOAN_PAYMENTS_STUDENT_LOAN_PAYMENT",
-    "LOAN_PAYMENTS_OTHER_PAYMENT",
-  ]],
-  ["TRANSFER_IN", [
-    "TRANSFER_IN_ACCOUNT_TRANSFER", "TRANSFER_IN_DEPOSIT",
-    "TRANSFER_IN_INVESTMENT_AND_RETIREMENT_FUNDS", "TRANSFER_IN_SAVINGS",
-    "TRANSFER_IN_TRANSFER_IN_FROM_APPS", "TRANSFER_IN_WIRE", "TRANSFER_IN_OTHER_TRANSFER_IN",
-  ]],
-  ["TRANSFER_OUT", [
-    "TRANSFER_OUT_ACCOUNT_TRANSFER", "TRANSFER_OUT_CRYPTO",
-    "TRANSFER_OUT_INVESTMENT_AND_RETIREMENT_FUNDS", "TRANSFER_OUT_SAVINGS",
-    "TRANSFER_OUT_TRANSFER_OUT_FROM_APPS", "TRANSFER_OUT_WIRE", "TRANSFER_OUT_WITHDRAWAL",
-    "TRANSFER_OUT_OTHER_TRANSFER_OUT",
-  ]],
-  ["BANK_FEES", [
-    "BANK_FEES_ATM_FEES", "BANK_FEES_INSUFFICIENT_FUNDS", "BANK_FEES_INTEREST_CHARGE",
-    "BANK_FEES_FOREIGN_TRANSACTION_FEES", "BANK_FEES_OVERDRAFT_FEES", "BANK_FEES_LATE_FEES",
-    "BANK_FEES_CASH_ADVANCE", "BANK_FEES_OTHER_BANK_FEES",
-  ]],
-  ["ENTERTAINMENT", [
-    "ENTERTAINMENT_CASINOS_AND_GAMBLING", "ENTERTAINMENT_MUSIC_AND_AUDIO",
-    "ENTERTAINMENT_SPORTING_EVENTS_AMUSEMENT_PARKS_AND_MUSEUMS", "ENTERTAINMENT_TV_AND_MOVIES",
-    "ENTERTAINMENT_VIDEO_GAMES", "ENTERTAINMENT_OTHER_ENTERTAINMENT",
-  ]],
-  ["FOOD_AND_DRINK", [
-    "FOOD_AND_DRINK_BEER_WINE_AND_LIQUOR", "FOOD_AND_DRINK_COFFEE", "FOOD_AND_DRINK_FAST_FOOD",
-    "FOOD_AND_DRINK_GROCERIES", "FOOD_AND_DRINK_RESTAURANT", "FOOD_AND_DRINK_VENDING_MACHINES",
-    "FOOD_AND_DRINK_OTHER_FOOD_AND_DRINK",
-  ]],
-  ["GENERAL_MERCHANDISE", [
-    "GENERAL_MERCHANDISE_BOOKSTORES_AND_NEWSSTANDS", "GENERAL_MERCHANDISE_CLOTHING_AND_ACCESSORIES",
-    "GENERAL_MERCHANDISE_CONVENIENCE_STORES", "GENERAL_MERCHANDISE_DEPARTMENT_STORES",
-    "GENERAL_MERCHANDISE_DISCOUNT_STORES", "GENERAL_MERCHANDISE_ELECTRONICS",
-    "GENERAL_MERCHANDISE_GIFTS_AND_NOVELTIES", "GENERAL_MERCHANDISE_OFFICE_SUPPLIES",
-    "GENERAL_MERCHANDISE_ONLINE_MARKETPLACES", "GENERAL_MERCHANDISE_PET_SUPPLIES",
-    "GENERAL_MERCHANDISE_SPORTING_GOODS", "GENERAL_MERCHANDISE_SUPERSTORES",
-    "GENERAL_MERCHANDISE_TOBACCO_AND_VAPE", "GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE",
-  ]],
-  ["HOME_IMPROVEMENT", [
-    "HOME_IMPROVEMENT_FURNITURE", "HOME_IMPROVEMENT_HARDWARE",
-    "HOME_IMPROVEMENT_REPAIR_AND_MAINTENANCE", "HOME_IMPROVEMENT_SECURITY",
-    "HOME_IMPROVEMENT_OTHER_HOME_IMPROVEMENT",
-  ]],
-  ["MEDICAL", [
-    "MEDICAL_DENTAL_CARE", "MEDICAL_EYE_CARE", "MEDICAL_NURSING_CARE",
-    "MEDICAL_PHARMACIES_AND_SUPPLEMENTS", "MEDICAL_PRIMARY_CARE", "MEDICAL_VETERINARY_SERVICES",
-    "MEDICAL_OTHER_MEDICAL",
-  ]],
-  ["PERSONAL_CARE", [
-    "PERSONAL_CARE_GYMS_AND_FITNESS_CENTERS", "PERSONAL_CARE_HAIR_AND_BEAUTY",
-    "PERSONAL_CARE_LAUNDRY_AND_DRY_CLEANING", "PERSONAL_CARE_OTHER_PERSONAL_CARE",
-  ]],
-  ["GENERAL_SERVICES", [
-    "GENERAL_SERVICES_ACCOUNTING_AND_FINANCIAL_PLANNING", "GENERAL_SERVICES_AUTOMOTIVE",
-    "GENERAL_SERVICES_CHILDCARE", "GENERAL_SERVICES_CONSULTING_AND_LEGAL",
-    "GENERAL_SERVICES_EDUCATION", "GENERAL_SERVICES_INSURANCE",
-    "GENERAL_SERVICES_POSTAGE_AND_SHIPPING", "GENERAL_SERVICES_STORAGE",
-    "GENERAL_SERVICES_OTHER_GENERAL_SERVICES",
-  ]],
-  ["GOVERNMENT_AND_NON_PROFIT", [
-    "GOVERNMENT_AND_NON_PROFIT_DONATIONS",
-    "GOVERNMENT_AND_NON_PROFIT_GOVERNMENT_DEPARTMENTS_AND_AGENCIES",
-    "GOVERNMENT_AND_NON_PROFIT_TAX_PAYMENT",
-    "GOVERNMENT_AND_NON_PROFIT_OTHER_GOVERNMENT_AND_NON_PROFIT",
-  ]],
-  ["TRANSPORTATION", [
-    "TRANSPORTATION_BIKES_AND_SCOOTERS", "TRANSPORTATION_GAS", "TRANSPORTATION_PARKING",
-    "TRANSPORTATION_PUBLIC_TRANSIT", "TRANSPORTATION_TAXIS_AND_RIDE_SHARES",
-    "TRANSPORTATION_TOLLS", "TRANSPORTATION_OTHER_TRANSPORTATION",
-  ]],
-  ["TRAVEL", ["TRAVEL_FLIGHTS", "TRAVEL_LODGING", "TRAVEL_RENTAL_CARS", "TRAVEL_OTHER_TRAVEL"]],
-  ["RENT_AND_UTILITIES", [
-    "RENT_AND_UTILITIES_GAS_AND_ELECTRICITY", "RENT_AND_UTILITIES_INTERNET_AND_CABLE",
-    "RENT_AND_UTILITIES_RENT", "RENT_AND_UTILITIES_SEWAGE_AND_WASTE_MANAGEMENT",
-    "RENT_AND_UTILITIES_TELEPHONE", "RENT_AND_UTILITIES_WATER",
-    "RENT_AND_UTILITIES_OTHER_UTILITIES",
-  ]],
-  ["OTHER", ["OTHER_OTHER"]],
-];
-
-/** [primary, detailed] pairs of ENGINE_PFC_GROUPS, in order, as the package lists them. */
-export function enginePfcPairs(): Array<[string, string]> {
-  const pairs: Array<[string, string]> = [];
-  for (let i = 0; i < ENGINE_PFC_GROUPS.length; i++) {
-    const [primary, detailed] = ENGINE_PFC_GROUPS[i];
-    for (let j = 0; j < detailed.length; j++) pairs.push([primary, detailed[j]]);
-  }
-  return pairs;
-}
-
-// detailed -> primary. A Map, so a key such as "constructor" is not found.
-const ENGINE_PFC_PRIMARY = new Map<string, string>(
-  enginePfcPairs().map(([primary, detailed]): [string, string] => [detailed, primary])
-);
-
-/**
  * Whether the engine would count a deposit stream as income, by the same
  * rule it applies to regular income: the stream is left out only when both
  * of its categories are given and the detailed one sits under a primary
- * category other than INCOME in the engine's table, or when it names an
- * account the engine kept whose type is not depository. A detailed category
- * the table does not hold, or an account the engine was not given, does not
- * leave it out. `keptAccountTypes` is the read's accounts less those the
- * engine left out as copies.
+ * category other than INCOME in the engine's own category table (read
+ * through the package's pfcPrimaryOf), or when it names an account the
+ * engine kept whose type is not depository. A detailed category the table
+ * does not hold, or an account the engine was not given, does not leave it
+ * out. `keptAccountTypes` is the read's accounts less those the engine left
+ * out as copies.
  */
 export function isIncomeLikeStream(
   stream: EngineRecurringStream,
   keptAccountTypes: ReadonlyMap<string, EngineAccount["type"]>
 ): boolean {
   if (stream.pfcPrimary !== null && stream.pfcDetailed !== null) {
-    const primary = ENGINE_PFC_PRIMARY.get(stream.pfcDetailed);
-    if (primary !== undefined && primary !== "INCOME") return false;
+    const primary = pfcPrimaryOf(stream.pfcDetailed);
+    if (primary !== null && primary !== "INCOME") return false;
   }
   const type = stream.accountId === null ? undefined : keptAccountTypes.get(stream.accountId);
   return !(type !== undefined && type !== "depository");
@@ -2467,6 +2490,40 @@ export function insightsOf(answer: unknown, read: BankRead): RouteInsights | nul
  */
 export const RECURRING_EMPTY_REASON = "recurring_empty_unknown";
 
+/** Characters a held-back reason may carry into the log; anything else is removed. */
+const HIDDEN_REASON_STRIP = /[^a-z0-9_]/g;
+const HIDDEN_REASON_MAX_LENGTH = 64;
+
+function hiddenReasonCode(reason: unknown): string {
+  if (typeof reason !== "string") return "other";
+  const code = reason.replace(HIDDEN_REASON_STRIP, "").slice(0, HIDDEN_REASON_MAX_LENGTH);
+  return code === "" ? "other" : code;
+}
+
+/**
+ * The log line for a safe-to-spend figure held back from the screens, or null
+ * when it is not held back. The first that applies names the reason:
+ *   - the engine did not compute the figure: the engine's reason, with every
+ *     character outside [a-z0-9_] removed and cut to 64 characters ("other"
+ *     when it is not a string or nothing is left);
+ *   - the engine computed it but says it may not be shown: engine_not_showable;
+ *   - the app holds it back itself (`appHidden`): app_recurring_all_empty.
+ * A bank that was not read is not a reason here: the screens say so from the
+ * connection statuses. No amount, id or other value of the user is written.
+ */
+export function safeToSpendHiddenLogLine(
+  safeToSpend: { status: unknown; reason: unknown },
+  engineShowable: boolean,
+  appHidden: boolean
+): string | null {
+  let code: string;
+  if (safeToSpend.status !== "computed") code = hiddenReasonCode(safeToSpend.reason);
+  else if (!engineShowable) code = "engine_not_showable";
+  else if (appHidden) code = "app_recurring_all_empty";
+  else return null;
+  return `[finance-engine] safe_to_spend=hidden reason=${code}`;
+}
+
 /** Every connection answered its recurring read, and none returned a stream. */
 export function recurringAllEmpty(connections: EngineConnection[]): boolean {
   return connections.length > 0 && connections.every((c) => c.recurringRead === "empty");
@@ -2582,11 +2639,16 @@ function summaryOf(answer: unknown, read: BankRead): RouteSummary {
     });
   }
 
+  const appHidden = allEmpty && SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY === "hide";
+  const hiddenLine = safeToSpendHiddenLogLine(
+    engine.safeToSpend,
+    engine.coverage.safeToSpendShowable,
+    appHidden
+  );
+
   const summary = {
     coverage: {
-      safeToSpendShowable:
-        engine.coverage.safeToSpendShowable &&
-        !(allEmpty && SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY === "hide"),
+      safeToSpendShowable: engine.coverage.safeToSpendShowable && !appHidden,
     },
     cashFlow: engine.cashFlow,
     safeToSpend: engine.safeToSpend,
@@ -2602,6 +2664,8 @@ function summaryOf(answer: unknown, read: BankRead): RouteSummary {
   // screen reads yet.
   const checked = pickFields(SCREEN_SUMMARY_FIELDS, summary);
   if (!checked.ok) throw new EngineOutputUnexpected("screen summary");
+  // Written only for a summary that is sent.
+  if (hiddenLine !== null) console.info(hiddenLine);
   // Picked by its own list, so only the listed fields of it are sent.
   const next = pickFields({ orNull: SUMMARY_NEXT_ACTION_FIELDS }, nextActionOf(answer));
   const nextAction = next.ok ? (next.value as ScreenNextAction | null) : null;

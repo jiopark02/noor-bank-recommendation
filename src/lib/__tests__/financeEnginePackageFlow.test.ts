@@ -7,6 +7,8 @@ import {
   readBankData,
   runCashFlowEngine,
   runCashFlowEngineWithInsights,
+  summaryConnections,
+  toDisplayAccount,
   toPackageInput,
   type EngineInputDates,
   type PlaidReadCalls,
@@ -15,6 +17,9 @@ import {
 import {
   banksNotRead,
   creditUsedCents,
+  dashboardStatus,
+  decideBankView,
+  HIDDEN_SAFE_TO_SPEND_ANSWER,
   parseFinanceSummaryResponse,
   recurringDateLine,
   safeToSpendHiddenReason,
@@ -67,6 +72,7 @@ const DATES: EngineInputDates = {
   nowIso: "2026-11-11T12:00:00.000Z",
   today: TODAY,
   dateBasis: "user_time_zone",
+  timeZone: "UTC",
   readWindow: bankWindow(TODAY, 397),
   period: bankWindow(TODAY, 90),
 };
@@ -284,6 +290,19 @@ describe("adapter -> engine package -> summary", () => {
     expect(typeof (answer.cashFlow as Record<string, unknown>).incomeCents).toBe("number");
     expect(summary.cashFlow).not.toHaveProperty("incomeCents");
     expect(summary.cashFlow).not.toHaveProperty("spendingNetCents");
+  });
+
+  // "hidden line". Red if: the held-back log line is written for a figure
+  // that is computed and shown.
+  it("a computed figure that is shown writes no held-back log line", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const read = await readWith(oneBank());
+    info.mockClear();
+    const summary = runCashFlowEngine(read, DATES);
+    expect(summary.safeToSpend.status).toBe("computed");
+    expect(summary.coverage.safeToSpendShowable).toBe(true);
+    const lines = info.mock.calls.map((c) => c.map(String).join(" "));
+    expect(lines.filter((l) => l.includes("safe_to_spend=hidden"))).toEqual([]);
   });
 
   // "insights". Red if: a field of the insights is read from another field of
@@ -820,5 +839,107 @@ describe("a connection of the read was not read", () => {
       };
       expect(runCashFlowEngine(read, DATES).cashBalanceCents).toBeNull();
     }
+  });
+});
+
+/*
+ * Two reasons the installed engine holds safe-to-spend back on: no next
+ * payday can be found for a pay stream it is given, and the pay history does
+ * not hold two full pay cycles. Each runs adapter -> engine -> summary ->
+ * response -> dashboard.
+ *
+ * Red if: the engine does not give the reason for that input, the summary
+ * refuses it, the held-back log line names another reason or is not written,
+ * or the dashboard explains it with another sentence.
+ */
+describe("safe-to-spend held back for the pay cycle", () => {
+  const PAY_EVERY = 14;
+
+  /** `days` of history ending today: groceries weekly, salary every two weeks. */
+  function payHistory(days: number): Acct[] {
+    const out: Acct[] = [];
+    const end = Date.UTC(2026, 10, 11);
+    for (let d = 0; d < days; d += 7) {
+      const date = new Date(end - d * 86400000).toISOString().slice(0, 10);
+      out.push(txn(`food-${d}`, "chk", 60, date, ["FOOD_AND_DRINK", "FOOD_AND_DRINK_GROCERIES"]));
+    }
+    for (let d = 0; d < days; d += PAY_EVERY) {
+      const date = new Date(end - d * 86400000).toISOString().slice(0, 10);
+      out.push(txn(`pay-${d}`, "chk", -1500, date, ["INCOME", "INCOME_SALARY"]));
+    }
+    return out;
+  }
+
+  /** A mature, active biweekly salary stream whose last payday is today. */
+  function salary(over: Acct = {}): Acct {
+    return stream("payroll", "chk", -1500, {
+      frequency: "BIWEEKLY",
+      last_date: TODAY,
+      predicted_next_date: "2026-11-25",
+      personal_finance_category: { primary: "INCOME", detailed: "INCOME_SALARY" },
+      ...over,
+    });
+  }
+
+  /** The summary, the response body as the screens parse it, the dashboard line and the held-back lines. */
+  async function throughTheScreens(script: Script) {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const read = await readWith([script]);
+    info.mockClear();
+    const summary = runCashFlowEngine(read, DATES);
+    const hiddenLines = info.mock.calls
+      .map((c) => c.map(String).join(" "))
+      .filter((l) => l.startsWith("[finance-engine] safe_to_spend=hidden"));
+    const response = parseFinanceSummaryResponse(
+      JSON.parse(
+        JSON.stringify({
+          success: true,
+          connections: summaryConnections(read),
+          accounts: read.accounts.map(toDisplayAccount),
+          summary,
+        })
+      )
+    );
+    expect(response).not.toBeNull();
+    const view = decideBankView({ hasActiveConnection: true, fetchState: "loaded", response });
+    const status = dashboardStatus(view, response!.summary!, response!.summary!.nextAction);
+    return { summary, hiddenLines, status };
+  }
+
+  it("a pay stream with no next payday: no_income_cycle, logged, and the payday sentence", async () => {
+    const { summary, hiddenLines, status } = await throughTheScreens({
+      accounts: [account("chk")],
+      transactions: payHistory(390),
+      outflow: [stream("netflix", "chk", 15.49)],
+      inflow: [salary({ predicted_next_date: null })],
+    });
+    expect(summary.safeToSpend.status).toBe("unavailable");
+    expect(summary.safeToSpend.reason).toBe("no_income_cycle");
+    expect(summary.safeToSpend.horizon).toBeNull();
+    expect(hiddenLines).toEqual(["[finance-engine] safe_to_spend=hidden reason=no_income_cycle"]);
+    expect(status).toEqual({ kind: "held_back", line: HIDDEN_SAFE_TO_SPEND_ANSWER.payday_unconfirmed });
+  });
+
+  it("a pay stream that names fewer than two paydays: insufficient_buffer_windows, logged, and the pay-cycle sentence", async () => {
+    // The engine counts full pay cycles only over at least 395 days of
+    // history, and only on the paydays a regular pay stream names.
+    const script = (paydays: string[]): Script => ({
+      accounts: [account("chk")],
+      transactions: payHistory(406),
+      outflow: [stream("netflix", "chk", 15.49)],
+      inflow: [salary({ transaction_ids: paydays })],
+    });
+
+    const { summary, hiddenLines, status } = await throughTheScreens(script(["pay-0"]));
+    expect(summary.safeToSpend.status).toBe("unavailable");
+    expect(summary.safeToSpend.reason).toBe("insufficient_buffer_windows");
+    expect(summary.safeToSpend.horizon).toBeNull();
+    expect(hiddenLines).toEqual(["[finance-engine] safe_to_spend=hidden reason=insufficient_buffer_windows"]);
+    expect(status).toEqual({ kind: "held_back", line: HIDDEN_SAFE_TO_SPEND_ANSWER.pay_cycles_short });
+
+    // Two named paydays are two full cycles: the same read is computed.
+    const two = await throughTheScreens(script([`pay-${PAY_EVERY}`, `pay-${2 * PAY_EVERY}`]));
+    expect(two.summary.safeToSpend.status).toBe("computed");
+    expect(two.hiddenLines).toEqual([]);
   });
 });

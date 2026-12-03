@@ -27,6 +27,9 @@ import {
   isUsableTransaction,
   readBankData,
   resolveToday,
+  instantInZone,
+  isEngineInstant,
+  safeToSpendHiddenLogLine,
   collapsedAccountIds,
   summaryConnections,
   toDisplayTransaction,
@@ -348,14 +351,17 @@ describe("resolveToday", () => {
     expect(resolveToday("America/Los_Angeles", AT_0500Z)).toEqual({
       today: "2026-11-10",
       dateBasis: "user_time_zone",
+      timeZone: "America/Los_Angeles",
     });
     expect(resolveToday("Asia/Seoul", AT_0500Z)).toEqual({
       today: "2026-11-11",
       dateBasis: "user_time_zone",
+      timeZone: "Asia/Seoul",
     });
     expect(resolveToday("Pacific/Kiritimati", new Date("2026-11-11T12:00:00Z"))).toEqual({
       today: "2026-11-12",
       dateBasis: "user_time_zone",
+      timeZone: "Pacific/Kiritimati",
     });
   });
 
@@ -364,6 +370,12 @@ describe("resolveToday", () => {
       expect(resolveToday(zone, AT_0500Z).dateBasis, zone).toBe("user_time_zone");
     }
     expect(resolveToday("US/Pacific", AT_0500Z).today).toBe("2026-11-10");
+  });
+
+  // Red if: the zone is passed on as the client wrote it instead of the
+  // name the platform resolved it to.
+  it("passes on the zone as the platform names it, not as the client wrote it", () => {
+    expect(resolveToday("america/los_angeles", AT_0500Z).timeZone).toBe("America/Los_Angeles");
   });
 
   it("refuses anything else and falls back to the UTC date", () => {
@@ -385,6 +397,7 @@ describe("resolveToday", () => {
       expect(resolveToday(raw, AT_0500Z), JSON.stringify(raw)).toEqual({
         today: "2026-11-11",
         dateBasis: "utc",
+        timeZone: null,
       });
     }
   });
@@ -1714,5 +1727,185 @@ describe("an accounts-only read and its window", () => {
 
     expect(b).toStrictEqual(a);
     expect(a.lines.some((l) => l.includes("history_days=none"))).toBe(true);
+  });
+});
+
+// Red if: a character outside [a-z0-9_] reaches the line, the code is not cut
+// to 64 characters, an empty or non-string reason is written as anything but
+// "other", or a branch is reordered or dropped.
+describe("the safe-to-spend hidden log line", () => {
+  const PREFIX = "[finance-engine] safe_to_spend=hidden reason=";
+  const unavailable = (reason: unknown) => ({ status: "unavailable", reason });
+  const computed = { status: "computed", reason: null };
+
+  it("an engine reason is written as given when it is already a plain code", () => {
+    expect(safeToSpendHiddenLogLine(unavailable("stale_balance"), true, false)).toBe(
+      `${PREFIX}stale_balance`
+    );
+    expect(safeToSpendHiddenLogLine(unavailable("no_income_cycle"), true, false)).toBe(
+      `${PREFIX}no_income_cycle`
+    );
+  });
+
+  it("only [a-z0-9_] reaches the line, so the reason cannot break or forge a line", () => {
+    expect(safeToSpendHiddenLogLine(unavailable("a\nb [x] reason=1"), true, false)).toBe(
+      `${PREFIX}abxreason1`
+    );
+    expect(safeToSpendHiddenLogLine(unavailable("Stale_Balance\r\n"), true, false)).toBe(
+      `${PREFIX}tale_alance`
+    );
+  });
+
+  it("the code is cut to 64 characters", () => {
+    expect(safeToSpendHiddenLogLine(unavailable("x".repeat(65)), true, false)).toBe(
+      `${PREFIX}${"x".repeat(64)}`
+    );
+    expect(safeToSpendHiddenLogLine(unavailable("x".repeat(64)), true, false)).toBe(
+      `${PREFIX}${"x".repeat(64)}`
+    );
+  });
+
+  it("a reason that is empty after cleaning, or not a string, is other", () => {
+    for (const reason of ["", "!!!", "ABC", null, 42, undefined, {}]) {
+      expect(safeToSpendHiddenLogLine(unavailable(reason), true, false), String(reason)).toBe(
+        `${PREFIX}other`
+      );
+    }
+  });
+
+  it("the engine's own reason comes first, then the engine's coverage, then the app's decision", () => {
+    expect(safeToSpendHiddenLogLine(unavailable("recurring_empty_unknown"), false, true)).toBe(
+      `${PREFIX}recurring_empty_unknown`
+    );
+    expect(safeToSpendHiddenLogLine(computed, false, true)).toBe(`${PREFIX}engine_not_showable`);
+    expect(safeToSpendHiddenLogLine(computed, false, false)).toBe(`${PREFIX}engine_not_showable`);
+    expect(safeToSpendHiddenLogLine(computed, true, true)).toBe(`${PREFIX}app_recurring_all_empty`);
+  });
+
+  it("a computed figure the engine and the app both let through writes no line", () => {
+    expect(safeToSpendHiddenLogLine(computed, true, false)).toBeNull();
+  });
+});
+
+// Red if: the offset is changed without moving the clock time (or the clock
+// time without the offset), the offset is taken for today instead of for the
+// instant itself, the fraction is dropped or rounded, or a result the engine
+// would refuse is returned instead of null.
+describe("an instant written in the user's time zone", () => {
+  const cases: Array<[string, string, string, string]> = [
+    ["a Z instant, standard time", "2026-11-11T03:00:00Z", "America/Los_Angeles", "2026-11-10T19:00:00-08:00"],
+    ["the same instant written with another offset", "2026-11-10T22:00:00-05:00", "America/Los_Angeles", "2026-11-10T19:00:00-08:00"],
+    ["daylight saving time", "2026-07-01T03:00:00Z", "America/Los_Angeles", "2026-06-30T20:00:00-07:00"],
+    ["before the clocks go back, on that day", "2026-11-01T08:30:00Z", "America/Los_Angeles", "2026-11-01T01:30:00-07:00"],
+    ["after the clocks go back, on that day", "2026-11-01T09:30:00Z", "America/Los_Angeles", "2026-11-01T01:30:00-08:00"],
+    ["a half-hour offset", "2026-11-11T03:00:00Z", "Asia/Kolkata", "2026-11-11T08:30:00+05:30"],
+    ["a fourteen-hour offset", "2026-11-11T12:00:00Z", "Pacific/Kiritimati", "2026-11-12T02:00:00+14:00"],
+    ["a fraction kept as written", "2026-11-11T03:00:00.123456Z", "America/Los_Angeles", "2026-11-10T19:00:00.123456-08:00"],
+    ["UTC itself", "2026-11-11T03:00:00-08:00", "UTC", "2026-11-11T11:00:00+00:00"],
+  ];
+
+  it.each(cases)("%s", (_label, value, zone, expected) => {
+    const written = instantInZone(value, zone);
+    expect(written).toBe(expected);
+    expect(isEngineInstant(written)).toBe(true);
+    expect(Date.parse(written as string)).toBe(Date.parse(value));
+  });
+
+  it("a value the engine would refuse, before or after, is null", () => {
+    expect(instantInZone("2026-11-11T03:00Z", "America/Los_Angeles")).toBeNull();
+    expect(instantInZone("", "America/Los_Angeles")).toBeNull();
+    // The local date would fall after the last date the engine accepts.
+    expect(instantInZone("9998-12-31T23:00:00Z", "Pacific/Kiritimati")).toBeNull();
+  });
+});
+
+// Red if: the instants are rewritten when today was taken in UTC (a zone
+// string given beside it included), are not rewritten when it was taken in
+// the user's zone, or a value that cannot be rewritten reaches the engine
+// instead of null.
+describe("the instants the engine is given", () => {
+  function readWithInstants(balanceAsOf: string | null, lastSuccessfulUpdate: string | null) {
+    return {
+      connections: [{ itemId: "item-1", institutionName: "Bank", status: "ok" }],
+      engineConnections: [
+        {
+          connectionKey: "c0",
+          state: "ok",
+          lastSuccessfulUpdate,
+          recurringRead: "empty",
+          transactionsTruncated: false,
+          earliestTransactionDate: null,
+        },
+      ],
+      accounts: [
+        {
+          accountId: "chk",
+          type: "depository",
+          subtype: "checking",
+          currentCents: 100000,
+          availableCents: 90000,
+          limitCents: null,
+          currency: "USD",
+          balanceAsOf,
+          fetchedAt: "2026-11-11T12:00:00.000Z",
+          duplicateKey: null,
+          connectionKey: "c0",
+        },
+      ],
+      transactions: [],
+      streams: [],
+      incomeStreams: [],
+    } as unknown as Awaited<ReturnType<typeof readBankData>>;
+  }
+
+  const AS_OF = "2026-11-11T03:00:00Z";
+  const LAST = "2026-11-10T22:00:00-05:00";
+
+  it("with today taken in UTC, the instants are given as the bank sent them", () => {
+    const input = toPackageInput(readWithInstants(AS_OF, LAST), DATES);
+    expect(input.accounts[0].balanceAsOf).toBe(AS_OF);
+    expect(input.connections[0].lastSuccessfulUpdate).toBe(LAST);
+  });
+
+  it("with today taken in UTC, a zone string beside it does not rewrite the instants", () => {
+    // TodayBasis pairs "utc" with a null zone; the cast builds the pairing the
+    // guard must still refuse to act on.
+    const utcWithZone = {
+      ...DATES,
+      dateBasis: "utc",
+      timeZone: "America/Los_Angeles",
+    } as unknown as EngineInputDates;
+    const input = toPackageInput(readWithInstants(AS_OF, LAST), utcWithZone);
+    expect(input.accounts[0].balanceAsOf).toBe(AS_OF);
+    expect(input.connections[0].lastSuccessfulUpdate).toBe(LAST);
+  });
+
+  it("with today taken in the user's zone, the instants are written in that zone", () => {
+    const zoned: EngineInputDates = {
+      ...DATES,
+      today: "2026-11-10",
+      dateBasis: "user_time_zone",
+      timeZone: "America/Los_Angeles",
+    };
+    const read = readWithInstants(AS_OF, LAST);
+    const input = toPackageInput(read, zoned);
+    expect(input.accounts[0].balanceAsOf).toBe("2026-11-10T19:00:00-08:00");
+    expect(input.connections[0].lastSuccessfulUpdate).toBe("2026-11-10T19:00:00-08:00");
+    // The read itself is not changed.
+    expect(read.accounts[0].balanceAsOf).toBe(AS_OF);
+    expect(read.engineConnections[0].lastSuccessfulUpdate).toBe(LAST);
+  });
+
+  it("a value that cannot be written in the zone is given as null, and counted in one line", () => {
+    vi.mocked(console.warn).mockClear();
+    const zoned: EngineInputDates = {
+      ...DATES,
+      dateBasis: "user_time_zone",
+      timeZone: "Pacific/Kiritimati",
+    };
+    const input = toPackageInput(readWithInstants("9998-12-31T23:00:00Z", null), zoned);
+    expect(input.accounts[0].balanceAsOf).toBeNull();
+    expect(input.connections[0].lastSuccessfulUpdate).toBeNull();
+    expect(vi.mocked(console.warn).mock.calls).toEqual([["[finance-engine] instant_rewrite_nulled=1"]]);
   });
 });

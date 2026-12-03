@@ -20,6 +20,8 @@ import type { NextRequest } from "next/server";
  *   - a connection's last update sent before the engine contract,
  *     or for a bank that was not read                               -> "sends each bank's last update …",
  *                                                                      "a bank needing re-login …"
+ *   - the instant written in the user's zone sent to the browser,
+ *     or not given to the engine in that zone                       -> "sends each bank's last update …"
  *   - a bank's last update taken from its neighbour (the pairing
  *     shifted by one, or another connection's value used)           -> "pairs each bank with its own …"
  *   - a summary computed when no bank was read                      -> nothing read
@@ -440,23 +442,34 @@ describe("POST /api/finance/summary — response", () => {
     expect(res.json.accounts.map((a: { accountId: string }) => a.accountId)).toEqual(["chk-1"]);
   });
 
-  it("sends each bank's last update as the engine was given it: an offset kept, a value the engine refuses as null", async () => {
-    state.connections = [conn(1), conn(2), conn(3)];
+  it("sends each bank's last update as the bank wrote it, gives the engine the same instant in the user's zone, and a value the engine refuses as null to both", async () => {
+    state.connections = [conn(1), conn(2), conn(3), conn(4)];
     state.lastUpdate = {
-      "item-1": "2026-11-10T18:30:00-08:00",
+      "item-1": "2026-11-11T03:00:00Z",
+      "item-2": "2026-11-10T21:30:00-05:00",
       // No seconds: the engine's instant needs them.
-      "item-2": "2026-11-11T03:00Z",
-      "item-3": "",
+      "item-3": "2026-11-11T03:00Z",
+      "item-4": "",
     };
-    const res = await post();
-    expect(res.status).toBe(200);
-    expect(
-      res.json.connections.map((c: { lastSuccessfulUpdate: unknown }) => c.lastSuccessfulUpdate)
-    ).toEqual(["2026-11-10T18:30:00-08:00", null, null]);
-    // The same values the engine was given, connection by connection.
-    expect(
-      state.engineInputs[0].connections.map((c: { lastSuccessfulUpdate: unknown }) => c.lastSuccessfulUpdate)
-    ).toEqual(["2026-11-10T18:30:00-08:00", null, null]);
+    const sent = ["2026-11-11T03:00:00Z", "2026-11-10T21:30:00-05:00", null, null];
+    const lastUpdates = (list: Array<{ lastSuccessfulUpdate: unknown }>) => list.map((c) => c.lastSuccessfulUpdate);
+
+    const zoned = await post({ timeZone: "America/Los_Angeles" });
+    expect(zoned.status).toBe(200);
+    expect(lastUpdates(zoned.json.connections)).toEqual(sent);
+    expect(lastUpdates(state.engineInputs[0].connections)).toEqual([
+      "2026-11-10T19:00:00-08:00",
+      "2026-11-10T18:30:00-08:00",
+      null,
+      null,
+    ]);
+
+    // Without a usable zone, the engine is given what the bank wrote.
+    state.engineInputs = [];
+    const plain = await post();
+    expect(plain.status).toBe(200);
+    expect(lastUpdates(plain.json.connections)).toEqual(sent);
+    expect(lastUpdates(state.engineInputs[0].connections)).toEqual(sent);
   });
 
   it("pairs each bank with its own last update when a bank in the middle was not read", async () => {
@@ -498,6 +511,7 @@ describe("POST /api/finance/summary — response", () => {
   it("counts dates from the user's today when the request names a usable time zone", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-11T05:00:00Z"));
+    vi.spyOn(console, "info").mockImplementation(() => {});
     const res = await post({ timeZone: "America/Los_Angeles" });
     expect(res.status).toBe(200);
     // One today for the read window, the cash-flow period and every date the
@@ -517,6 +531,12 @@ describe("POST /api/finance/summary — response", () => {
       .join("\n");
     expect(logged).toContain("[finance-summary] date_basis=user");
     expect(logged).not.toMatch(/Los_Angeles|America/);
+    // Nor on any other log level, nor in the answer.
+    for (const method of [console.info, console.warn, console.error]) {
+      const calls = (method as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+      expect(calls.map((c) => c.map(String).join(" ")).join("\n")).not.toMatch(/Los_Angeles|America/);
+    }
+    expect(res.text).not.toMatch(/Los_Angeles|America/);
   });
 
   it("falls back to the UTC date, and says so, for a missing or unusable time zone", async () => {
@@ -1266,5 +1286,94 @@ describe("POST /api/finance/summary — the insights", () => {
     expect(res.status).toBe(200);
     const text = logged().join("\n");
     expect(text).not.toMatch(/insight|card-1|150000|insufficient_history|not_enough_history|data_problem/);
+  });
+});
+
+// Red if: the line is not written when the figure is held back, is written
+// when it is not, names another reason than the one that held it back, takes
+// the branches in another order, or carries an amount or an id.
+describe("POST /api/finance/summary — the held-back safe-to-spend log line", () => {
+  const PREFIX = "[finance-engine] safe_to_spend=hidden";
+
+  beforeEach(() => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    for (const method of [console.log, console.info, console.warn, console.error]) {
+      (method as unknown as { mockClear: () => void }).mockClear();
+    }
+  });
+
+  function hiddenLines(): string[] {
+    const lines: string[] = [];
+    for (const method of [console.log, console.info, console.warn, console.error]) {
+      const calls = (method as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+      for (const call of calls) {
+        const line = call.map(String).join(" ");
+        if (line.startsWith(PREFIX)) lines.push(line);
+      }
+    }
+    return lines;
+  }
+
+  function infoCalls(): unknown[][] {
+    return (console.info as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+  }
+
+  /** The real engine's answer to the default read, as plain JSON. */
+  async function realAnswer(): Promise<Record<string, any>> {
+    await post();
+    const real = await vi.importActual<typeof import("@sungwon0162/cf-engine")>("@sungwon0162/cf-engine");
+    return JSON.parse(JSON.stringify(real.analyzeCashFlow(state.engineInputs[0] as never, {}))) as Record<
+      string,
+      any
+    >;
+  }
+
+  it("the engine holding the figure back writes one info line with the engine's reason, and nothing else", async () => {
+    const res = await post();
+    expect(res.status).toBe(200);
+    const reason = res.json.summary.safeToSpend.reason;
+    expect(res.json.summary.safeToSpend.status).toBe("unavailable");
+    expect(typeof reason).toBe("string");
+    // Every bank's recurring read was empty too: the engine's reason still wins.
+    expect(state.engineInputs[0].connections.map((c: { recurringRead: string }) => c.recurringRead)).toEqual([
+      "empty",
+    ]);
+    expect(infoCalls().filter((c) => String(c[0]).startsWith(PREFIX))).toEqual([[`${PREFIX} reason=${reason}`]]);
+    expect(hiddenLines()).toHaveLength(1);
+    expect(hiddenLines()[0]).not.toMatch(/item-|user-1|chk-|Bank \d|\$|\d{3,}/);
+  });
+
+  it("a computed figure the engine says may not be shown is engine_not_showable", async () => {
+    const answer = await realAnswer();
+    answer.safeToSpend = { ...answer.safeToSpend, status: "computed", reason: null };
+    answer.coverage.safeToSpendShowable = false;
+    state.engineAnswer = answer;
+    (console.info as unknown as { mockClear: () => void }).mockClear();
+
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.json.summary.safeToSpend.status).toBe("computed");
+    expect(hiddenLines()).toEqual([`${PREFIX} reason=engine_not_showable`]);
+  });
+
+  it("a computed figure the app holds back because every recurring read was empty is app_recurring_all_empty", async () => {
+    const answer = await realAnswer();
+    answer.safeToSpend = { ...answer.safeToSpend, status: "computed", reason: null };
+    answer.coverage.safeToSpendShowable = true;
+    state.engineAnswer = answer;
+    (console.info as unknown as { mockClear: () => void }).mockClear();
+
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.json.summary.coverage).toEqual({ safeToSpendShowable: false });
+    expect(hiddenLines()).toEqual([`${PREFIX} reason=app_recurring_all_empty`]);
+  });
+
+  it("no bank read means no engine run and no line", async () => {
+    state.failItems = { "item-1": "ITEM_LOGIN_REQUIRED" };
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.json.summary).toBeNull();
+    expect(hiddenLines()).toEqual([]);
   });
 });
