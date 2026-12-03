@@ -56,7 +56,16 @@ export const REAUTH_UI = {
   start: "Continue",
   working: "Please wait…",
   deleting: "Deleting…",
-  deleteConfirm: "Delete Account",
+  deleteConfirm: "Delete account",
+  // The deletion dialog and its row. The list in the first paragraph gives
+  // examples, not every record: joint goals stay with the household.
+  deleteTitle: "Delete your account?",
+  deleteBody: [
+    "This deletes your Noor account, including your profile and survey answers, your chats and what Noor remembers from them, your own goals, and your linked banks, which are disconnected from Noor.",
+    "If you share a household, the other person keeps it and any joint goals, and banks you shared stop appearing for them.",
+    "This cannot be undone.",
+  ],
+  deleteRowDescription: "Permanently delete your account",
   sessionExpired: "Your session has expired. Please sign in again.",
   fallback: "Something went wrong. Please try again.",
   exportTitle: "Export your data?",

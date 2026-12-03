@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { stripComments } from "./sourceProbe";
+import { REAUTH_UI } from "../accountReauthClient";
 
 /**
  * The settings screens follow DESIGN.md: the ui tokens only, no gradient,
@@ -16,6 +17,9 @@ import { stripComments } from "./sourceProbe";
  *   a shadow class, a gradient, or a 16px-and-up radius class              -> T5
  *   text drawn in the danger colour instead of a dot                       -> T5
  *   another circle beyond the file's limit                                 -> T5
+ *   "never", "everything", "all your data", "$" or a figure in the deletion
+ *     words; "including" dropped from the first paragraph; the closing
+ *     paragraph removed; the export row's old words back on the screen     -> T4
  */
 
 function read(relativePath: string): string {
@@ -32,6 +36,37 @@ const SCREENS: Array<[string, string, number]> = [
   ["accept", "../../app/settings/household/accept/page.tsx", 1],
   ["household", "../../app/settings/household/page.tsx", 1],
 ];
+
+describe("T4 the deletion words promise nothing and do not claim to list everything", () => {
+  it("no promise, no amount or figure, no claim of all the data", () => {
+    const words = [
+      REAUTH_UI.deleteTitle,
+      ...REAUTH_UI.deleteBody,
+      REAUTH_UI.deleteRowDescription,
+      REAUTH_UI.deleteConfirm,
+    ];
+    for (const text of words) {
+      expect(text).not.toMatch(/\b(?:safe|safely|guaranteed?|never)\b/i);
+      expect(text).not.toMatch(/all your data/i);
+      expect(text).not.toMatch(/\beverything\b/i);
+      expect(text).not.toMatch(/\$|\d/);
+    }
+  });
+
+  it("three paragraphs: examples first, the closing sentence last", () => {
+    expect(REAUTH_UI.deleteBody).toHaveLength(3);
+    expect(REAUTH_UI.deleteBody[0]).toContain("including");
+    expect(REAUTH_UI.deleteBody[2]).toBe("This cannot be undone.");
+  });
+
+  it("the settings screen carries none of the old words", () => {
+    const source = flat(read("../../app/settings/page.tsx"));
+    expect(source).not.toMatch(/all your data/i);
+    expect(source).not.toMatch(/\beverything\b/i);
+    expect(source).not.toContain("(GDPR)");
+    expect(source).not.toContain("Noor v1");
+  });
+});
 
 describe("T5 the settings screens use the design tokens", () => {
   it.each(SCREENS)("%s draws nothing DESIGN.md rules out", (_name, path, circles) => {

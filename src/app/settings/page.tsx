@@ -871,12 +871,12 @@ export default function SettingsPage() {
       </SettingsCard>
 
       {/* ── DATA & PRIVACY ── */}
-      <SectionLabel>Data &amp; Privacy</SectionLabel>
+      <SectionLabel>Your data</SectionLabel>
       <SettingsCard>
         <SettingsRow
           icon={Ico.download}
           label="Export My Data"
-          description="Download everything (GDPR)"
+          description="Download a copy of your data"
           chevron
           onClick={() => setActiveModal('export')}
         />
@@ -930,22 +930,14 @@ export default function SettingsPage() {
       <SettingsCard>
         <SettingsRow
           icon={Ico.warning}
-          label="Delete Account"
-          description="Permanently remove all your data"
+          label="Delete account"
+          description={REAUTH_UI.deleteRowDescription}
           chevron
           danger
           last
           onClick={() => setActiveModal('delete')}
         />
       </SettingsCard>
-
-      {/* ── VERSION ── */}
-      <p
-        className="text-center text-[11px] pt-7 pb-3"
-        style={{ color: 'rgba(0,0,0,0.2)', fontFamily: FONT }}
-      >
-        Noor v1.0.0 · Made for your financial journey
-      </p>
 
       {/* ── MODALS ── */}
       <AnimatePresence>
@@ -957,11 +949,12 @@ export default function SettingsPage() {
               <div className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-4" style={{ background: 'rgba(239,68,68,0.1)' }}>
                 <div style={{ color: '#EF4444' }}>{Ico.warning}</div>
               </div>
-              <h3 className="text-[16px] font-semibold text-black mb-2" style={{ fontFamily: FONT }}>Delete Account?</h3>
-              <p className="text-[13px]" style={{ color: 'rgba(0,0,0,0.45)', fontFamily: FONT }}>
-                This permanently deletes all your data — saved preferences, chat history, and survey responses.{' '}
-                <strong style={{ color: '#000' }}>This cannot be undone.</strong>
-              </p>
+              <h3 className="text-[16px] font-semibold text-black mb-2" style={{ fontFamily: FONT }}>{REAUTH_UI.deleteTitle}</h3>
+              {REAUTH_UI.deleteBody.map((paragraph) => (
+                <p key={paragraph} className="text-[13px] mt-2" style={{ color: 'rgba(0,0,0,0.45)', fontFamily: FONT }}>
+                  {paragraph}
+                </p>
+              ))}
             </div>
 
             <div className="space-y-4">
