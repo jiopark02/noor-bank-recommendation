@@ -64,6 +64,7 @@ import { getPlaidErrorCode } from "@/lib/plaidErrorRedaction";
 import {
   analyzeCashFlow,
   EngineInputError,
+  type CardInterest,
   type CfInput,
   type CfResult,
   type ReasonCode,
@@ -1948,14 +1949,22 @@ export function nextActionOf(answer: unknown): ScreenNextAction | null {
 // ---- insights -----------------------------------------------------------------
 
 /**
- * The engine's reasons for leaving a value out, folded into the app's three
- * (InsightMissing). Keyed by every reason the package declares, so a reason
- * it adds or drops fails to compile here, plus "no_income", which the engine
- * gives for its monthly averages without declaring it. Reasons the insights
- * never meet are folded into data_problem like any other. Read through
- * foldEngineReason only.
+ * Every reason the engine can give for leaving a value out: the reason codes
+ * the package declares, the reason its card interest entries carry, and
+ * "no_income", which the engine gives for its monthly averages. A package
+ * may declare one of the last two among its reason codes or not; the union
+ * is the same either way.
  */
-export const ENGINE_REASON_FOLD: Readonly<Record<ReasonCode | "no_income", InsightMissing>> = {
+type EngineReason = ReasonCode | NonNullable<CardInterest["reason"]> | "no_income";
+
+/**
+ * The engine's reasons for leaving a value out, folded into the app's three
+ * (InsightMissing). Keyed by every EngineReason, so a reason the package
+ * adds or drops fails to compile here. Reasons the insights never meet are
+ * folded into data_problem like any other. Read through foldEngineReason
+ * only.
+ */
+export const ENGINE_REASON_FOLD: Readonly<Record<EngineReason, InsightMissing>> = {
   insufficient_history: "not_enough_history",
   card_interest_history_short: "not_enough_history",
   history_incomplete: "data_problem",
@@ -2004,7 +2013,7 @@ const LOGGED_REASON = /^[a-z_]{1,64}$/;
  */
 export function foldEngineReason(reason: unknown): InsightMissing {
   if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(ENGINE_REASON_FOLD, reason)) {
-    return ENGINE_REASON_FOLD[reason as ReasonCode | "no_income"];
+    return ENGINE_REASON_FOLD[reason as EngineReason];
   }
   const code = typeof reason === "string" && LOGGED_REASON.test(reason) ? reason : "other";
   console.warn(`[finance-engine] reason=${code} unfolded`);
