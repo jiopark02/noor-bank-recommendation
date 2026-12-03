@@ -1274,7 +1274,7 @@ export const NO_CASH_ACCOUNT_HINT = "Link a checking account to see your cash ba
 /**
  * Why a safe-to-spend figure is not shown, or null when it is.
  *   banks_not_read     - a connection was not read
- *   no_cash_account    - no cash account, or none with a balance
+ *   no_cash_account    - no cash account is linked
  *   balance_unknown    - a balance is missing or has not updated recently
  *   recurring_unknown  - recurring charges could not be read or are unknown
  *   history_incomplete - the transaction history is not complete yet
@@ -1306,7 +1306,6 @@ export function safeToSpendHiddenReason(
   }
   switch (s.reason) {
     case "no_cash_account":
-    case "no_spendable_balance":
       return "no_cash_account";
     case "null_balance":
     case "stale_balance":

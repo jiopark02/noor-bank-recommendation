@@ -535,7 +535,6 @@ describe("why safe-to-spend is not shown", () => {
   it("each unavailable reason maps to its explanation", () => {
     const cases: Array<[string, string]> = [
       ["no_cash_account", "no_cash_account"],
-      ["no_spendable_balance", "no_cash_account"],
       ["null_balance", "balance_unknown"],
       ["stale_balance", "balance_unknown"],
       ["recurring_unavailable", "recurring_unknown"],
