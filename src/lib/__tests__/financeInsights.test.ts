@@ -193,6 +193,7 @@ const DATES: EngineInputDates = {
   nowIso: "2026-11-11T12:00:00.000Z",
   today: TODAY,
   dateBasis: "user_time_zone",
+  timeZone: "UTC",
   readWindow: bankWindow(TODAY, 397),
   period: bankWindow(TODAY, 90),
 };

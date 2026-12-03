@@ -131,12 +131,13 @@ export interface BankConnectionStatus {
 
 /**
  * A connection as the finance summary sends it: its status, plus when the
- * bank last sent its transactions. `lastSuccessfulUpdate` is the value the
- * engine was given, after the engine contract (an instant with seconds and a
- * zone of "Z" or ±hh:mm), and null when the bank sent none, the Item read
- * failed, the value did not pass the contract, or the connection was not
- * read. Only the summary route builds this; every other reader of a bank read
- * gets the status alone.
+ * bank last sent its transactions. `lastSuccessfulUpdate` is the value as the
+ * bank wrote it, once it has passed the engine contract (an instant with
+ * seconds and a zone of "Z" or ±hh:mm), and null when the bank sent none, the
+ * Item read failed, the value did not pass the contract, or the connection
+ * was not read. The engine may be given the same instant written in the
+ * user's zone (toPackageInput); that form is not sent. Only the summary route
+ * builds this; every other reader of a bank read gets the status alone.
  */
 export type SummaryConnection = BankConnectionStatus & { lastSuccessfulUpdate: string | null };
 
@@ -367,11 +368,16 @@ function originSuffix(opts: BankReadOptions): string {
 
 // ---- dates --------------------------------------------------------------------
 
+/**
+ * The time zone "today" was taken in: none when it is the UTC date, else the
+ * zone's name as the platform resolved it (never the value the client sent).
+ */
+export type TodayBasis =
+  | { dateBasis: Extract<DateBasis, "utc">; timeZone: null }
+  | { dateBasis: Extract<DateBasis, "user_time_zone">; timeZone: string };
+
 /** What the request said about the user's calendar, as far as it could be used. */
-export interface UserToday {
-  today: string;
-  dateBasis: DateBasis;
-}
+export type UserToday = { today: string } & TodayBasis;
 
 // Characters an IANA zone name (or Etc/GMT±n) can contain. Anything else is
 // refused before the platform sees it.
@@ -379,7 +385,7 @@ const TIME_ZONE_PATTERN = /^[A-Za-z0-9_+\-/]+$/;
 const TIME_ZONE_MAX_LENGTH = 64;
 
 function utcToday(now: Date): UserToday {
-  return { today: now.toISOString().slice(0, 10), dateBasis: "utc" };
+  return { today: now.toISOString().slice(0, 10), dateBasis: "utc", timeZone: null };
 }
 
 /**
@@ -392,8 +398,10 @@ function utcToday(now: Date): UserToday {
  * valid aliases would be refused. An accepted value is normalized through
  * resolvedOptions(), and the date is taken in the normalized zone.
  *
- * Anything else falls back to the UTC date with dateBasis "utc". The value is
- * never returned, logged or stored.
+ * Anything else falls back to the UTC date with dateBasis "utc". The value the
+ * client sent is never returned, logged or stored. The normalized zone is
+ * returned for one use only: writing the instants of the engine's input in
+ * that zone (toPackageInput). It is not logged, sent or stored either.
  */
 export function resolveToday(raw: unknown, now: Date): UserToday {
   if (
@@ -422,7 +430,7 @@ export function resolveToday(raw: unknown, now: Date): UserToday {
     }
     const today = `${year}-${month}-${day}`;
     if (!isIsoDate(today)) return utcToday(now);
-    return { today, dateBasis: "user_time_zone" };
+    return { today, dateBasis: "user_time_zone", timeZone: zone };
   } catch {
     return utcToday(now);
   }
@@ -1163,6 +1171,83 @@ export function isEngineInstant(value: unknown): value is string {
   return true;
 }
 
+/** Reads the calendar date and clock time of an instant in one time zone. */
+type ZoneClock = (epochMs: number) => Record<string, string>;
+
+function zoneClock(timeZone: string): ZoneClock {
+  const format = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  return (epochMs) => {
+    const out: Record<string, string> = {};
+    const parts = format.formatToParts(new Date(epochMs));
+    for (let i = 0; i < parts.length; i++) out[parts[i].type] = parts[i].value;
+    return out;
+  };
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function instantWithClock(value: string, clock: ZoneClock): string | null {
+  if (!isEngineInstant(value)) return null;
+  const m = ENGINE_INSTANT.exec(value) as RegExpExecArray;
+  const [year, month, day] = m[1].split("-").map(Number);
+  const zone = m[6];
+  const offsetMinutes =
+    zone === "Z"
+      ? 0
+      : (zone[0] === "-" ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4, 6)));
+  // Whole seconds of the instant; the fraction is carried over as written.
+  const epochMs =
+    Date.UTC(year, month - 1, day, Number(m[2]), Number(m[3]), Number(m[4])) - offsetMinutes * 60000;
+  const p = clock(epochMs);
+  const localMs = Date.UTC(
+    Number(p.year),
+    Number(p.month) - 1,
+    Number(p.day),
+    Number(p.hour),
+    Number(p.minute),
+    Number(p.second)
+  );
+  const shift = (localMs - epochMs) / 60000;
+  if (!Number.isInteger(shift) || Math.abs(shift) >= 24 * 60) return null;
+  const abs = Math.abs(shift);
+  const written =
+    `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}${m[5] ?? ""}` +
+    `${shift < 0 ? "-" : "+"}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+  return isEngineInstant(written) ? written : null;
+}
+
+/**
+ * The same instant written in `timeZone`: that zone's calendar date and clock
+ * time at the instant, the fraction of a second exactly as written, and the
+ * zone's offset at that instant (not today's, so a value from the other side
+ * of a daylight saving change keeps its own date). The engine reads the date
+ * of an instant from its text, so this makes that date the user's.
+ *
+ * Null when the value is not an instant the engine accepts, when the zone is
+ * one the platform refuses, or when the result would not be one the engine
+ * accepts (a date past the last it takes, say).
+ */
+export function instantInZone(value: string, timeZone: string): string | null {
+  let clock: ZoneClock;
+  try {
+    clock = zoneClock(timeZone);
+  } catch {
+    return null;
+  }
+  return instantWithClock(value, clock);
+}
+
 function nullableCents(value: number | null): number | null {
   return value === null || isCents(value) ? value : null;
 }
@@ -1607,15 +1692,52 @@ export function displayTransactions(read: BankRead, window: BankWindow): Display
   return out;
 }
 
-/** The request-wide dates an engine input is built from, all from one `today`. */
-export interface EngineInputDates {
+/**
+ * The request-wide dates an engine input is built from, all from one `today`,
+ * and the zone it was taken in (TodayBasis), which the instants of the input
+ * are written in.
+ */
+export type EngineInputDates = {
   nowIso: string;
   today: string;
-  dateBasis: DateBasis;
   /** The window the transactions were read over. */
   readWindow: BankWindow;
   /** The cash-flow period, inside readWindow. */
   period: BankWindow;
+} & TodayBasis;
+
+/**
+ * Writes each instant of the engine input in the zone `today` was taken in
+ * (instantInZone), so the date the engine reads from an instant is on the
+ * same calendar as `today`. With today taken in UTC the instants are given as
+ * the bank wrote them. A value that cannot be written in the zone is given as
+ * null, and the number of them is logged as one line with no value in it.
+ */
+function engineInstantWriter(dates: EngineInputDates): {
+  write: (value: string | null) => string | null;
+  finish: () => void;
+} {
+  if (dates.dateBasis !== "user_time_zone" || typeof dates.timeZone !== "string") {
+    return { write: (value) => value, finish: () => {} };
+  }
+  let clock: ZoneClock | null;
+  try {
+    clock = zoneClock(dates.timeZone);
+  } catch {
+    clock = null;
+  }
+  let nulled = 0;
+  return {
+    write: (value) => {
+      if (value === null) return null;
+      const written = clock === null ? null : instantWithClock(value, clock);
+      if (written === null) nulled += 1;
+      return written;
+    },
+    finish: () => {
+      if (nulled > 0) console.warn(`[finance-engine] instant_rewrite_nulled=${nulled}`);
+    },
+  };
 }
 
 // ---- the cash-flow engine package ---------------------------------------------
@@ -1636,8 +1758,14 @@ export const ENGINE_PROFILE: UserProfile = {};
  */
 export const SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY: "hide" | "show" = "hide";
 
-/** The read as the engine package takes it: only the fields its contract names. */
+/**
+ * The read as the engine package takes it: only the fields its contract
+ * names, with each account's balanceAsOf and each connection's
+ * lastSuccessfulUpdate written in the zone today was taken in
+ * (engineInstantWriter). The read itself is not changed.
+ */
 export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput {
+  const instants = engineInstantWriter(dates);
   const stream = (s: EngineRecurringStream) => ({
     streamId: s.streamId,
     label: s.label,
@@ -1654,7 +1782,7 @@ export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput
     pfcDetailed: s.pfcDetailed,
     transactionIds: s.transactionIds.slice(),
   });
-  return {
+  const input: CfInput = {
     schemaVersion: ENGINE_INPUT_SCHEMA_VERSION,
     now: dates.nowIso,
     today: dates.today,
@@ -1670,14 +1798,14 @@ export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput
       availableCents: a.availableCents,
       limitCents: a.limitCents,
       currency: a.currency,
-      balanceAsOf: a.balanceAsOf,
+      balanceAsOf: instants.write(a.balanceAsOf),
       duplicateKey: a.duplicateKey,
       connectionKey: a.connectionKey,
     })),
     connections: read.engineConnections.map((c) => ({
       connectionKey: c.connectionKey,
       state: c.state,
-      lastSuccessfulUpdate: c.lastSuccessfulUpdate,
+      lastSuccessfulUpdate: instants.write(c.lastSuccessfulUpdate),
       recurringRead: c.recurringRead,
       transactionsTruncated: c.transactionsTruncated,
       earliestTransactionDate: c.earliestTransactionDate,
@@ -1707,6 +1835,8 @@ export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput
       incomeStreams: read.incomeStreams.map(stream),
     },
   };
+  instants.finish();
+  return input;
 }
 
 // Messages the engine refuses an input with, as fixed codes. Some messages

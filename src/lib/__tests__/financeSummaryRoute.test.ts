@@ -20,6 +20,8 @@ import type { NextRequest } from "next/server";
  *   - a connection's last update sent before the engine contract,
  *     or for a bank that was not read                               -> "sends each bank's last update …",
  *                                                                      "a bank needing re-login …"
+ *   - the instant written in the user's zone sent to the browser,
+ *     or not given to the engine in that zone                       -> "sends each bank's last update …"
  *   - a bank's last update taken from its neighbour (the pairing
  *     shifted by one, or another connection's value used)           -> "pairs each bank with its own …"
  *   - a summary computed when no bank was read                      -> nothing read
@@ -440,23 +442,34 @@ describe("POST /api/finance/summary — response", () => {
     expect(res.json.accounts.map((a: { accountId: string }) => a.accountId)).toEqual(["chk-1"]);
   });
 
-  it("sends each bank's last update as the engine was given it: an offset kept, a value the engine refuses as null", async () => {
-    state.connections = [conn(1), conn(2), conn(3)];
+  it("sends each bank's last update as the bank wrote it, gives the engine the same instant in the user's zone, and a value the engine refuses as null to both", async () => {
+    state.connections = [conn(1), conn(2), conn(3), conn(4)];
     state.lastUpdate = {
-      "item-1": "2026-11-10T18:30:00-08:00",
+      "item-1": "2026-11-11T03:00:00Z",
+      "item-2": "2026-11-10T21:30:00-05:00",
       // No seconds: the engine's instant needs them.
-      "item-2": "2026-11-11T03:00Z",
-      "item-3": "",
+      "item-3": "2026-11-11T03:00Z",
+      "item-4": "",
     };
-    const res = await post();
-    expect(res.status).toBe(200);
-    expect(
-      res.json.connections.map((c: { lastSuccessfulUpdate: unknown }) => c.lastSuccessfulUpdate)
-    ).toEqual(["2026-11-10T18:30:00-08:00", null, null]);
-    // The same values the engine was given, connection by connection.
-    expect(
-      state.engineInputs[0].connections.map((c: { lastSuccessfulUpdate: unknown }) => c.lastSuccessfulUpdate)
-    ).toEqual(["2026-11-10T18:30:00-08:00", null, null]);
+    const sent = ["2026-11-11T03:00:00Z", "2026-11-10T21:30:00-05:00", null, null];
+    const lastUpdates = (list: Array<{ lastSuccessfulUpdate: unknown }>) => list.map((c) => c.lastSuccessfulUpdate);
+
+    const zoned = await post({ timeZone: "America/Los_Angeles" });
+    expect(zoned.status).toBe(200);
+    expect(lastUpdates(zoned.json.connections)).toEqual(sent);
+    expect(lastUpdates(state.engineInputs[0].connections)).toEqual([
+      "2026-11-10T19:00:00-08:00",
+      "2026-11-10T18:30:00-08:00",
+      null,
+      null,
+    ]);
+
+    // Without a usable zone, the engine is given what the bank wrote.
+    state.engineInputs = [];
+    const plain = await post();
+    expect(plain.status).toBe(200);
+    expect(lastUpdates(plain.json.connections)).toEqual(sent);
+    expect(lastUpdates(state.engineInputs[0].connections)).toEqual(sent);
   });
 
   it("pairs each bank with its own last update when a bank in the middle was not read", async () => {
@@ -498,6 +511,7 @@ describe("POST /api/finance/summary — response", () => {
   it("counts dates from the user's today when the request names a usable time zone", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-11T05:00:00Z"));
+    vi.spyOn(console, "info").mockImplementation(() => {});
     const res = await post({ timeZone: "America/Los_Angeles" });
     expect(res.status).toBe(200);
     // One today for the read window, the cash-flow period and every date the
@@ -517,6 +531,12 @@ describe("POST /api/finance/summary — response", () => {
       .join("\n");
     expect(logged).toContain("[finance-summary] date_basis=user");
     expect(logged).not.toMatch(/Los_Angeles|America/);
+    // Nor on any other log level, nor in the answer.
+    for (const method of [console.info, console.warn, console.error]) {
+      const calls = (method as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+      expect(calls.map((c) => c.map(String).join(" ")).join("\n")).not.toMatch(/Los_Angeles|America/);
+    }
+    expect(res.text).not.toMatch(/Los_Angeles|America/);
   });
 
   it("falls back to the UTC date, and says so, for a missing or unusable time zone", async () => {

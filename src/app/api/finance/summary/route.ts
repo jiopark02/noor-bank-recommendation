@@ -93,9 +93,10 @@ export async function POST(request: NextRequest) {
     // Read the clock and decide "today" once: the read window, the cash-flow
     // period and every date the engine works out come from this one date.
     const now = new Date();
-    const { today, dateBasis } = resolveToday(auth.body.timeZone, now);
+    const userToday = resolveToday(auth.body.timeZone, now);
+    const { today } = userToday;
     console.log(
-      `[finance-summary] date_basis=${dateBasis === "user_time_zone" ? "user" : "utc_fallback"} ` +
+      `[finance-summary] date_basis=${userToday.dateBasis === "user_time_zone" ? "user" : "utc_fallback"} ` +
         `engine_pkg=${ENGINE_VERSION}`
     );
     const readWindow = bankWindow(today, READ_WINDOW_DAYS);
@@ -115,9 +116,8 @@ export async function POST(request: NextRequest) {
     // One engine run gives both the figures and the insights.
     const computed = anyRead
       ? runCashFlowEngineWithInsights(read, {
+          ...userToday,
           nowIso: now.toISOString(),
-          today,
-          dateBasis,
           readWindow,
           period,
         })
