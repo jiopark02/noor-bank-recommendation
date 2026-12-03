@@ -108,23 +108,17 @@ function SettingsCard({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Divider() {
-  return <div className="mx-4" style={{ height: '1px', background: 'rgba(0,0,0,0.05)' }} />;
-}
-
 interface RowProps {
   icon: React.ReactNode;
   label: string;
   description?: string;
-  value?: string;
   chevron?: boolean;
   danger?: boolean;
   onClick?: () => void;
-  right?: React.ReactNode;
   last?: boolean;
 }
 
-function SettingsRow({ icon, label, description, value, chevron, danger, onClick, right, last }: RowProps) {
+function SettingsRow({ icon, label, description, chevron, danger, onClick, last }: RowProps) {
   const inner = (
     <div className="flex items-center gap-3.5 px-4 py-3.5">
       <div
@@ -150,17 +144,6 @@ function SettingsRow({ icon, label, description, value, chevron, danger, onClick
           </div>
         )}
       </div>
-
-      {right && <div className="flex-shrink-0 ml-2">{right}</div>}
-
-      {value && !right && (
-        <span
-          className="text-[13px] flex-shrink-0 ml-2"
-          style={{ color: 'rgba(0,0,0,0.35)', fontFamily: FONT }}
-        >
-          {value}
-        </span>
-      )}
 
       {chevron && (
         <svg
@@ -203,11 +186,6 @@ const Ico = {
   download: (
     <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-    </svg>
-  ),
-  trash: (
-    <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
     </svg>
   ),
   clipboard: (
@@ -261,14 +239,12 @@ function Modal({ children, onClose }: { children: React.ReactNode; onClose: () =
 
 function ModalInput({
   label,
-  type = 'text',
   value,
   onChange,
   placeholder,
   autoFocus,
 }: {
   label: string;
-  type?: string;
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
@@ -283,7 +259,7 @@ function ModalInput({
         {label}
       </label>
       <input
-        type={type}
+        type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
