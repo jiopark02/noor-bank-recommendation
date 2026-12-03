@@ -25,7 +25,7 @@ import {
   householdMessage,
   isOk,
   memberKey,
-  memberLineText,
+  memberLineParts,
   readHouseholdData,
   type HouseholdBusyAction,
   type HouseholdData,
@@ -259,11 +259,17 @@ export default function HouseholdPage() {
       {data && (
         <>
           <div className="mx-4 mt-5 rounded-2xl p-5 bg-white" style={{ border: '1px solid rgba(0,0,0,0.07)' }}>
-            {data.members.map((member, i) => (
-              <div key={memberKey(data.members, i)} className="text-[14px] text-black py-1">
-                {memberLineText(member)}
-              </div>
-            ))}
+            {data.members.map((member, i) => {
+              const parts = memberLineParts(member);
+              return (
+                <div key={memberKey(data.members, i)} className="py-1">
+                  {parts.name !== null && <div className="text-[14px] text-black">{parts.name}</div>}
+                  <div className="text-[13px]" style={{ color: 'rgba(0,0,0,0.45)' }}>
+                    {parts.role}
+                  </div>
+                </div>
+              );
+            })}
             {others.length === 0 && (
               <p className="text-[13px] mt-2" style={{ color: 'rgba(0,0,0,0.45)' }}>
                 {HOUSEHOLD_UI.alone}
