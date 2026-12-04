@@ -27,7 +27,8 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
  *   a background or style on Noor's answers, or a speaker name read
  *     into the message with no separator                             -> S2
  *   the user's bubble without its ink background                     -> S2b
- *   a badge, subtitle or button in the header                        -> S3
+ *   a badge or button in the header, or the subtitle missing, moved
+ *     off the title, or out of the muted UI face                     -> S3
  *   more than four prompt rows, a prompt chip row in the dock, or the
  *     wordmark or the profile claim back                             -> S4
  *   the page or view going back through history (the router's or the
@@ -168,11 +169,11 @@ describe("S2 only the user's messages sit in a bubble", () => {
   });
 });
 
-describe("S3 the header is the title alone", () => {
+describe("S3 the header is the title and its subtitle", () => {
   it.each([
     ["empty", EMPTY],
     ["conversation", TALK],
-  ])("one h1, Noor AI, in the display face, no button (%s)", (_state, html) => {
+  ])("one h1, Noor AI, in the display face, the subtitle under it, no button (%s)", (_state, html) => {
     const h1s = html.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/g) ?? [];
     expect(h1s).toHaveLength(1);
     expect(h1s[0].replace(/<[^>]*>/g, "")).toBe("Noor AI");
@@ -181,7 +182,13 @@ describe("S3 the header is the title alone", () => {
     expect(headers).toHaveLength(1);
     expect(tags(headers[0], "button")).toHaveLength(0);
     expect(headers[0]).toContain(h1s[0]);
-    expect(html).not.toContain("AI assistant");
+    const subtitle = /<\/h1>\s*(<p\b[^>]*>)([^<]*)<\/p>/.exec(headers[0]);
+    expect(subtitle?.[2]).toBe("AI assistant");
+    const subtitleClass = classOf(subtitle?.[1] ?? "");
+    expect(subtitleClass).toMatch(/(^|\s)font-ui(\s|$)/);
+    expect(subtitleClass).toMatch(/(^|\s)text-ui-muted(\s|$)/);
+    expect(subtitleClass).toMatch(/(^|\s)text-\[1[34]px\](\s|$)/);
+    expect(html.split("AI assistant")).toHaveLength(2);
     expect(html).not.toContain("Foundations");
     expect(html).not.toContain('aria-label="Back"');
   });

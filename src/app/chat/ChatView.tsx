@@ -94,8 +94,9 @@ function formatContent(content: string): React.ReactNode {
 export function ChatHeader() {
   return (
     <header className="fixed top-0 inset-x-0 z-30 h-16 bg-white border-b border-ui-line">
-      <div className={`${CHAT_COLUMN_WIDTH} mx-auto h-full px-[22px] flex items-center`}>
-        <h1 className="font-display text-[30px] text-ui-ink">Noor AI</h1>
+      <div className={`${CHAT_COLUMN_WIDTH} mx-auto h-full px-[22px] flex flex-col justify-center`}>
+        <h1 className="font-display text-[30px] leading-none text-ui-ink">Noor AI</h1>
+        <p className="mt-1 font-ui text-[13px] leading-tight text-ui-muted">AI assistant</p>
       </div>
     </header>
   );
