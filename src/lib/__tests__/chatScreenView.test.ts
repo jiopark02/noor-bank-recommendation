@@ -226,7 +226,7 @@ describe("S6 every control is at least 44px tall", () => {
     ["empty", EMPTY],
     ["conversation", TALK],
   ])("buttons and inputs (%s)", (_state, html) => {
-    const controls = [...tags(html, "button"), ...tags(html, "input")];
+    const controls = [...tags(html, "button"), ...tags(html, "input"), ...tags(html, "textarea")];
     expect(controls.length).toBeGreaterThan(0);
     for (const tag of controls) {
       expect(classOf(tag)).toMatch(/(^|\s)(min-h-\[44px\]|h-11)(\s|$)/);
@@ -366,7 +366,7 @@ describe("S11 the messages area clears the whole dock", () => {
     const dock = elementWith(EMPTY, "data-chat-dock");
     const row = openingTag(/<form\b[\s\S]*$/.exec(dock)?.[0] ?? "");
     const topPadding = Number(/(?:^|\s)pt-(\d+)(?:\s|$)/.exec(classOf(row))?.[1] ?? NaN) * 4;
-    const input = tags(dock, "input")[0] ?? "";
+    const input = [...tags(dock, "input"), ...tags(dock, "textarea")][0] ?? "";
     const inputHeight = Number(/min-h-\[(\d+)px\]/.exec(classOf(input))?.[1] ?? NaN);
     expect(topPadding).toBe(12);
     expect(inputHeight).toBe(44);
@@ -436,7 +436,7 @@ describe("S12 only the message input is 16px", () => {
     ["empty", EMPTY],
     ["conversation", TALK],
   ])("%s", (_state, html) => {
-    const inputs = tags(html, "input");
+    const inputs = [...tags(html, "input"), ...tags(html, "textarea")];
     expect(inputs).toHaveLength(1);
     expect(classOf(inputs[0])).toMatch(/(^|\s)text-\[16px\](\s|$)/);
     const sixteen = (html.match(/<\w+\b[^>]*\btext-\[16px\][^>]*>/g) ?? []);

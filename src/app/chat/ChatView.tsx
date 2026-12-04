@@ -1,8 +1,14 @@
 "use client";
 
-import React, { useState, type Ref } from "react";
+import React, { useCallback, useEffect, useRef, useState, type Ref } from "react";
 import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
 import { parseAnswerBlocks } from "@/lib/chatAnswerBlocks";
+import {
+  composerHeight,
+  isAtConversationEnd,
+  remainingCharsNotice,
+  shouldSendOnKey,
+} from "@/lib/chatComposerKeys";
 import { renderInlineBold } from "@/lib/inlineBold";
 import { STARTER_PROMPT_LIMIT, type StarterPrompt } from "@/lib/chatStarterPrompts";
 
@@ -191,12 +197,35 @@ export function ChatErrorRow({ error }: { error: string | null }) {
 export function ChatComposer({
   disabled,
   onSend,
+  onGrow,
 }: {
   disabled: boolean;
   onSend: (text: string) => void;
+  // Told how many pixels the box has grown above its one-line height, so the
+  // conversation can keep its end clear of the taller dock.
+  onGrow?: (extraPx: number) => void;
 }) {
   const [draft, setDraft] = useState("");
+  const boxRef = useRef<HTMLTextAreaElement>(null);
   const canSend = draft.trim() !== "" && !disabled;
+  const remaining = remainingCharsNotice(draft.length);
+
+  // Fits the box to its text after every change, a send's clearing included.
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    box.style.height = "auto";
+    const height = composerHeight(box.scrollHeight);
+    box.style.height = `${height}px`;
+    box.style.overflowY = box.scrollHeight > height ? "auto" : "hidden";
+    onGrow?.(height - composerHeight(0));
+  }, [draft, onGrow]);
+
+  const send = () => {
+    if (!canSend) return;
+    onSend(draft);
+    setDraft("");
+  };
 
   return (
     <div
@@ -205,22 +234,46 @@ export function ChatComposer({
       style={{ paddingBottom: BOTTOM_NAV_CLEARANCE }}
     >
       <form
-        className={`${CHAT_COLUMN_WIDTH} mx-auto pt-3 px-[22px] flex items-center gap-2`}
+        className={`${CHAT_COLUMN_WIDTH} mx-auto pt-3 px-[22px] flex items-end gap-2`}
         onSubmit={(e) => {
           e.preventDefault();
-          if (!canSend) return;
-          onSend(draft);
-          setDraft("");
+          send();
         }}
       >
-        <input
-          type="text"
+        <textarea
+          ref={boxRef}
+          rows={1}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              !shouldSendOnKey({
+                key: e.key,
+                shiftKey: e.shiftKey,
+                isComposing: e.nativeEvent.isComposing,
+                keyCode: e.keyCode,
+              })
+            ) {
+              return;
+            }
+            // Enter never adds a line break, even when there is nothing to send.
+            e.preventDefault();
+            send();
+          }}
           placeholder="Ask about your money"
           aria-label="Message"
-          className={`flex-1 min-w-0 min-h-[44px] rounded-ui-sm bg-ui-surface px-3 text-[16px] text-ui-ink placeholder:text-ui-muted ${CHAT_FOCUS_RING}`}
+          aria-describedby={remaining === null ? undefined : "chat-remaining"}
+          className={`flex-1 min-w-0 min-h-[44px] resize-none rounded-ui-sm bg-ui-surface px-3 py-[10px] text-[16px] leading-6 text-ui-ink placeholder:text-ui-muted ${CHAT_FOCUS_RING}`}
         />
+        {remaining === null ? null : (
+          <span
+            id="chat-remaining"
+            className="flex-none self-center text-[12px] text-ui-muted"
+          >
+            {remaining}
+            <span className="sr-only"> characters left</span>
+          </span>
+        )}
         <button
           type="submit"
           aria-label="Send"
@@ -263,13 +316,42 @@ export function ChatScreen({
   onSend,
   endRef,
 }: ChatScreenProps) {
+  // Pixels the message box has grown above one line; the messages area adds
+  // them to its clearance so the end of the conversation stays above the dock.
+  const [dockGrowth, setDockGrowth] = useState(0);
+  const growthRef = useRef(0);
+  // Whether the reader was at the end of the conversation when the box last
+  // changed height, read before the padding changes the page's height.
+  const followEndRef = useRef(false);
+  const handleGrow = useCallback((extraPx: number) => {
+    if (extraPx === growthRef.current) return;
+    growthRef.current = extraPx;
+    followEndRef.current = isAtConversationEnd(
+      window.scrollY,
+      window.innerHeight,
+      document.documentElement.scrollHeight
+    );
+    setDockGrowth(extraPx);
+  }, []);
+  // A reader at the end stays at the end; one reading higher up keeps their
+  // place, since padding added below the conversation does not move it.
+  useEffect(() => {
+    if (!followEndRef.current) return;
+    followEndRef.current = false;
+    window.scrollTo({ top: document.documentElement.scrollHeight });
+  }, [dockGrowth]);
+  const bottomPadding =
+    dockGrowth > 0
+      ? `calc(${CHAT_DOCK_ROW_REM + CHAT_MESSAGES_GAP_REM}rem + ${dockGrowth}px + ${BOTTOM_NAV_CLEARANCE})`
+      : CHAT_MESSAGES_BOTTOM_PADDING;
+
   return (
     <>
       <ChatHeader />
       <main
         data-chat-messages=""
         className="pt-16"
-        style={{ paddingBottom: CHAT_MESSAGES_BOTTOM_PADDING }}
+        style={{ paddingBottom: bottomPadding }}
       >
         <div className={`${CHAT_COLUMN_WIDTH} mx-auto px-[22px]`}>
           {messages.length === 0 ? (
@@ -289,7 +371,7 @@ export function ChatScreen({
           <div ref={endRef} />
         </div>
       </main>
-      <ChatComposer disabled={isLoading} onSend={onSend} />
+      <ChatComposer disabled={isLoading} onSend={onSend} onGrow={handleGrow} />
     </>
   );
 }
