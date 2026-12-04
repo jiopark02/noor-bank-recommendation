@@ -7,6 +7,7 @@ import {
   composerHeight,
   isAtConversationEnd,
   remainingCharsNotice,
+  shouldSendOnEnter,
   shouldSendOnKey,
 } from "../chatComposerKeys";
 import { CHAT_MAX_LAST_USER_MESSAGE_CHARS } from "../chatInputLimits";
@@ -33,6 +34,23 @@ describe("shouldSendOnKey", () => {
   it("other keys do not send", () => {
     expect(shouldSendOnKey({ ...ENTER, key: "a", keyCode: 65 })).toBe(false);
     expect(shouldSendOnKey({ ...ENTER, key: "c", keyCode: 67 })).toBe(false);
+  });
+});
+
+describe("shouldSendOnEnter", () => {
+  it("on a touch screen Enter does not send; its line break stays", () => {
+    expect(shouldSendOnEnter(ENTER, false)).toBe(false);
+  });
+
+  it("on a touch screen Shift+Enter does not send either", () => {
+    expect(shouldSendOnEnter({ ...ENTER, shiftKey: true }, false)).toBe(false);
+  });
+
+  it("on a mouse or trackpad Enter sends, Shift+Enter and composing do not", () => {
+    expect(shouldSendOnEnter(ENTER, true)).toBe(true);
+    expect(shouldSendOnEnter({ ...ENTER, shiftKey: true }, true)).toBe(false);
+    expect(shouldSendOnEnter({ ...ENTER, isComposing: true }, true)).toBe(false);
+    expect(shouldSendOnEnter({ ...ENTER, keyCode: 229 }, true)).toBe(false);
   });
 });
 

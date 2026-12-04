@@ -15,6 +15,15 @@ export function shouldFocusOnOpen(pointerIsFine: boolean): boolean {
   return pointerIsFine;
 }
 
+/**
+ * What the box does with focus once a message is sent. On a fine pointer it
+ * keeps focus for the next message. On any other pointer it lets focus go,
+ * which lowers the on-screen keyboard so the answer is in view.
+ */
+export function focusAfterSend(pointerIsFine: boolean): "keep" | "blur" {
+  return pointerIsFine ? "keep" : "blur";
+}
+
 export interface FocusedElementShape {
   tagName: string;
   isContentEditable: boolean;

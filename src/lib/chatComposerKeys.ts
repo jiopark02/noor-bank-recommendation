@@ -29,6 +29,16 @@ export function shouldSendOnKey(event: ComposerKey): boolean {
   );
 }
 
+/**
+ * The box's Enter rule for the device in hand. On a mouse or trackpad
+ * (FINE_POINTER_QUERY matches) it is shouldSendOnKey. On any other pointer,
+ * such as a touch screen, Enter never sends: the key keeps its default line
+ * break and the message goes only through the send button.
+ */
+export function shouldSendOnEnter(event: ComposerKey, pointerIsFine: boolean): boolean {
+  return pointerIsFine && shouldSendOnKey(event);
+}
+
 // The count of characters left is shown once this many or fewer remain.
 export const CHAT_REMAINING_NOTICE_AT = 500;
 

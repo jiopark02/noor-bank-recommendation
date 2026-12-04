@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   FINE_POINTER_QUERY,
+  focusAfterSend,
   isEditableElement,
   shouldFocusOnOpen,
   shouldMoveTypingToBox,
@@ -18,6 +19,16 @@ describe("shouldFocusOnOpen", () => {
     expect(FINE_POINTER_QUERY).toBe("(pointer: fine)");
     expect(shouldFocusOnOpen(true)).toBe(true);
     expect(shouldFocusOnOpen(false)).toBe(false);
+  });
+});
+
+describe("focusAfterSend", () => {
+  it("a mouse or trackpad keeps focus in the box", () => {
+    expect(focusAfterSend(true)).toBe("keep");
+  });
+
+  it("a touch screen lets focus go, so the keyboard comes down", () => {
+    expect(focusAfterSend(false)).toBe("blur");
   });
 });
 
@@ -79,5 +90,26 @@ describe("the message box wires the decisions", () => {
   it("focuses on open through the fine pointer query", () => {
     expect(view).toMatch(/matchMedia\(FINE_POINTER_QUERY\)/);
     expect(view).toMatch(/shouldFocusOnOpen\(/);
+  });
+
+  it("asks the pointer through that one query, and no other", () => {
+    expect(view.match(/matchMedia\(/g)).toHaveLength(1);
+    expect(view).not.toMatch(/\(pointer:|\(hover:|ontouchstart|maxTouchPoints/);
+  });
+
+  it("decides Enter and focus after a send by the pointer", () => {
+    expect(view).toMatch(/shouldSendOnEnter\(\s*\{[\s\S]*?\},\s*pointerIsFine\(\)\s*\)/);
+    expect(view).not.toMatch(/shouldSendOnKey\(/);
+    expect(view).toMatch(
+      /focusAfterSend\(pointerIsFine\(\)\) === "keep"\) boxRef\.current\?\.focus\(\);\s*else boxRef\.current\?\.blur\(\);/
+    );
+  });
+
+  it("prevents the default Enter only after the send decision", () => {
+    const onKeyDown = view.slice(view.indexOf("onKeyDown={(e) =>"));
+    const decision = onKeyDown.indexOf("shouldSendOnEnter(");
+    const prevent = onKeyDown.indexOf("e.preventDefault()");
+    expect(decision).toBeGreaterThan(-1);
+    expect(prevent).toBeGreaterThan(decision);
   });
 });

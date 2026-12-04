@@ -7,10 +7,11 @@ import {
   composerHeight,
   isAtConversationEnd,
   remainingCharsNotice,
-  shouldSendOnKey,
+  shouldSendOnEnter,
 } from "@/lib/chatComposerKeys";
 import {
   FINE_POINTER_QUERY,
+  focusAfterSend,
   shouldFocusOnOpen,
   shouldMoveTypingToBox,
 } from "@/lib/chatTypeToFocus";
@@ -62,6 +63,18 @@ export const CHAT_WRAP_ANYWHERE = "[overflow-wrap:anywhere]";
 // The keyboard focus ring every control on the chat screens uses.
 export const CHAT_FOCUS_RING =
   "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-ink";
+
+// True on a mouse or trackpad. Read at the moment of each decision (focus on
+// open, Enter, focus after a send), so a device that changes pointer while
+// the screen is open is answered for the pointer it has now. False where the
+// query cannot be asked.
+function pointerIsFine(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia(FINE_POINTER_QUERY).matches
+  );
+}
 
 // Noor's answer, one block per line (chatAnswerBlocks.ts decides the
 // shapes). Text stays React text; only a bold pair becomes an element.
@@ -231,10 +244,7 @@ export function ChatComposer({
   // character typed while no other field has focus moves focus to the box
   // first, so it lands there.
   useEffect(() => {
-    const pointerIsFine =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia(FINE_POINTER_QUERY).matches;
-    if (shouldFocusOnOpen(pointerIsFine)) boxRef.current?.focus();
+    if (shouldFocusOnOpen(pointerIsFine())) boxRef.current?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
       const focused = document.activeElement as HTMLElement | null;
@@ -249,8 +259,11 @@ export function ChatComposer({
     if (!canSend) return;
     onSend(draft);
     setDraft("");
-    // The box keeps focus for the next message.
-    boxRef.current?.focus();
+    // On a mouse or trackpad the box keeps focus for the next message; on a
+    // touch screen it lets focus go, so the keyboard comes down and the
+    // answer is in view.
+    if (focusAfterSend(pointerIsFine()) === "keep") boxRef.current?.focus();
+    else boxRef.current?.blur();
   };
 
   return (
@@ -272,17 +285,22 @@ export function ChatComposer({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
+            // On a touch screen Enter is left alone and adds a line break.
             if (
-              !shouldSendOnKey({
-                key: e.key,
-                shiftKey: e.shiftKey,
-                isComposing: e.nativeEvent.isComposing,
-                keyCode: e.keyCode,
-              })
+              !shouldSendOnEnter(
+                {
+                  key: e.key,
+                  shiftKey: e.shiftKey,
+                  isComposing: e.nativeEvent.isComposing,
+                  keyCode: e.keyCode,
+                },
+                pointerIsFine()
+              )
             ) {
               return;
             }
-            // Enter never adds a line break, even when there is nothing to send.
+            // On a mouse or trackpad Enter never adds a line break, even when
+            // there is nothing to send.
             e.preventDefault();
             send();
           }}
@@ -304,8 +322,9 @@ export function ChatComposer({
           type="submit"
           aria-label="Send"
           disabled={!canSend}
-          // A press does not take focus from the box, so a touch keyboard
-          // stays up between messages.
+          // A press does not take focus from the box, on any pointer: the
+          // send decides where focus goes next (focusAfterSend), so the box
+          // is never left half-blurred by the press itself.
           onMouseDown={(e) => e.preventDefault()}
           className={`w-11 h-11 flex-none flex items-center justify-center rounded-ui-lg ${CHAT_FOCUS_RING} ${
             canSend ? "bg-ui-ink text-white" : "bg-ui-surface text-ui-muted"
