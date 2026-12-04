@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -5,7 +7,10 @@ import {
   CHAT_COMPOSER_MAX_HEIGHT_PX,
   CHAT_REMAINING_NOTICE_AT,
   composerHeight,
+  draftRemainingNotice,
+  draftSendLength,
   isAtConversationEnd,
+  isDraftSendable,
   remainingCharsNotice,
   shouldSendOnEnter,
   shouldSendOnKey,
@@ -68,6 +73,58 @@ describe("remainingCharsNotice", () => {
     expect(remainingCharsNotice(500, 1000)).toBe(500);
     expect(remainingCharsNotice(1000, 1000)).toBe(0);
     expect(remainingCharsNotice(1010, 1000)).toBe(-10);
+  });
+});
+
+describe("a draft measured as it will be sent", () => {
+  it("spaces and line breaks around the text do not count toward the limit", () => {
+    const padded = `a${" ".repeat(CHAT_MAX_LAST_USER_MESSAGE_CHARS)}\n\n`;
+    expect(draftSendLength(padded)).toBe(1);
+    expect(draftRemainingNotice(padded)).toBeNull();
+    expect(isDraftSendable(padded)).toBe(true);
+    expect(draftRemainingNotice(`  ${"a".repeat(600)}  `, 1000)).toBe(400);
+  });
+
+  it("spaces alone are not sendable", () => {
+    expect(isDraftSendable("   \n ")).toBe(false);
+    expect(isDraftSendable("")).toBe(false);
+  });
+
+  it("at the limit is sendable; one over is not, and the count goes below zero", () => {
+    const atLimit = "a".repeat(CHAT_MAX_LAST_USER_MESSAGE_CHARS);
+    expect(isDraftSendable(atLimit)).toBe(true);
+    expect(draftRemainingNotice(atLimit)).toBe(0);
+    expect(isDraftSendable(`${atLimit}a`)).toBe(false);
+    expect(draftRemainingNotice(`${atLimit}a`)).toBe(-1);
+  });
+});
+
+describe("the box refuses a draft over the limit", () => {
+  const view = readFileSync(
+    fileURLToPath(new URL("../../app/chat/ChatView.tsx", import.meta.url)),
+    "utf8"
+  );
+
+  it("decides send and the count from the trimmed draft and the shared limit", () => {
+    expect(view).toContain("const canSend = isDraftSendable(draft) && !disabled;");
+    expect(view).toContain("const remaining = draftRemainingNotice(draft);");
+    expect(view).not.toMatch(/draft\.length/);
+  });
+
+  it("the button and Enter both go through the check, which keeps the draft", () => {
+    expect(view).toContain("disabled={!canSend}");
+    const send = view.slice(view.indexOf("const send = () => {"));
+    expect(send.indexOf("if (!canSend) return;")).toBeGreaterThan(-1);
+    expect(send.indexOf("if (!canSend) return;")).toBeLessThan(send.indexOf('setDraft("")'));
+  });
+
+  it("the module uses the send path's limit, not its own", () => {
+    const keys = readFileSync(
+      fileURLToPath(new URL("../chatComposerKeys.ts", import.meta.url)),
+      "utf8"
+    );
+    expect(keys).toContain('import { CHAT_MAX_LAST_USER_MESSAGE_CHARS } from "@/lib/chatInputLimits";');
+    expect(keys).not.toMatch(/\b4000\b/);
   });
 });
 

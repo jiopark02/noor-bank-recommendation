@@ -5,8 +5,9 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
 import { parseAnswerBlocks } from "@/lib/chatAnswerBlocks";
 import {
   composerHeight,
+  draftRemainingNotice,
   isAtConversationEnd,
-  remainingCharsNotice,
+  isDraftSendable,
   shouldSendOnEnter,
 } from "@/lib/chatComposerKeys";
 import {
@@ -226,8 +227,10 @@ export function ChatComposer({
 }) {
   const [draft, setDraft] = useState("");
   const boxRef = useRef<HTMLTextAreaElement>(null);
-  const canSend = draft.trim() !== "" && !disabled;
-  const remaining = remainingCharsNotice(draft.length);
+  // Both measure the draft as the send path will: trimmed. A draft over the
+  // limit cannot be sent by the button or by Enter, and stays in the box.
+  const canSend = isDraftSendable(draft) && !disabled;
+  const remaining = draftRemainingNotice(draft);
 
   // Fits the box to its text after every change, a send's clearing included.
   useEffect(() => {
@@ -315,7 +318,9 @@ export function ChatComposer({
             className="flex-none self-center text-[12px] text-ui-muted"
           >
             {remaining}
-            <span className="sr-only"> characters left</span>
+            <span className="sr-only">
+              {remaining < 0 ? " characters, over the limit" : " characters left"}
+            </span>
           </span>
         )}
         <button

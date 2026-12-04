@@ -2,8 +2,9 @@ import { CHAT_MAX_LAST_USER_MESSAGE_CHARS } from "@/lib/chatInputLimits";
 
 /**
  * Decisions for the chat message box, kept apart from the screen so they can
- * be tested without a browser. Nothing here sends or limits a message: the
- * send path applies its own limit.
+ * be tested without a browser. Nothing here sends a message. The box refuses
+ * a draft longer than the send limit and keeps it, so it can be shortened;
+ * the send path still applies the same limit on its own.
  */
 
 export interface ComposerKey {
@@ -53,6 +54,36 @@ export function remainingCharsNotice(
 ): number | null {
   const remaining = limit - draftLength;
   return remaining <= CHAT_REMAINING_NOTICE_AT ? remaining : null;
+}
+
+/**
+ * The draft's length as the send path measures it: the send path trims the
+ * text before it checks the limit and sends it, so leading and trailing
+ * spaces and line breaks do not count.
+ */
+export function draftSendLength(draft: string): number {
+  return draft.trim().length;
+}
+
+/** remainingCharsNotice for a draft, measured as it will be sent. */
+export function draftRemainingNotice(
+  draft: string,
+  limit: number = CHAT_MAX_LAST_USER_MESSAGE_CHARS
+): number | null {
+  return remainingCharsNotice(draftSendLength(draft), limit);
+}
+
+/**
+ * True when the draft can be sent: something other than spaces, and no
+ * longer than the send limit as the send path measures it. A draft at the
+ * limit exactly is sendable; one character over is not.
+ */
+export function isDraftSendable(
+  draft: string,
+  limit: number = CHAT_MAX_LAST_USER_MESSAGE_CHARS
+): boolean {
+  const length = draftSendLength(draft);
+  return length > 0 && length <= limit;
 }
 
 // The box starts one line tall and grows to this many lines, then scrolls.
