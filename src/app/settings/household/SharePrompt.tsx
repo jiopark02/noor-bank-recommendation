@@ -20,8 +20,12 @@ import {
  * Asks once per bank connection and person whether to share that bank with
  * the other member of the household. It reads GET /api/household/sharing and
  * answers through PUT on the same path (src/lib/householdClient.ts), holds its
- * own state, and takes only refreshKey, which a screen changes to make it read
- * again (after a new bank is connected, say).
+ * own state, and takes refreshKey, which a screen changes to make it read
+ * again (after a new bank is connected, say), and `framed`. Every screen but
+ * the dashboard leaves `framed` out and gets the prompt's own frame (border,
+ * padding and the space under it); the dashboard's household card, which is
+ * already framed, passes false and the prompt draws its lines with no frame of
+ * its own. Nothing else differs between the two.
  *
  * It never holds up the screen it is on: while loading, when the load fails,
  * and when there is nothing to ask, it renders nothing but a notice. A refusal
@@ -36,7 +40,18 @@ import {
  * shows no amounts, writes nothing to browser storage and never signs anyone
  * out.
  */
-export default function SharePrompt({ refreshKey }: { refreshKey: number }) {
+/** The prompt's own frame, on every screen that does not frame it already. */
+const PROMPT_FRAMED = "w-full mb-4 font-ui rounded-ui-lg border border-ui-line p-4";
+/** Inside a frame drawn by the screen: no border, padding or space under it. */
+const PROMPT_UNFRAMED = "w-full font-ui";
+
+export default function SharePrompt({
+  refreshKey,
+  framed = true,
+}: {
+  refreshKey: number;
+  framed?: boolean;
+}) {
   const [data, setData] = useState<SharingData | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<ShareNotice | null>(null);
@@ -83,7 +98,7 @@ export default function SharePrompt({ refreshKey }: { refreshKey: number }) {
   };
 
   return (
-    <div className="w-full mb-4 font-ui rounded-ui-lg border border-ui-line p-4">
+    <div className={framed ? PROMPT_FRAMED : PROMPT_UNFRAMED}>
       {lines.alone && (
         <NoticeLine className={view.kind === "ask" ? "mb-3" : ""}>{lines.alone}</NoticeLine>
       )}

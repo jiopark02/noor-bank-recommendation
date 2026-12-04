@@ -30,6 +30,15 @@ import { BANK_SCREEN_FETCH_TIMEOUT_MS } from "../screenFetchTimeout";
  *   the card fetching on its own, writing browser storage, or signing out    -> T-D2
  *   the card not loading through loadHouseholdCard                           -> T-D2
  *   the card's time limit removed, or the request not aborted at the limit   -> T-D3
+ *   SharePrompt mounted in the card without framed={false}, its frame
+ *     classes on any other screen changed, its unframed root given a border,
+ *     padding, margin, radius or background, or framed used for anything
+ *     but the root's class                                                    -> T-D4
+ *   the frame's [&>div:empty]:hidden dropped, a wrapper given anything but
+ *     its one component (so it is never empty), SharePrompt or SharedAccounts
+ *     drawing an element instead of null when it has nothing, or Tailwind
+ *     below the version that builds the arbitrary variant, or the dashboard
+ *     left out of its content paths                                          -> T-D5
  */
 
 function read(relativePath: string): string {
@@ -188,7 +197,7 @@ describe("T9: the household row", () => {
   it("the card keeps its load and its two parts, and draws no pill or middle dot", () => {
     const CARD = code(read("../../app/dashboard/HouseholdCard.tsx"));
     expect(CARD.split("loadHouseholdCard(").length - 1).toBe(1);
-    expect(CARD.split("<SharePrompt refreshKey={0} />").length - 1).toBe(1);
+    expect(CARD.split("<SharePrompt refreshKey={0} framed={false} />").length - 1).toBe(1);
     expect(CARD.split("<SharedAccounts />").length - 1).toBe(1);
     expect(CARD.match(/\{!view\.showInviteLink && \(/g) ?? []).toHaveLength(2);
     expect(CARD).toContain("const row = householdRowView(view);");
@@ -234,6 +243,64 @@ describe("dashboard household card: separate from the page", () => {
     expect(CARD).not.toMatch(/router|clearLocalAuthState|signOut|runSignOut|\/login/);
     expect(CARD).not.toMatch(/getSupabaseBearerHeaders|getSessionSafe/);
     expect(CARD).not.toMatch(/formatCents|Cents|\$\{?amount/i);
+  });
+});
+
+describe("dashboard household card: the share prompt inside the frame", () => {
+  const CARD = code(read("../../app/dashboard/HouseholdCard.tsx"));
+  const PROMPT = code(read("../../app/settings/household/SharePrompt.tsx"));
+  const constant = (name: string) => {
+    const m = new RegExp(`const ${name} = "([^"]*)";`).exec(PROMPT);
+    if (!m) throw new Error(`SharePrompt.tsx: could not read ${name}`);
+    return m[1];
+  };
+
+  it("T-D4 the card mounts the prompt with framed={false}; every other screen keeps the prompt's own frame", () => {
+    expect(CARD.split("<SharePrompt ").length - 1).toBe(1);
+    expect(CARD).toContain("<SharePrompt refreshKey={0} framed={false} />");
+    // The frame other screens get is the one the prompt had before.
+    expect(constant("PROMPT_FRAMED")).toBe("w-full mb-4 font-ui rounded-ui-lg border border-ui-line p-4");
+    expect(PROMPT.replace(/\s+/g, " ")).toContain("framed = true, }");
+    // No other screen passes framed, so each gets the default.
+    for (const path of ["../../app/money/page.tsx", "../../app/settings/household/accept/page.tsx"]) {
+      const source = code(read(path));
+      expect(source.split("<SharePrompt ").length - 1, path).toBe(1);
+      expect(source, path).not.toMatch(/<SharePrompt [^>]*framed/);
+    }
+  });
+
+  it("T-D4 unframed, the root has no border, padding, margin, radius or background, and framed decides nothing else", () => {
+    const unframed = constant("PROMPT_UNFRAMED").split(/\s+/);
+    for (const c of unframed) expect(c).not.toMatch(/^(?:border|p[xytrbl]?-|m[xytrbl]?-|rounded|bg-)/);
+    expect(unframed).toContain("font-ui");
+    expect(PROMPT).toContain("<div className={framed ? PROMPT_FRAMED : PROMPT_UNFRAMED}>");
+    // framed: the parameter, its type, and the one root class choice.
+    expect(PROMPT.match(/\bframed\b/g) ?? []).toHaveLength(3);
+  });
+
+  it("T-D5 a part that renders nothing leaves no space: its wrapper is empty and the frame hides it", () => {
+    const root = /return \(\s*<div className="([^"]*)">/.exec(CARD);
+    expect(root).not.toBeNull();
+    expect((root as RegExpExecArray)[1].split(/\s+/)).toContain("[&>div:empty]:hidden");
+    // Each wrapper holds its one component and nothing else, so it is empty
+    // exactly when the component rendered nothing.
+    for (const child of ["<SharePrompt refreshKey={0} framed={false} />", "<SharedAccounts />"]) {
+      expect(CARD).toMatch(new RegExp(`<div className="mt-4">\\s*${child.replace(/[{}()[\]/]/g, "\\$&")}\\s*</div>`));
+    }
+    expect(PROMPT).toContain('if (view.kind === "none" && lines.alone === null) return null;');
+    const LIST = code(read("../../app/dashboard/SharedAccounts.tsx"));
+    expect(LIST).toContain('if (view.kind === "loading" || view.kind === "nothing") return null;');
+  });
+
+  it("T-D5 the Tailwind build makes the arbitrary variant and reads the dashboard", () => {
+    const pkg = JSON.parse(read("../../../package.json")) as { devDependencies?: Record<string, string>; dependencies?: Record<string, string> };
+    const range = pkg.devDependencies?.tailwindcss ?? pkg.dependencies?.tailwindcss ?? "";
+    const m = /(\d+)\.(\d+)/.exec(range);
+    expect(m).not.toBeNull();
+    const [major, minor] = [Number((m as RegExpExecArray)[1]), Number((m as RegExpExecArray)[2])];
+    // Arbitrary variants such as [&>div:empty] arrived in Tailwind 3.1.
+    expect(major > 3 || (major === 3 && minor >= 1)).toBe(true);
+    expect(read("../../../tailwind.config.ts")).toContain("'./src/app/**/*.{js,ts,jsx,tsx,mdx}'");
   });
 });
 
