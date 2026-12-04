@@ -49,6 +49,7 @@ Spacing and touch
 - Money: Accounts, Cash flow, Spend, Debt. Lists live in Money; the overall shape lives in Plan. The same table never appears on two screens; a preview of up to three rows that links to the full list is allowed.
 - Plan: one page. One sentence, one small chart, plain-sentence indicators, one check-in button.
 - AI: the person's messages sit in black bubbles; NOOR's replies are plain text without a bubble.
+- AI: a message of the person's longer than six lines on screen shows its first six, with "Show more" at the foot of the bubble and "Show less" once open; it opens folded again after a reload. NOOR's replies are never folded.
 - AI replies show the bold pairs the model writes, as written. This is the only exception to the rule against bold inside a sentence.
 - Long words and web addresses wrap onto the next line; no screen scrolls sideways.
 - A breakdown is listed only if its parts add up to the total it explains.
