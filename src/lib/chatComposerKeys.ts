@@ -86,12 +86,25 @@ export function remainingCharsLabel(remaining: number): RemainingCharsLabel {
 }
 
 /**
- * The draft's length as the send path measures it: the send path trims the
- * text before it checks the limit and sends it, so leading and trailing
- * spaces and line breaks do not count.
+ * The text a draft is sent as: spaces and line breaks at its start and end
+ * are removed, and everything between them is kept as typed, blank lines
+ * included. The box sends this text, so the user's bubble, the request and
+ * the stored message all carry it, and the length check below measures it,
+ * so what is counted is what is sent. The user's bubble also draws a message
+ * through it, so one that reaches the screen with blank lines around it is
+ * drawn as it would have been sent.
+ */
+export function normalizeOutgoingMessage(draft: string): string {
+  return draft.trim();
+}
+
+/**
+ * The draft's length as it will be sent: the length of
+ * normalizeOutgoingMessage(draft), so leading and trailing spaces and line
+ * breaks do not count.
  */
 export function draftSendLength(draft: string): number {
-  return draft.trim().length;
+  return normalizeOutgoingMessage(draft).length;
 }
 
 /** remainingCharsNotice for a draft, measured as it will be sent. */
