@@ -1,9 +1,9 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import {
-  UserContext,
-  getContextualPrompts,
-  QUICK_PROMPTS,
-} from "@/lib/noorAIPrompt";
+  StarterPromptContext,
+  getStarterPrompts,
+  type StarterPrompt,
+} from "@/lib/chatStarterPrompts";
 import {
   buildBearerOnlyHeaders,
   buildJsonAuthorizedHeaders,
@@ -27,7 +27,7 @@ export interface ChatMessage {
 
 interface UseChatOptions {
   userId?: string | null;
-  userContext?: UserContext;
+  userContext?: StarterPromptContext;
   loadHistory?: boolean;
 }
 
@@ -35,10 +35,8 @@ interface UseChatReturn {
   messages: ChatMessage[];
   isLoading: boolean;
   error: string | null;
-  currentModel: string | null;
   sendMessage: (content: string) => Promise<void>;
-  clearMessages: () => void;
-  quickPrompts: Array<{ label: string; prompt: string }>;
+  quickPrompts: StarterPrompt[];
 }
 
 export function useChat({
@@ -49,7 +47,6 @@ export function useChat({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [currentModel, setCurrentModel] = useState<string | null>(null);
   const isSendingRef = useRef(false);
 
   const loadChatHistory = useCallback(async () => {
@@ -202,7 +199,6 @@ export function useChat({
           model: typeof data.model === "string" ? data.model : undefined,
         };
 
-        setCurrentModel(typeof data.model === "string" ? data.model : null);
         setMessages((prev) => [...prev, assistantMessage]);
       } catch (err) {
         setError(err instanceof Error ? err.message : "An error occurred");
@@ -248,23 +244,15 @@ export function useChat({
     [messages]
   );
 
-  const clearMessages = useCallback(() => {
-    setMessages([]);
-    setError(null);
-  }, []);
-
-  // Get contextual or default quick prompts
-  const quickPrompts = userContext
-    ? getContextualPrompts(userContext)
-    : QUICK_PROMPTS.slice(0, 4);
+  // The starter prompts the profile picks; getStarterPrompts falls back to the
+  // default list itself, and the screen limits how many are drawn.
+  const quickPrompts = getStarterPrompts(userContext);
 
   return {
     messages,
     isLoading,
     error,
-    currentModel,
     sendMessage,
-    clearMessages,
     quickPrompts,
   };
 }

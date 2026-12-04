@@ -1,0 +1,115 @@
+"use client";
+
+import { usePlanSummary } from "@/hooks/usePlanSummary";
+import {
+  CUSHION_BLOCK_TITLE,
+  FLOW_BLOCK_TITLE,
+  PLAN_LOAD_FAILED,
+  PLAN_NO_CONNECTION,
+  PLAN_TRY_AGAIN,
+  planScreen,
+} from "@/lib/planView";
+import { BalanceSide } from "./PlanCharts";
+
+/**
+ * The plan screen's figures. Mounted only after the page has confirmed the
+ * session. Every sentence comes from planScreen; this file only lays them out.
+ */
+export default function PlanContent() {
+  const { state, retry } = usePlanSummary();
+
+  if (state.kind === "loading") {
+    return (
+      <div className="flex justify-center py-12" role="status" aria-label="Loading">
+        <div className="w-6 h-6 border-2 border-ui-line border-t-ui-ink rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (state.kind === "none") {
+    return <p className="mt-6 font-ui text-[15px] text-ui-ink">{PLAN_NO_CONNECTION}</p>;
+  }
+
+  if (state.kind === "failed") {
+    return (
+      <div className="mt-6">
+        <p className="font-ui text-[15px] text-ui-ink">{PLAN_LOAD_FAILED}</p>
+        <button
+          type="button"
+          onClick={retry}
+          className="mt-4 w-full min-h-[44px] rounded-ui-lg bg-ui-ink text-white font-ui text-[15px]"
+        >
+          {PLAN_TRY_AGAIN}
+        </button>
+      </div>
+    );
+  }
+
+  const screen = planScreen(state, state.timeZone);
+  const { netWorth, indicators } = screen;
+
+  return (
+    <div className="font-ui">
+      {screen.asOf !== "" && <p className="mt-1 text-[13px] text-ui-muted">{screen.asOf}</p>}
+
+      {screen.topNote !== null && (
+        <p className="mt-6 rounded-ui-lg bg-ui-surface px-4 py-3 text-[14px] text-ui-ink">
+          {screen.topNote}
+        </p>
+      )}
+
+      <section className="mt-8">
+        {netWorth.kind === "total" && (
+          <>
+            <p className="font-display text-[24px] leading-snug text-ui-ink">{netWorth.sentence}</p>
+            {netWorth.own.kind === "side" && <BalanceSide side={netWorth.own.side} fill="own" />}
+            {netWorth.own.kind === "parts" && (
+              <dl className="mt-5">
+                {netWorth.own.parts.map((part) => (
+                  <div key={part.label} className="flex justify-between py-1 font-ui text-[14px]">
+                    <dt className="text-ui-muted">{part.label}</dt>
+                    <dd className="text-ui-ink ui-amount">{part.amount}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            {netWorth.owe !== null && <BalanceSide side={netWorth.owe} fill="owe" />}
+          </>
+        )}
+        {netWorth.kind === "lines" &&
+          netWorth.lines.map((line, i) => (
+            <p key={`${i}-${line}`} className="mt-2 text-[15px] text-ui-ink">
+              {line}
+            </p>
+          ))}
+        {netWorth.notCounted.map((line, i) => (
+          <p key={`${i}-${line}`} className="mt-2 text-[13px] text-ui-muted">
+            {line}
+          </p>
+        ))}
+      </section>
+
+      {indicators.flow.length > 0 && (
+        <section className="mt-10">
+          <h2 className="font-display text-[20px] text-ui-ink">{FLOW_BLOCK_TITLE}</h2>
+          {indicators.flow.map((line) => (
+            <p key={line} className="mt-2 text-[15px] text-ui-ink">
+              {line}
+            </p>
+          ))}
+        </section>
+      )}
+
+      {indicators.cushion.length > 0 && (
+        <section className="mt-10">
+          <h2 className="font-display text-[20px] text-ui-ink">{CUSHION_BLOCK_TITLE}</h2>
+          {indicators.cushion.map((line) => (
+            <p key={line} className="mt-2 text-[15px] text-ui-ink">
+              {line}
+            </p>
+          ))}
+        </section>
+      )}
+    </div>
+  );
+}

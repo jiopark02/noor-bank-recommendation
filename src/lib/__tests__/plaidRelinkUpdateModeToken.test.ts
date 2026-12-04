@@ -11,8 +11,12 @@ import type { NextRequest } from "next/server";
  *
  * Mutations that turn this file red:
  *   - `products` sent again on the update-mode request             -> "no products"
+ *   - `optional_products`, `required_if_supported_products` or
+ *     `additional_consented_products` on the update-mode request,
+ *     empty arrays included                                        -> "no optional, required-if-supported"
  *   - the stored (encrypted) value sent instead of the decrypted one -> "decrypted token"
  *   - client_user_id taken from anything but the verified user      -> "verified user"
+ *   - a redirect_uri field on the update-mode request again         -> "no redirect_uri"
  */
 
 const state = {
@@ -88,6 +92,15 @@ describe("relink — the update-mode link token request", () => {
     expect("products" in state.linkTokenCalls[0]).toBe(false);
   });
 
+  it("sends no optional, required-if-supported or additionally consented products", async () => {
+    const res = await post({ itemId: "item-1" });
+    expect(res.status).toBe(200);
+    expect(state.linkTokenCalls).toHaveLength(1);
+    expect("optional_products" in state.linkTokenCalls[0]).toBe(false);
+    expect("required_if_supported_products" in state.linkTokenCalls[0]).toBe(false);
+    expect("additional_consented_products" in state.linkTokenCalls[0]).toBe(false);
+  });
+
   it("sends the decrypted token, never the stored value", async () => {
     await post({ itemId: "item-1" });
     expect(state.linkTokenCalls[0].access_token).toBe("access-sandbox-plain");
@@ -96,5 +109,17 @@ describe("relink — the update-mode link token request", () => {
   it("names the verified user, never a user named in the body", async () => {
     await post({ itemId: "item-1", userId: "someone-else" });
     expect(state.linkTokenCalls[0].user).toEqual({ client_user_id: "user-1" });
+  });
+
+  it("sends no redirect_uri, whatever the environment holds", async () => {
+    process.env.PLAID_REDIRECT_URI = "https://noor.test/oauth-return";
+    try {
+      const res = await post({ itemId: "item-1" });
+      expect(res.status).toBe(200);
+      expect(state.linkTokenCalls).toHaveLength(1);
+      expect("redirect_uri" in state.linkTokenCalls[0]).toBe(false);
+    } finally {
+      delete process.env.PLAID_REDIRECT_URI;
+    }
   });
 });

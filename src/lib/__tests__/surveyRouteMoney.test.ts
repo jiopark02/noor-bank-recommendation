@@ -5,26 +5,22 @@ import { INVALID_MONTHLY_INCOME_MESSAGE } from "../surveyMoney";
 
 /**
  * POST /api/survey refuses a missing or invalid monthly amount before it
- * writes anything, on every write path: the email signup (before the Auth
- * user is created), the signed-in update of an existing survey row, and the
- * signed-in insert of a new one.
+ * writes anything, on both write paths: the signed-in update of an existing
+ * survey row and the signed-in insert of a new one. The signup step reads no
+ * amount (emailSignup.ts).
  *
  * HOW
- * Authentication, the admin client and the welcome email are mocked. The
- * route, emailSignup.ts and surveyMoney.ts run for real. The fake admin
- * client records every table call and every auth.admin call.
+ * Authentication, the admin client and the signup confirmation email are mocked. The
+ * route and surveyMoney.ts run for real. The fake admin client records every
+ * table call and every auth.admin call.
  *
- * Mutations of route.ts / emailSignup.ts and the tests each one turns red:
- *   B6  the signup money check moved after createAuthUser    -> RM1
- *   B8  the route not passing the body to createEmailAccount -> RM1
+ * Mutations of route.ts and the tests each one turns red:
  *   B9  the signed-in money check removed                    -> RM2, RM3, RM5
  *   B10 the survey read moved back after the users update    -> RM2, RM3, RM5
  *   B11 a new row checked in update mode                     -> RM3
  *   B12 update mode refusing keys it was not sent            -> RM4
  *   B13 a present null ignored on update                     -> RM5
- *   B15 the refusal without its code                         -> RM1, RM2
- *       the stored amounts taken from a different source
- *       than the checked ones                                -> RM6
+ *   B15 the refusal without its code                         -> RM2
  */
 
 const SIGNED_IN_ID = "00000000-0000-4000-8000-000000000001";
@@ -121,14 +117,6 @@ function writes(): Call[] {
   return state.calls.filter((c) => c.op !== "select");
 }
 
-const SIGNUP = {
-  first_name: "Ann",
-  email: "ann@example.com",
-  password: "Abcdefg1_",
-  monthly_income: 2000,
-  monthly_budget: 1500,
-};
-
 const SIGNED_IN = { first_name: "Ann", monthly_income: 2000, monthly_budget: 1500 };
 
 const REFUSAL = {
@@ -142,32 +130,6 @@ beforeEach(() => {
   state.existingSurvey = false;
   state.calls = [];
   state.createUserCalls = 0;
-});
-
-describe("email signup", () => {
-  it("RM1 an invalid income is 400 before the Auth user is created", async () => {
-    const result = await post({ ...SIGNUP, monthly_income: 0 });
-    expect(result.status).toBe(400);
-    expect(result.json).toEqual(REFUSAL);
-    expect(state.createUserCalls).toBe(0);
-    expect(writes()).toEqual([]);
-  });
-
-  it("RM6 the survey row stores the same amounts the check read from the body", async () => {
-    const result = await post({ ...SIGNUP, monthly_income: 3210, monthly_budget: 1234 });
-    expect(result.status).toBe(200);
-    // generateLink: once to create the user, once after the claim.
-    expect(state.createUserCalls).toBe(2);
-    const surveyInserts = writes().filter(
-      (c) => c.table === "survey_responses" && c.op === "insert"
-    );
-    expect(surveyInserts).toHaveLength(1);
-    expect(surveyInserts[0].payload).toMatchObject({
-      monthly_income: 3210,
-      monthly_budget: 1234,
-      expected_monthly_spending: 1234,
-    });
-  });
 });
 
 describe("signed-in survey", () => {

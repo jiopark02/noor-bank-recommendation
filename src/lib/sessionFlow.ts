@@ -125,8 +125,8 @@ export function shouldRetrySessionRead(read: SessionReadResult): boolean {
 export type ProtectedMountAction = "proceed" | "sign-out" | "show-delayed";
 
 /**
- * The mount decision for a signed-in page (/dashboard, /money, /chat). Only a
- * clean "none" signs out. "unavailable" — a timeout, an error, or a client that
+ * The decision made when a protected page mounts, from its session read. Only
+ * a clean "none" signs out. "unavailable" — a timeout, an error, or a client that
  * is not configured — can come from a valid session, so it shows the delayed
  * screen and leaves local state alone.
  */
@@ -330,9 +330,9 @@ export function storedNamesFromRow(row: unknown): DisplayNames | null {
 /**
  * The names the local profile gets after an email confirmation: the names the
  * profile sync reported writing, else the stored users row, else empty.
- * user_metadata is deliberately not an input: a second signup request for the
- * same unconfirmed email overwrites it with whatever names that request sent,
- * while the users row keeps the first signup's names.
+ * user_metadata is deliberately not an input: an email signup writes no names
+ * there, and an account made by an earlier version of the signup may hold
+ * names whoever sent that request chose.
  */
 export function chooseConfirmedNames(input: {
   synced: DisplayNames | null;
@@ -385,14 +385,41 @@ export function cookieOptionsForPersistence(
   return sessionOnly;
 }
 
+/**
+ * The options every auth cookie in a write gets: the lifetime the user chose
+ * (above), and, when `secure` is true, the Secure attribute, so the browser
+ * never sends the session over plain HTTP. @supabase/ssr sets no Secure
+ * attribute of its own. Removals get it too, so a removal matches the cookie
+ * it replaces. `secure` is required so that a writer cannot leave it out by
+ * accident: each writer passes whether its page or request is HTTPS, which
+ * leaves local development over plain HTTP working.
+ */
 export function applySessionPersistence(
   cookies: CookieToSet[],
-  persistent: boolean
+  persistent: boolean,
+  secure: boolean
 ): CookieToSet[] {
-  return cookies.map((cookie) => ({
-    ...cookie,
-    options: cookieOptionsForPersistence(cookie, persistent),
-  }));
+  return cookies.map((cookie) => {
+    const options = cookieOptionsForPersistence(cookie, persistent);
+    return {
+      ...cookie,
+      options: secure ? { ...options, secure: true } : options,
+    };
+  });
+}
+
+/**
+ * Whether a request reached the deployment over HTTPS: the request URL's
+ * protocol, or the protocol the platform's proxy reports in
+ * x-forwarded-proto (its first entry when there are several).
+ */
+export function isHttpsRequest(
+  urlProtocol: string,
+  forwardedProto: string | null
+): boolean {
+  if (urlProtocol === "https:") return true;
+  if (forwardedProto === null) return false;
+  return forwardedProto.split(",")[0].trim().toLowerCase() === "https";
 }
 
 /**

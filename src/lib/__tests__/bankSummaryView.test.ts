@@ -22,7 +22,9 @@ import {
   summaryLoadInputs,
   summaryPeriodNote,
   SUMMARY_RESPONSE_FIELDS,
+  SUMMARY_NEXT_ACTION_FIELDS,
   SUMMARY_TRANSACTIONS_FIELDS,
+  parseSummaryNextAction,
   transactionListView,
   utilizationPercent,
   type BankView,
@@ -34,6 +36,7 @@ import type { EngineAccount } from "../financeEngine";
 import type {
   BankConnectionStatus,
   FinanceSummaryResponse,
+  SummaryConnection,
 } from "../plaidEngineAdapter";
 
 /**
@@ -76,15 +79,36 @@ function summary(
           status: "computed",
           reason: null,
           amountCents: 75000,
-          horizon: { to: "2026-11-30", rule: "end_of_calendar_month" },
-          totals: { spendableCashCents: 100000, cushionFloorCents: 75000 },
+          keepCents: 25000,
+          horizon: { from: "2026-11-18", to: "2026-11-30", days: 13, rule: "end_of_calendar_month" },
+          totals: {
+            spendableCashCents: 100000,
+            upcomingRecurringCents: 1500,
+            reservedCreditCents: 0,
+            bufferCents: 2000,
+            essentialCents: 6000,
+            discretionaryCents: 3000,
+            lastYearReserveCents: 0,
+            plannedExpensesCents: 0,
+            pendingMovesCents: 0,
+            cushionFloorCents: 75000,
+            nextCycleDeficitCents: 0,
+            detectedTransfersCents: 0,
+          },
+          inputs: {
+            cushionFloor: { cents: 75000, source: "default", asOf: null },
+            essential: { cents: 6000, days: 13, windowDays: 90 },
+            discretionary: { cents: 3000, days: 13, windowDays: 90 },
+          },
         }
       : {
           status: "unavailable",
           reason: "no_cash_account",
           amountCents: null,
+          keepCents: null,
           horizon: null,
           totals: null,
+          inputs: null,
         },
     recurring: { totalMonthlyCents: null, items: [] },
     creditUtilization: creditUtilizationOf(over.accounts ?? [], "USD"),
@@ -92,27 +116,33 @@ function summary(
   };
 }
 
-const ok = (n: number): BankConnectionStatus => ({
+const ok = (n: number): SummaryConnection => ({
   itemId: `item-${n}`,
   institutionName: `Bank ${n}`,
   status: "ok",
+  lastSuccessfulUpdate: "2026-11-27T15:00:00Z",
 });
 
 /**
  * A summary response. Unless a summary is given, it is the one an engine
  * gives for these connections: shown only when every one was read, and a
- * period that is complete only then.
+ * period that is complete only then. A connection given without a last
+ * update is sent with none, as the route sends a bank it did not read.
  */
 function response(
-  connections: BankConnectionStatus[],
+  connections: Array<BankConnectionStatus & { lastSuccessfulUpdate?: string | null }>,
   s?: ScreenSummary | null
 ): FinanceSummaryResponse {
-  const allRead = connections.every((c) => c.status === "ok");
+  const sent: SummaryConnection[] = connections.map((c) => ({
+    ...c,
+    lastSuccessfulUpdate: c.lastSuccessfulUpdate ?? null,
+  }));
+  const allRead = sent.every((c) => c.status === "ok");
   const computed =
     s !== undefined
       ? s
       : summary({ showable: allRead, completeness: allRead ? "complete" : "unknown" });
-  return { success: true, connections, accounts: [], transactions: [], summary: computed };
+  return { success: true, connections: sent, accounts: [], transactions: [], summary: computed, insights: null };
 }
 
 /** A summary that also carries data issues, as an engine reports them. The screens read none. */
@@ -327,7 +357,7 @@ describe("decideBankView — banks the figures leave out", () => {
     n: number,
     status: BankConnectionStatus["status"],
     name: string | null = `Bank ${n}`
-  ): BankConnectionStatus => ({ itemId: `item-${n}`, institutionName: name, status });
+  ): SummaryConnection => ({ itemId: `item-${n}`, institutionName: name, status, lastSuccessfulUpdate: null });
 
   it("one bank not read: figures stay, and the line names it", () => {
     const view = decideBankView({
@@ -714,12 +744,12 @@ describe("bankActionLines — a failed re-link request", () => {
 
   it("every line stays, and the figures are still ready", () => {
     expect(view.figures).toBe("ready");
-    const lines = bankActionLines(view.actions, "item-2");
+    const lines = bankActionLines(view.actions, { itemId: "item-2", kind: "start_failed" });
     expect(lines.map((l) => l.action)).toEqual(view.actions);
   });
 
   it("only that bank's re-link line carries it", () => {
-    const lines = bankActionLines(view.actions, "item-2");
+    const lines = bankActionLines(view.actions, { itemId: "item-2", kind: "start_failed" });
     expect(lines.map((l) => [l.action.itemId, l.action.kind, l.relinkError])).toEqual([
       [
         "item-2",
@@ -733,14 +763,56 @@ describe("bankActionLines — a failed re-link request", () => {
 
   it("an id with no re-link line, or none, attaches nothing", () => {
     for (const id of ["item-4", "item-1", null]) {
-      expect(bankActionLines(view.actions, id).every((l) => l.relinkError === null)).toBe(true);
+      const notice = id === null ? null : { itemId: id, kind: "start_failed" as const };
+      expect(bankActionLines(view.actions, notice).every((l) => l.relinkError === null)).toBe(true);
+    }
+  });
+
+  it("the line says why the re-link failed, in that reason's sentence, and names its own bank", () => {
+    const sentences = {
+      session_ended: "Your session ended. Sign in again, then re-link this bank.",
+      token_refused: "We can't re-link Bank 3. Remove it under Accounts, then connect it again.",
+      not_linked: "This bank is no longer linked. Refresh the page to see your current banks.",
+      start_failed: "We couldn't start re-linking Bank 3. Please try again in a moment.",
+    } as const;
+    for (const kind of ["session_ended", "token_refused", "not_linked", "start_failed"] as const) {
+      const lines = bankActionLines(view.actions, { itemId: "item-3", kind });
+      expect(lines.map((l) => [l.action.itemId, l.relinkError]), kind).toEqual([
+        ["item-2", null],
+        ["item-3", sentences[kind]],
+        ["item-4", null],
+      ]);
+      expect(lines.map((l) => l.action)).toEqual(view.actions);
+    }
+  });
+
+  it("a Link that closed with an error, and a sign-in the route did not confirm, each get their sentence on that bank's line only", () => {
+    const sentences = {
+      link_exit_error: "We couldn't finish re-linking Bank 3. Please try again.",
+      sign_in_unconfirmed: "We couldn't confirm your sign-in. Try again.",
+    } as const;
+    for (const kind of ["link_exit_error", "sign_in_unconfirmed"] as const) {
+      const lines = bankActionLines(view.actions, { itemId: "item-3", kind });
+      expect(lines.map((l) => [l.action.itemId, l.relinkError]), kind).toEqual([
+        ["item-2", null],
+        ["item-3", sentences[kind]],
+        ["item-4", null],
+      ]);
+      expect(lines.map((l) => l.action)).toEqual(view.actions);
+      // Not that bank's line: nothing is attached anywhere.
+      expect(
+        bankActionLines(view.actions, { itemId: "item-4", kind }).every(
+          (l) => l.relinkError === null
+        ),
+        kind
+      ).toBe(true);
     }
   });
 });
 
 /*
- * Every field the screens read is checked: a body missing one, or carrying it
- * with the wrong type, is a failed read. The cases are generated by walking
+ * Every listed field is checked, whether or not a screen reads it yet: a body
+ * missing one, or carrying it with the wrong type, is a failed read. The cases are generated by walking
  * the field lists themselves, so a field added to a list is tested with it.
  *
  * Mutations that turn this block red:
@@ -751,6 +823,8 @@ describe("bankActionLines — a failed re-link request", () => {
  *   - a field that may not be null accepting null (e.g. "string" checked as
  *     `value === null || typeof value === "string"`) -> "each listed field,
  *     missing or mistyped"
+ *   - the next step listed with the figures, so a bad one fails them
+ *     -> "a bad next step fails only the next step"
  */
 type Path = Array<string | number>;
 
@@ -812,11 +886,17 @@ function edited(body: unknown, path: Path, edit: (parent: Record<string | number
   return copy;
 }
 
-function checksEveryField(spec: FieldSpec, good: unknown, parse: (v: unknown) => unknown) {
+function checksEveryField(
+  spec: FieldSpec,
+  good: unknown,
+  parse: (v: unknown) => unknown,
+  // A floor on the fields walked, so a walk that finds next to nothing fails.
+  moreThan = 10
+) {
   expect(parse(good)).not.toBeNull();
   const nodes: Array<{ path: Path; spec: FieldSpec }> = [];
   nodesOf(spec, good, [], nodes);
-  expect(nodes.length).toBeGreaterThan(10);
+  expect(nodes.length).toBeGreaterThan(moreThan);
   for (const { path, spec: fieldSpec } of nodes) {
     const label = path.join(".");
     if (typeof path[path.length - 1] === "string") {
@@ -856,8 +936,27 @@ describe("response bodies — every field the screens read is checked", () => {
       status: "computed",
       reason: null,
       amountCents: 73500,
-      horizon: { to: "2026-11-30", rule: "end_of_calendar_month" },
-      totals: { spendableCashCents: 100000, cushionFloorCents: 75000 },
+      keepCents: 26500,
+      horizon: { from: "2026-11-18", to: "2026-11-30", days: 13, rule: "end_of_calendar_month" },
+      totals: {
+        spendableCashCents: 100000,
+        upcomingRecurringCents: 1500,
+        reservedCreditCents: 0,
+        bufferCents: 2000,
+        essentialCents: 6000,
+        discretionaryCents: 3000,
+        lastYearReserveCents: 0,
+        plannedExpensesCents: 0,
+        pendingMovesCents: 0,
+        cushionFloorCents: 75000,
+        nextCycleDeficitCents: 0,
+        detectedTransfersCents: 0,
+      },
+      inputs: {
+        cushionFloor: { cents: 75000, source: "user", asOf: "2026-11-01" },
+        essential: { cents: 6000, days: 13, windowDays: 90 },
+        discretionary: { cents: 3000, days: 13, windowDays: 90 },
+      },
     },
     recurring: {
       totalMonthlyCents: 1500,
@@ -877,6 +976,7 @@ describe("response bodies — every field the screens read is checked", () => {
       accounts: [{ accountId: "card", balanceCents: 25000, ratioBasisPoints: 2500 }],
     },
     cashBalanceCents: 100000,
+    nextAction: { reason: "best", pick: { kind: "review_recurring", amountCents: 1549 } },
   });
 
   const goodSummaryBody = () =>
@@ -929,8 +1029,93 @@ describe("response bodies — every field the screens read is checked", () => {
     checksEveryField(
       { transactions: SUMMARY_TRANSACTIONS_FIELDS },
       goodSummaryBody(),
-      parseSummaryTransactions
+      parseSummaryTransactions,
+      9 // A floor set to exactly the nodes this list has, so dropping any field turns it red.
     );
+  });
+
+  // The next step is checked apart from the figures, field by field.
+  it("next step: each listed field, missing or mistyped, fails the next step", () => {
+    checksEveryField(
+      { summary: { nextAction: SUMMARY_NEXT_ACTION_FIELDS } },
+      goodSummaryBody(),
+      parseSummaryNextAction,
+      5
+    );
+    expect(parseSummaryNextAction(goodSummaryBody())).toEqual({
+      reason: "best",
+      pick: { kind: "review_recurring", amountCents: 1549 },
+    });
+  });
+
+  // Red if: the next step is listed with the figures, so a body whose next
+  // step is missing or wrong is a failed read of everything.
+  it("a bad next step fails only the next step, never the figures", () => {
+    type Loose = Record<string, any>;
+    const bad: Array<(next: Loose, summary: Loose) => void> = [
+      (_next, summary) => {
+        delete summary.nextAction;
+      },
+      (_next, summary) => {
+        summary.nextAction = "not-an-object";
+      },
+      (next) => {
+        delete next.reason;
+      },
+      (next) => {
+        next.reason = "not-a-listed-value";
+      },
+      (next) => {
+        delete next.pick;
+      },
+      (next) => {
+        next.pick = "not-an-object";
+      },
+      (next) => {
+        delete next.pick.kind;
+      },
+      (next) => {
+        next.pick.kind = "not-a-listed-value";
+      },
+      (next) => {
+        delete next.pick.amountCents;
+      },
+      (next) => {
+        next.pick.amountCents = "1";
+      },
+    ];
+    for (let i = 0; i < bad.length; i++) {
+      const body = goodSummaryBody();
+      bad[i](body.summary.nextAction, body.summary);
+      expect(parseSummaryNextAction(body), `case ${i}`).toBeNull();
+      const figures = parseFinanceSummaryResponse(body);
+      expect(figures, `case ${i}`).not.toBeNull();
+      expect(figures?.summary?.safeToSpend.amountCents, `case ${i}`).toBe(73500);
+    }
+  });
+
+  it("a next step of null, a pick of null and a body with no summary all read as they are", () => {
+    const none = goodSummaryBody();
+    none.summary.nextAction = null;
+    expect(parseSummaryNextAction(none)).toBeNull();
+    expect(parseFinanceSummaryResponse(none)).not.toBeNull();
+
+    const nothing = goodSummaryBody();
+    nothing.summary.nextAction = { reason: "nothing_to_do", pick: null };
+    expect(parseSummaryNextAction(nothing)).toEqual({ reason: "nothing_to_do", pick: null });
+
+    expect(parseSummaryNextAction({ ...goodSummaryBody(), summary: null })).toBeNull();
+    expect(parseSummaryNextAction(null)).toBeNull();
+  });
+
+  it("only the listed fields of a next step are returned", () => {
+    const body = goodSummaryBody();
+    body.summary.nextAction.candidates = [{ id: "x" }];
+    body.summary.nextAction.pick.basis = "x";
+    expect(parseSummaryNextAction(body)).toEqual({
+      reason: "best",
+      pick: { kind: "review_recurring", amountCents: 1549 },
+    });
   });
 
   it("fields that are not listed are ignored", () => {

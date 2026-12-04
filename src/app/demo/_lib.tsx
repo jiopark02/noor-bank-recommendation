@@ -270,7 +270,7 @@ export function DemoBanner() {
       style={{ background: '#000', color: '#fff', fontFamily: FONT }}
     >
       <span className="text-[12.5px]">
-        🔒 You&rsquo;re exploring a demo &nbsp;·&nbsp; {remaining} AI message{remaining === 1 ? '' : 's'} remaining
+        You&rsquo;re exploring a demo &nbsp;·&nbsp; {remaining} AI message{remaining === 1 ? '' : 's'} remaining
       </span>
       <Link
         href={WAITLIST_URL}

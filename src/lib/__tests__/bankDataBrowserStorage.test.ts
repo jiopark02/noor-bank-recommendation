@@ -83,15 +83,15 @@ function storageCalls(
 
 // Keys the dashboard may read or write. None of them hold bank data.
 const DASHBOARD_ALLOWED_READS = ['"noor_user_id"', '"noor_user_profile"'];
-const DASHBOARD_ALLOWED_WRITES = ['"noor_quick_prompt"'];
+const DASHBOARD_ALLOWED_WRITES: string[] = [];
 
 describe("dashboard and connect card keep no bank keys in browser storage; Plaid keys cleared on mount", () => {
   it("dashboard reads and writes browser storage only under non-bank keys", () => {
     const calls = storageCalls(DASHBOARD);
     if (calls.length === 0) {
       throw new Error(
-        "dashboard/page.tsx: no storage calls found at all. The profile and " +
-          "prompt reads moved or the pattern no longer matches; re-point it."
+        "dashboard/page.tsx: no storage calls found at all. The id and " +
+          "profile reads moved or the pattern no longer matches; re-point it."
       );
     }
 

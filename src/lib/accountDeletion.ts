@@ -339,7 +339,39 @@ export async function deleteAccountForUser(
   // user is deleted), so the trigger function is SECURITY DEFINER, owned by
   // the owner of households: it deletes the household whoever issued the
   // delete, and neither service_role nor any client role holds DELETE on
-  // households.
+  // households. Two more tables from migration
+  // 20261120120000_household_invites_and_membership_changes.sql (whether it
+  // is applied is live state) cascade from public.users here: the
+  // household_invites rows the user created, by invited_by, and the user's
+  // household_invite_issues row, by user_id. When the deleted user was the
+  // owner of a household that keeps a member, nothing promotes that member
+  // here; household_repair_owner does on the household's next read.
+  // Migration 20261121120000_household_share_grants.sql (whether it is
+  // applied is live state) adds share grants and share_prompt_answers rows
+  // that name a bank connection and the person it is shared with. They
+  // cascade from the plaid_connections row, so step 2's row deletes remove
+  // the user's own, and from public.users on both the owner and the grantee
+  // key, so this delete also removes the rows that name this user as the
+  // person a connection is shared with. A household the trigger above
+  // deletes takes its share_prompt_answers and household_invites rows with
+  // it as well, by household_id.
+  //
+  // Where migration 20261122120000_chat_shared_sources.sql is applied too
+  // (live state), every share grant deleted by any of these paths fires the
+  // purge trigger on share_grants: for each chat session of the grantee
+  // marked with that owner and connection, it deletes the messages created
+  // at or after the mark's moment and the mark (chat_shared_sources) itself,
+  // and lowers the session's message_count. Where migration
+  // 20261128120000_chat_shared_summaries.sql is applied as well (live
+  // state), it also deletes every summary of the grantee that was made from
+  // that connection (chat_shared_summaries, with its source rows). So step
+  // 2's row deletes also remove, from the other household member's chat and
+  // from those summaries, what this user's shared banks put there, while
+  // their sessions and earlier messages stay. A
+  // failure there fails that row's delete, which keeps the row and leaves
+  // the connection to the gate in step 3. In this step the user's own
+  // sessions, messages, marks and summaries of both kinds go by their own
+  // cascade from public.users.
   //
   // A query error is fatal. Deleting 0 rows is NOT: on a retry after step 5
   // failed, the row is already gone and this retry must still reach step 5 to

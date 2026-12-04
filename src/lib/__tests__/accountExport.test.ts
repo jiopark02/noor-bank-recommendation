@@ -29,6 +29,11 @@ import {
 
 const USER = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
+/** The caller with no confirmed address: no section is read by an address. */
+const UNCONFIRMED = { id: USER, email: null, emailConfirmed: false };
+/** The caller with a confirmed address, as the auth server might return it. */
+const CONFIRMED = { id: USER, email: " Person@Example.TEST ", emailConfirmed: true };
+const CONFIRMED_ADDRESS = "person@example.test";
 
 function uuidFor(i: number): string {
   return `00000000-0000-4000-8000-${i.toString(16).padStart(12, "0")}`;
@@ -143,7 +148,7 @@ async function exportOf(
   pageSize?: number
 ) {
   const fake = fakeReader(rowsByTable, sections, options);
-  const result = await buildAccountExport(USER, fake.readPage, {
+  const result = await buildAccountExport(UNCONFIRMED, fake.readPage, {
     sections,
     pageSize,
   });
@@ -220,12 +225,23 @@ describe("account export: keyset page boundaries", () => {
   });
 
   it("E3 no rows: every section is present as an empty array after one read each", async () => {
-    const { result, calls } = await exportOf({}, EXPORT_SECTIONS);
+    // A confirmed address, so the sections read by it are read too. Two
+    // sections can read one table, so reads are counted per table and filter
+    // column. An unconfirmed caller's address sections are covered elsewhere.
+    const fake = fakeReader({}, EXPORT_SECTIONS);
+    const result = await buildAccountExport(CONFIRMED, fake.readPage);
+    const calls = fake.calls;
     expect(result.status).toBe(200);
     for (const section of EXPORT_SECTIONS) {
       expect(result.body[section.key], section.key).toEqual([]);
-      expect(callsFor(calls, section.table), section.table).toHaveLength(1);
+      expect(
+        calls.filter(
+          (c) => c.table === section.table && c.filterColumn === section.filterColumn
+        ),
+        section.key
+      ).toHaveLength(1);
     }
+    expect(calls).toHaveLength(EXPORT_SECTIONS.length);
   });
 });
 
@@ -255,7 +271,7 @@ describe("account export: failure", () => {
         error: null,
       };
     };
-    const result = await buildAccountExport(USER, readPage, {
+    const result = await buildAccountExport(UNCONFIRMED, readPage, {
       sections: [MESSAGES],
     });
     expect(result.status).toBe(500);
@@ -264,7 +280,7 @@ describe("account export: failure", () => {
 });
 
 describe("account export: what each section reads", () => {
-  /** The filter column each table is read by. */
+  /** The filter column each section is read by, keyed by section. */
   const EXPECTED_FILTER: Record<string, string> = {
     users: "id",
     survey_responses: "user_id",
@@ -279,8 +295,20 @@ describe("account export: what each section reads", () => {
     plaid_link_token_issues: "user_id",
     household_members: "user_id",
     share_grants: "owner_user_id",
+    share_prompt_answers: "owner_user_id",
+    chat_shared_sources: "user_id",
+    chat_shared_summaries: "user_id",
+    chat_shared_summary_sources: "user_id",
     goals: "owner_user_id",
+    household_invites: "invited_by",
+    household_invite_issues: "user_id",
+    account_reauth_codes: "user_id",
+    joint_goals_created: "created_by",
+    household_invites_received: "invitee_email",
   };
+
+  /** The sections read by the caller's confirmed address; every other is read by their id. */
+  const BY_ADDRESS = ["household_invites_received"];
 
   /** Each table's primary key, the column the keyset pages on. */
   const EXPECTED_ORDER: Record<string, string> = {
@@ -297,7 +325,14 @@ describe("account export: what each section reads", () => {
     plaid_link_token_issues: "user_id",
     household_members: "id",
     share_grants: "id",
+    share_prompt_answers: "id",
+    chat_shared_sources: "id",
+    chat_shared_summaries: "id",
+    chat_shared_summary_sources: "id",
     goals: "id",
+    household_invites: "id",
+    household_invite_issues: "user_id",
+    account_reauth_codes: "user_id",
   };
 
   it("E5 the file carries exactly these top-level keys", async () => {
@@ -320,7 +355,16 @@ describe("account export: what each section reads", () => {
         "plaid_link_token_issues",
         "household_members",
         "share_grants",
+        "share_prompt_answers",
+        "chat_shared_sources",
+        "chat_shared_summaries",
+        "chat_shared_summary_sources",
         "goals",
+        "household_invites",
+        "household_invite_issues",
+        "account_reauth_codes",
+        "joint_goals_created",
+        "household_invites_received",
       ].sort()
     );
   });
@@ -351,14 +395,23 @@ describe("account export: what each section reads", () => {
     }
   });
 
-  it("E7 every read is filtered by the caller's id, on the column the table keys users by", async () => {
-    const { calls } = await exportOf({}, EXPORT_SECTIONS);
+  it("E7 every read is filtered by the caller's id, or by their confirmed address where the section says so, on the expected column", async () => {
+    const fake = fakeReader({}, EXPORT_SECTIONS);
+    await buildAccountExport(CONFIRMED, fake.readPage);
+    const calls = fake.calls;
     expect(calls.length).toBe(EXPORT_SECTIONS.length);
-    for (const call of calls) {
-      expect(call.userId, call.table).toBe(USER);
-      expect(call.filterColumn, call.table).toBe(EXPECTED_FILTER[call.table]);
+    for (const section of EXPORT_SECTIONS) {
+      const call = calls.find(
+        (c) => c.table === section.table && c.filterColumn === section.filterColumn
+      );
+      expect(call, section.key).toBeDefined();
+      expect(call?.userId, section.key).toBe(USER);
+      expect(call?.filterColumn, section.key).toBe(EXPECTED_FILTER[section.key]);
+      expect(call?.filterValue, section.key).toBe(
+        BY_ADDRESS.indexOf(section.key) === -1 ? USER : CONFIRMED_ADDRESS
+      );
     }
-    expect(EXPORT_SECTIONS.map((s) => s.table).sort()).toEqual(
+    expect(EXPORT_SECTIONS.map((s) => s.key).sort()).toEqual(
       Object.keys(EXPECTED_FILTER).sort()
     );
   });
@@ -405,8 +458,10 @@ describe("account export: what each section reads", () => {
     expect(callsFor(calls, "plaid_connections")[0].select).toBe(
       "institution_name, status, item_id, id"
     );
+    // id is an exported column of plaid_connections, so it stays; the key
+    // removed after paging is checked on email_confirmation_sends below.
     for (const row of result.body.plaid_connections as ExportRow[]) {
-      expect(Object.keys(row)).toEqual(["institution_name", "status", "item_id"]);
+      expect(Object.keys(row)).toEqual(["institution_name", "status", "item_id", "id"]);
     }
     for (const row of result.body.chat_messages as ExportRow[]) {
       expect(row).toHaveProperty("id");
@@ -555,22 +610,333 @@ describe("account export: explicit column lists match the schema", () => {
     "plaid_link_token_issues",
     "household_members",
     "share_grants",
+    "share_prompt_answers",
+    "chat_shared_sources",
+    "chat_shared_summaries",
+    "chat_shared_summary_sources",
     "goals",
+    "household_invite_issues",
+    "account_reauth_codes",
   ];
 
+  /**
+   * Columns a section leaves out on purpose, beyond its filter column.
+   * share_grants.grantee_user_id and share_prompt_answers.grantee_user_id:
+   * the other member's identifier is their personal data, so it is not
+   * exported to the person who shared or was asked.
+   * chat_shared_sources.owner_user_id and chat_shared_sources.resource_id:
+   * the person who shared a bank connection, and the row id of that
+   * person's connection. Both identify another person's data, so neither is
+   * exported to the person it was shared with.
+   * chat_shared_summary_sources.owner_user_id and
+   * chat_shared_summary_sources.resource_id: the same two, on the rows that
+   * say which shared connection a summary was made from.
+   * account_reauth_codes.code_hash: the keyed hash of a one-time code,
+   * nothing the user entered or can use.
+   * account_reauth_codes.verified_session_id: an internal session
+   * identifier, nothing the user can use.
+   */
+  const NOT_EXPORTED: Readonly<Record<string, readonly string[]>> = {
+    share_grants: ["grantee_user_id"],
+    share_prompt_answers: ["grantee_user_id"],
+    chat_shared_sources: ["owner_user_id", "resource_id"],
+    chat_shared_summary_sources: ["owner_user_id", "resource_id"],
+    account_reauth_codes: ["code_hash", "verified_session_id"],
+  };
+
   for (const table of EXPLICIT) {
-    it(`E10 ${table}: the export's columns are the table's columns minus its filter column`, () => {
+    it(`E10 ${table}: the export's columns are the table's columns minus its filter column and the columns it leaves out on purpose`, () => {
       const section = sectionFor(table);
       expect(section.columns).not.toBe("*");
       const exported = section.columns.split(", ");
       const schema = migrationColumns(table);
+      const left = NOT_EXPORTED[table] ?? [];
       expect(schema).toContain(section.filterColumn);
+      // A left-out column must exist, so this list cannot outlive the schema.
+      for (const column of left) {
+        expect(schema, `${table}.${column}`).toContain(column);
+        expect(exported, `${table}.${column}`).not.toContain(column);
+      }
       expect(new Set(exported).size).toBe(exported.length);
       expect([...exported].sort()).toEqual(
-        schema.filter((c) => c !== section.filterColumn).sort()
+        schema.filter((c) => c !== section.filterColumn && !left.includes(c)).sort()
       );
     });
   }
+
+  it("E10 every table with a left-out column is checked by E10", () => {
+    for (const table of Object.keys(NOT_EXPORTED)) {
+      expect(EXPLICIT).toContain(table);
+    }
+  });
+
+  it("E19 neither share section's rows carry grantee_user_id, executed", async () => {
+    // The other member's identifier is their personal data: it is not
+    // exported to the person who shared, or was asked whether to share.
+    const GRANTEE = "33333333-3333-4333-8333-333333333333";
+    const { result } = await exportOf(
+      {
+        share_grants: [
+          {
+            id: uuidFor(1),
+            owner_user_id: USER,
+            grantee_user_id: GRANTEE,
+            household_id: uuidFor(9),
+            resource_type: "plaid_connection",
+            resource_id: 7,
+            scope: "view",
+            granted_at: "2026-11-21T00:00:00Z",
+            revoked_at: null,
+          },
+        ],
+        share_prompt_answers: [
+          {
+            id: uuidFor(2),
+            owner_user_id: USER,
+            grantee_user_id: GRANTEE,
+            household_id: uuidFor(9),
+            resource_id: 7,
+            answered_at: "2026-11-21T00:00:00Z",
+          },
+        ],
+      },
+      EXPORT_SECTIONS
+    );
+    expect(result.status).toBe(200);
+    for (const key of ["share_grants", "share_prompt_answers"]) {
+      const rows = result.body[key] as ExportRow[];
+      expect(rows.length, key).toBe(1);
+      expect(Object.keys(rows[0]), key).not.toContain("grantee_user_id");
+      expect(Object.keys(rows[0]), key).not.toContain("owner_user_id");
+    }
+    expect(JSON.stringify(result.body)).not.toContain(GRANTEE);
+  });
+
+  it("E22 a chat_shared_sources row carries neither the owner's id nor their connection's row id, and only the caller's rows are exported, executed", async () => {
+    // The person who shared and their bank connection's row id identify
+    // another person's data: neither is exported to the person the
+    // connection was shared with. Sentinel values, so their absence from
+    // the whole file is checked too.
+    const SHARER = "55555555-5555-4555-8555-555555555555";
+    const CONNECTION_ROW_ID = 918273645;
+    const { result } = await exportOf(
+      {
+        chat_shared_sources: [
+          {
+            id: uuidFor(1),
+            session_id: uuidFor(21),
+            user_id: USER,
+            owner_user_id: SHARER,
+            resource_type: "plaid_connection",
+            resource_id: CONNECTION_ROW_ID,
+            first_shared_at: "2026-11-22T09:15:30.123456+00:00",
+            created_at: "2026-11-22T09:15:31Z",
+          },
+          {
+            id: uuidFor(2),
+            session_id: uuidFor(22),
+            user_id: OTHER,
+            owner_user_id: USER,
+            resource_type: "plaid_connection",
+            resource_id: 7,
+            first_shared_at: "2026-11-22T10:00:00Z",
+            created_at: "2026-11-22T10:00:01Z",
+          },
+        ],
+      },
+      EXPORT_SECTIONS
+    );
+    expect(result.status).toBe(200);
+    const rows = result.body.chat_shared_sources as ExportRow[];
+    // The second row is another person's session that the caller shared
+    // into: it is that person's, read by user_id, and not exported here.
+    expect(rows).toEqual([
+      {
+        id: uuidFor(1),
+        session_id: uuidFor(21),
+        resource_type: "plaid_connection",
+        first_shared_at: "2026-11-22T09:15:30.123456+00:00",
+        created_at: "2026-11-22T09:15:31Z",
+      },
+    ]);
+    expect(Object.keys(rows[0])).not.toContain("owner_user_id");
+    expect(Object.keys(rows[0])).not.toContain("resource_id");
+    expect(Object.keys(rows[0])).not.toContain("user_id");
+    const file = JSON.stringify(result.body);
+    expect(file).not.toContain(SHARER);
+    expect(file).not.toContain(String(CONNECTION_ROW_ID));
+    expect(file).not.toContain(uuidFor(22));
+  });
+
+  it("E23 a shared summary and its source rows carry neither the owner's id nor their connection's row id, and only the caller's rows are exported, executed", async () => {
+    // Sentinel values, so their absence from the whole file is checked too.
+    const SHARER = "66666666-6666-4666-8666-666666666666";
+    const CONNECTION_ROW_ID = 564738291;
+    const { result } = await exportOf(
+      {
+        chat_shared_summaries: [
+          {
+            id: uuidFor(31),
+            session_id: uuidFor(41),
+            user_id: USER,
+            summary: "They agreed to save for a deposit.",
+            topics: ["saving"],
+            message_count: 6,
+            generated_by_model: "model-x",
+            created_at: "2026-11-28T09:00:00Z",
+          },
+          {
+            id: uuidFor(32),
+            session_id: uuidFor(42),
+            user_id: OTHER,
+            summary: "another person's summary",
+            topics: [],
+            message_count: 2,
+            generated_by_model: "model-x",
+            created_at: "2026-11-28T10:00:00Z",
+          },
+        ],
+        chat_shared_summary_sources: [
+          {
+            id: uuidFor(51),
+            summary_id: uuidFor(31),
+            user_id: USER,
+            owner_user_id: SHARER,
+            resource_type: "plaid_connection",
+            resource_id: CONNECTION_ROW_ID,
+            created_at: "2026-11-28T09:00:00Z",
+          },
+          {
+            id: uuidFor(52),
+            summary_id: uuidFor(32),
+            user_id: OTHER,
+            owner_user_id: USER,
+            resource_type: "plaid_connection",
+            resource_id: 7,
+            created_at: "2026-11-28T10:00:00Z",
+          },
+        ],
+      },
+      EXPORT_SECTIONS
+    );
+    expect(result.status).toBe(200);
+    expect(result.body.chat_shared_summaries).toEqual([
+      {
+        id: uuidFor(31),
+        session_id: uuidFor(41),
+        summary: "They agreed to save for a deposit.",
+        topics: ["saving"],
+        message_count: 6,
+        generated_by_model: "model-x",
+        created_at: "2026-11-28T09:00:00Z",
+      },
+    ]);
+    // The second link belongs to another person's summary of a connection
+    // the caller shared: it is that person's, read by user_id.
+    expect(result.body.chat_shared_summary_sources).toEqual([
+      {
+        id: uuidFor(51),
+        summary_id: uuidFor(31),
+        resource_type: "plaid_connection",
+        created_at: "2026-11-28T09:00:00Z",
+      },
+    ]);
+    const file = JSON.stringify(result.body);
+    expect(file).not.toContain(SHARER);
+    expect(file).not.toContain(String(CONNECTION_ROW_ID));
+    expect(file).not.toContain(uuidFor(32));
+    expect(file).not.toContain("another person's summary");
+  });
+
+  it("E21 the account_reauth_codes row carries no code_hash, no verified_session_id and only the caller's row, executed", async () => {
+    const HASH = "sentinel-code-hash-5e0b";
+    const OTHER_HASH = "sentinel-other-hash-91c2";
+    const SESSION_ID = "44444444-4444-4444-8444-444444444444";
+    const { result } = await exportOf(
+      {
+        account_reauth_codes: [
+          {
+            user_id: USER,
+            purpose: "export_data",
+            code_hash: HASH,
+            expires_at: "2026-11-21T00:10:00Z",
+            attempts: 1,
+            verified_at: "2026-11-21T00:02:00Z",
+            verified_session_id: SESSION_ID,
+            window_start: "2026-11-21T00:00:00Z",
+            window_count: 1,
+          },
+          {
+            user_id: OTHER,
+            purpose: "delete_account",
+            code_hash: OTHER_HASH,
+            expires_at: "2026-11-21T00:10:00Z",
+            attempts: 0,
+            verified_at: null,
+            verified_session_id: null,
+            window_start: "2026-11-21T00:00:00Z",
+            window_count: 1,
+          },
+        ],
+      },
+      EXPORT_SECTIONS
+    );
+    expect(result.status).toBe(200);
+    const rows = result.body.account_reauth_codes as ExportRow[];
+    expect(Object.keys(rows[0])).not.toContain("verified_session_id");
+    expect(JSON.stringify(result.body)).not.toContain(SESSION_ID);
+    expect(rows).toEqual([
+      {
+        purpose: "export_data",
+        expires_at: "2026-11-21T00:10:00Z",
+        attempts: 1,
+        verified_at: "2026-11-21T00:02:00Z",
+        window_start: "2026-11-21T00:00:00Z",
+        window_count: 1,
+      },
+    ]);
+    expect(Object.keys(rows[0])).not.toContain("code_hash");
+    expect(JSON.stringify(result.body)).not.toContain(HASH);
+    expect(JSON.stringify(result.body)).not.toContain(OTHER_HASH);
+  });
+
+  it("E20 a share row's resource_id names a bank connection in the same file, executed", async () => {
+    const { result } = await exportOf(
+      {
+        plaid_connections: plaidRows([7, 8]),
+        share_grants: [
+          {
+            id: uuidFor(1),
+            owner_user_id: USER,
+            grantee_user_id: OTHER,
+            household_id: uuidFor(9),
+            resource_type: "plaid_connection",
+            resource_id: 8,
+            scope: "view",
+            granted_at: "2026-11-21T00:00:00Z",
+            revoked_at: null,
+          },
+        ],
+        share_prompt_answers: [
+          {
+            id: uuidFor(2),
+            owner_user_id: USER,
+            grantee_user_id: OTHER,
+            household_id: uuidFor(9),
+            resource_id: 7,
+            answered_at: "2026-11-21T00:00:00Z",
+          },
+        ],
+      },
+      EXPORT_SECTIONS
+    );
+    expect(result.status).toBe(200);
+    const banks = result.body.plaid_connections as ExportRow[];
+    for (const row of banks) expect(row).not.toHaveProperty("access_token");
+    const bankFor = (resourceId: unknown) => banks.find((b) => b.id === resourceId)?.item_id;
+    expect(bankFor((result.body.share_grants as ExportRow[])[0].resource_id)).toBe("item8");
+    expect(bankFor((result.body.share_prompt_answers as ExportRow[])[0].resource_id)).toBe("item7");
+  });
 
   it("E14 users: the export's columns are the table's columns, id included", () => {
     // users has no user_id; its id is the user's own id. A column added to
@@ -662,9 +1028,48 @@ describe("account export: the production page reader", () => {
     select: "*",
     filterColumn: "user_id",
     userId: USER,
+    filterValue: USER,
     orderColumn: "id",
     limit: EXPORT_PAGE_SIZE,
   };
+
+  it("E11 the filter compares filterValue, not userId; a fixed equality is added when the section has one", async () => {
+    const calls: Call[] = [];
+    const read = makeSupabasePageReader(
+      fakeClient(calls) as unknown as Parameters<typeof makeSupabasePageReader>[0]
+    );
+    await read({
+      ...base,
+      table: "household_invites",
+      filterColumn: "invitee_email",
+      filterValue: CONFIRMED_ADDRESS,
+    });
+    expect(calls).toEqual([
+      ["from", "household_invites"],
+      ["select", "*"],
+      ["eq", "invitee_email", CONFIRMED_ADDRESS],
+      ["order", "id", { ascending: true }],
+      ["limit", EXPORT_PAGE_SIZE],
+    ]);
+
+    calls.length = 0;
+    await read({
+      ...base,
+      table: "goals",
+      filterColumn: "created_by",
+      extraEq: { column: "kind", value: "joint" },
+      afterKey: uuidFor(3),
+    });
+    expect(calls).toEqual([
+      ["from", "goals"],
+      ["select", "*"],
+      ["eq", "created_by", USER],
+      ["eq", "kind", "joint"],
+      ["gt", "id", uuidFor(3)],
+      ["order", "id", { ascending: true }],
+      ["limit", EXPORT_PAGE_SIZE],
+    ]);
+  });
 
   it("E11 a first page filters, orders ascending and limits; a later page adds gt on the last key", async () => {
     const calls: Call[] = [];
@@ -703,25 +1108,26 @@ describe("account export route: identity", () => {
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/\/\/.*$/gm, "");
 
-  it("E12 the caller's id comes from the verified token, before any client is built, and nowhere else", () => {
+  it("E12 the caller's id, address and confirmation come from the verified token, before any client is built, and nowhere else", () => {
     const auth = ROUTE.indexOf(
-      "const authUserId = await getAuthenticatedUserIdFromRequest(request);"
+      "const user = await getAuthenticatedUserFromRequest(request);"
     );
-    const unauthorized = ROUTE.indexOf("if (!authUserId)");
+    const unauthorized = ROUTE.indexOf("if (!user)");
     const admin = ROUTE.indexOf("createAdminClient()");
     expect(auth).toBeGreaterThan(-1);
     expect(unauthorized).toBeGreaterThan(auth);
     expect(admin).toBeGreaterThan(unauthorized);
     expect(ROUTE.slice(unauthorized, admin)).toContain("status: 401");
 
-    expect(ROUTE).toMatch(/buildAccountExport\(\s*authUserId,/);
-    expect(ROUTE).not.toMatch(/request\.(json|text|formData|body)|searchParams/);
+    expect(ROUTE).not.toMatch(/request\.(json|text|formData|body|nextUrl|url)|searchParams/);
+    expect(ROUTE).not.toContain("getAuthenticatedUserIdFromRequest");
 
-    // One call, with exactly the id and the reader and no options: a third
-    // argument could replace the sections, the page size or the clock.
+    // One call, with exactly the token's id, address and confirmation and
+    // the reader, and no options: a third argument could replace the
+    // sections, the page size or the clock.
     expect(ROUTE.split("buildAccountExport(").length - 1).toBe(1);
     expect(ROUTE).toMatch(
-      /buildAccountExport\(\s*authUserId,\s*makeSupabasePageReader\(admin\),?\s*\)/
+      /buildAccountExport\(\s*\{\s*id: user\.id,\s*email: typeof user\.email === "string" \? user\.email : null,\s*emailConfirmed: Boolean\(user\.email_confirmed_at\),?\s*\},\s*makeSupabasePageReader\(admin\),?\s*\)/
     );
     expect(ROUTE).not.toMatch(/\b(sections|pageSize|EXPORT_SECTIONS)\b/);
   });

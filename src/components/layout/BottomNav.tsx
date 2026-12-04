@@ -14,7 +14,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", icon: HomeIcon },
   { href: "/chat", label: "AI", icon: ChatIcon },
   { href: "/money", label: "Money", icon: WalletIcon },
-  { href: "/settings", label: "Settings", icon: SettingsIcon },
+  { href: "/plan", label: "Plan", icon: PlanIcon },
 ];
 
 // Bar geometry: it floats BAR_GAP above the bottom safe area and is BAR_HEIGHT
@@ -24,14 +24,15 @@ const BAR_GAP = "0.75rem";
 const BAR_HEIGHT = "4rem";
 export const BOTTOM_NAV_CLEARANCE = "calc(5.75rem + env(safe-area-inset-bottom))";
 
-// Brand colour for the active tab, grey for the rest. The bar is white at 85%
-// opacity over a blur. Composited over a pure black backdrop (the worst case)
-// that keeps the inactive grey at 5.35:1 and the active black at 14.88:1,
-// above the WCAG AA 4.5:1 for text; 0.78 is the lowest opacity that still
-// clears 4.5:1 for the grey. Without backdrop-filter support the bar is opaque
-// white instead.
-const ACTIVE_COLOR = "#000000";
-const INACTIVE_COLOR = "#4B5563";
+// The design tokens (tailwind.config.ts, DESIGN.md): ink for the current tab,
+// muted for the rest, the line colour for the border, the 12px radius, and no
+// shadow. The bar is white at 85% opacity over a blur. Composited over a pure
+// black backdrop (the worst case) the bar is #D9D9D9, which keeps muted
+// #555555 at 5.28:1 and ink at 14.88:1, above the WCAG AA 4.5:1 for text;
+// 0.79 is the lowest opacity that still clears 4.5:1 for muted. Without
+// backdrop-filter support the bar is opaque white instead.
+const ACTIVE_TEXT = "text-ui-ink";
+const INACTIVE_TEXT = "text-ui-muted";
 // Written out in full: Tailwind only generates classes it finds as literal text.
 const BAR_SURFACE =
   "bg-white " +
@@ -59,8 +60,12 @@ export function BottomNav() {
         style={{ bottom: `calc(${BAR_GAP} + env(safe-area-inset-bottom))` }}
       >
         <div
-          className={`pointer-events-auto w-full max-w-md grid grid-cols-4 rounded-full border border-black/[0.06] shadow-[0_8px_24px_rgba(0,0,0,0.12)] ${BAR_SURFACE}`}
-          style={{ height: BAR_HEIGHT }}
+          className={`pointer-events-auto w-full max-w-md grid rounded-ui-lg border border-ui-line ${BAR_SURFACE}`}
+          style={{
+            height: BAR_HEIGHT,
+            // One column per tab, whatever the number of tabs.
+            gridTemplateColumns: `repeat(${NAV_ITEMS.length}, minmax(0, 1fr))`,
+          }}
         >
           {NAV_ITEMS.map((item) => {
             const isActive = isPathActive(safePathname, item.href);
@@ -71,8 +76,9 @@ export function BottomNav() {
                 key={item.href}
                 href={item.href}
                 aria-current={isActive ? "page" : undefined}
-                className="flex flex-col items-center justify-center gap-1 rounded-full transition-colors duration-200"
-                style={{ color: isActive ? ACTIVE_COLOR : INACTIVE_COLOR }}
+                className={`flex flex-col items-center justify-center gap-1 rounded-ui-lg transition-colors duration-200 ${
+                  isActive ? ACTIVE_TEXT : INACTIVE_TEXT
+                }`}
               >
                 <Icon />
                 <span
@@ -116,13 +122,10 @@ function WalletIcon() {
   );
 }
 
-function SettingsIcon() {
+function PlanIcon() {
   return (
     <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path
-        fillRule="evenodd"
-        d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1zM15 12a3 3 0 11-6 0 3 3 0 016 0z"
-      />
+      <path d="M4 13a1 1 0 011-1h2a1 1 0 011 1v7a1 1 0 01-1 1H5a1 1 0 01-1-1v-7zM10 8a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V8zM16 4a1 1 0 011-1h2a1 1 0 011 1v16a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z" />
     </svg>
   );
 }

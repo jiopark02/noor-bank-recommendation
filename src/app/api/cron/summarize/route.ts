@@ -4,18 +4,26 @@ import {
   getSessionsToClose,
   getSessionsNeedingSummary,
   endSession,
+  getEarliestSharedSourceTime,
   getSessionMessages,
   getSummaryBySessionId,
   createSummary,
   markSessionSummarized,
+  isSharedSummaryEnabled,
+  getSessionsNeedingSharedSummary,
+  getSessionSharedSpan,
+  hasSharedSummary,
+  saveSharedSummary,
+  markSharedSummaryDone,
   writeCronBackoff,
   writeCronCountedFailure,
   writeCronGiveUp,
-  recordCronRun,        // ← 추가
+  recordCronRun,
   type ChatSession,
   type DbChatMessage,
 } from "@/lib/aiMemory";
 import { asPlainObject } from "@/lib/requestJson";
+import { errorCodeForLog } from "@/lib/errorCodeForLog";
 import {
   buildCronLlmCallRow,
   type ObservedLlmCall,
@@ -31,6 +39,7 @@ import { SESSION_CANDIDATE_LIMIT } from "@/lib/cronRetryBound";
 import {
   cronRunItems,
   runMemoryCronBatch,
+  type MemoryCronBatchStats,
   type StageTracker,
 } from "@/lib/memoryCronBatch";
 import {
@@ -64,14 +73,14 @@ const CLOSE_BATCH_LIMIT = 50;
 const SUMMARIZE_BATCH_LIMIT = 8;
 
 /**
- * OpenRouter chat completions를 호출해 요약 텍스트를 반환한다.
+ * Calls OpenRouter chat completions and returns the summary text.
  *
- * 이 cron의 기존 에러 처리(summarizeOneSession이 throw하고 바깥 for 루프
- * try/catch가 받음)와 일관되게, result 객체 대신 throw 기반으로 동작한다.
- * 실패 시 throw → 해당 세션만 건너뛰고 다음 run에서 재시도된다.
+ * It throws rather than returning a result object, consistent with this
+ * cron's error handling (summarizeOneSession throws and the caller's
+ * per-session handling catches it). On failure only that session is skipped,
+ * and it is retried on a later run.
  *
- * route.ts의 callOpenRouter를 공용화하지 않고 자체 버전을 둠
- * (route.ts를 건드리지 않는 게 안전).
+ * This cron keeps its own model call rather than sharing the chat route's.
  *
  * Every exit records one llm_calls row first. recordLlmCall never rejects
  * (llmCallLog.ts), so the `finally` cannot replace the error this throws or the
@@ -157,20 +166,32 @@ async function requestSummary(
   observed.httpStatus = response.status;
 
   if (!response.ok) {
-    const errorBody = await response.text().catch(() => "");
-    throw new Error(
-      `OpenRouter request failed: ${response.status} ${response.statusText}` +
-        (errorBody ? ` — ${errorBody.slice(0, 300)}` : "")
+    // The error body is never read: it can echo the request, which carries the
+    // conversation. It is cancelled, so the connection is released now rather
+    // than whenever the runtime collects the response. The thrown error
+    // carries the status only, as its message and as a log-safe code.
+    try {
+      await response.body?.cancel();
+    } catch {
+      // Nothing more to release.
+    }
+    throw Object.assign(
+      new Error(`OpenRouter request failed: ${response.status} ${response.statusText}`),
+      { code: `http_${response.status}` }
     );
   }
 
-  // HTTP 200이어도 본문이 JSON이 아닐 수 있음 (게이트웨이 오류 페이지 등).
-  // 파싱 실패를 별도로 구분해 "응답 누락"과 다른 에러 메시지를 남긴다.
+  // A 200 response can still carry a body that is not JSON (a gateway error
+  // page, for example). A parse failure gets its own error message, distinct
+  // from a missing-content one. Each error thrown here carries a fixed
+  // log-safe code (errorCodeForLog), since the log line holds no message.
   let data: unknown;
   try {
     data = await response.json();
   } catch {
-    throw new Error("OpenRouter response was not valid JSON");
+    throw Object.assign(new Error("OpenRouter response was not valid JSON"), {
+      code: "provider_json_invalid",
+    });
   }
   observed.jsonParsed = true;
   observed.data = asPlainObject(data);
@@ -180,7 +201,9 @@ async function requestSummary(
       ?.choices?.[0]?.message?.content;
 
   if (typeof content !== "string") {
-    throw new Error("OpenRouter response missing message content");
+    throw Object.assign(new Error("OpenRouter response missing message content"), {
+      code: "provider_content_missing",
+    });
   }
 
   return content;
@@ -207,6 +230,15 @@ TOPICS: tag1, tag2, tag3
 Where tags are 2-5 short lowercase topic tags (e.g. "TOPICS: budgeting, chase_bank, credit_score").
 
 Output only the summary paragraph followed by the single TOPICS line. Nothing else.`;
+
+// The one paragraph the summary of a session's shared-data part adds to the
+// prompt above: that part of the conversation was held with bank data another
+// household member shares in front of the model.
+const SHARED_SUMMARY_PARAGRAPH = `Do not copy the other household member's account balances or amounts into the summary. Keep what the two of them decided, their plans and goals, and what the user said about themselves.`;
+
+// The prompt for that summary only. summarizeOneSession keeps
+// SUMMARY_SYSTEM_PROMPT as it is.
+const SHARED_SUMMARY_SYSTEM_PROMPT = `${SUMMARY_SYSTEM_PROMPT}\n\n${SHARED_SUMMARY_PARAGRAPH}`;
 
 // Serialized under the length budget in cronInputBudget.ts: a long message
 // loses its middle, and the oldest messages are left out first.
@@ -265,17 +297,34 @@ async function summarizeOneSession(
     return;
   }
 
+  // Where another household member's shared bank data entered the session,
+  // if it did. Only what was said before that moment is summarized here;
+  // the rest is summarizeSharedSpan's, while its switch is on. It is
+  // read before the messages, never after (see getEarliestSharedSourceTime),
+  // and a failed read throws here, before the model is called.
+  const sharedFrom = await getEarliestSharedSourceTime(session.id, session.user_id);
+
   const recent = await getSessionMessages(session.id, session.user_id, {
     limit: MAX_MESSAGES_PER_SUMMARY,
     order: "desc",
+    before: sharedFrom ?? undefined,
   });
   const messages = recent.reverse();
 
   if (messages.length === 0) {
-    console.warn(
-      `Summarize cron: session ${session.id} has message_count=` +
-        `${session.message_count} but 0 messages found — marking summarized.`
-    );
+    if (sharedFrom !== null) {
+      // Nothing was said before the shared data entered: the session ends
+      // without a summary in chat_summaries.
+      console.log(
+        `Summarize cron: session ${session.id} has no message from before ` +
+          "shared bank data entered it — marking summarized."
+      );
+    } else {
+      console.warn(
+        `Summarize cron: session ${session.id} has message_count=` +
+          `${session.message_count} but 0 messages found — marking summarized.`
+      );
+    }
     await markSessionSummarized(session.id, session.user_id);
     return;
   }
@@ -295,8 +344,9 @@ async function summarizeOneSession(
 
   tracker.stage = "interpret";
   if (!rawOutput.trim()) {
-    throw new Error(
-      `Summarization model returned empty output for session ${session.id}`
+    throw Object.assign(
+      new Error(`Summarization model returned empty output for session ${session.id}`),
+      { code: "model_output_empty" }
     );
   }
 
@@ -305,8 +355,154 @@ async function summarizeOneSession(
   await storeSummaryUnlessCrisis({ createSummary, markSessionSummarized }, session, {
     summary,
     topics,
-    messageCount: session.message_count,
+    // The number of messages the summary was made from: the session can hold
+    // more than were read (the read is limited, and stops where shared bank
+    // data entered).
+    messageCount: messages.length,
     generatedByModel: SUMMARY_MODEL,
+  });
+}
+
+/**
+ * Summarizes the part of one session from the moment another household
+ * member's shared bank data entered it, and marks the session done for that
+ * summary. It is the part summarizeOneSession leaves out, kept apart from
+ * chat_summaries and stored with the connections it was made from, so it is
+ * deleted when the sharing of any of them ends. Stages are recorded on
+ * `tracker` as in summarizeOneSession.
+ *
+ * The marks are read before the messages, never after: when sharing ends the
+ * marks are deleted together with the messages they mark. The pairs read
+ * here go to the save, which stores nothing unless each is still marked. A
+ * summary refused that way is not a failure: the messages it was made from
+ * are gone, and the session is marked done.
+ */
+async function summarizeSharedSpan(
+  apiKey: string,
+  session: ChatSession,
+  tracker: StageTracker
+): Promise<void> {
+  // Already stored when an earlier run's completion write failed after
+  // storing it: mark the session done without the model.
+  if (await hasSharedSummary(session.id, session.user_id)) {
+    await markSharedSummaryDone(session.id, session.user_id);
+    return;
+  }
+
+  const span = await getSessionSharedSpan(session.id, session.user_id);
+  if (span === null) {
+    // The marks were deleted since the session was selected.
+    await markSharedSummaryDone(session.id, session.user_id);
+    return;
+  }
+
+  const recentShared = await getSessionMessages(session.id, session.user_id, {
+    limit: MAX_MESSAGES_PER_SUMMARY,
+    order: "desc",
+    from: span.from,
+  });
+  const sharedMessages = recentShared.reverse();
+  if (sharedMessages.length === 0) {
+    await markSharedSummaryDone(session.id, session.user_id);
+    return;
+  }
+
+  const conversation = buildConversationText(sharedMessages);
+  logCronInputBudget("cron_summarize", conversation);
+  const conversationText = conversation.text;
+
+  tracker.stage = "call";
+  const rawOutput = await callOpenRouterForSummary(
+    apiKey,
+    SHARED_SUMMARY_SYSTEM_PROMPT,
+    conversationText,
+    { userId: session.user_id, sessionId: session.id },
+    tracker
+  );
+
+  tracker.stage = "interpret";
+  if (!rawOutput.trim()) {
+    throw Object.assign(
+      new Error(`Summarization model returned empty output for session ${session.id}`),
+      { code: "model_output_empty" }
+    );
+  }
+
+  const { summary, topics } = parseSummaryOutput(rawOutput);
+  const sources = span.sources;
+  tracker.stage = "store";
+  await storeSummaryUnlessCrisis(
+    {
+      createSummary: async (sessionId, userId, input) => {
+        const outcome = await saveSharedSummary(
+          sessionId,
+          userId,
+          {
+            summary: input.summary,
+            topics: input.topics,
+            messageCount: sharedMessages.length,
+            generatedByModel: input.generatedByModel,
+          },
+          sources
+        );
+        if (outcome === "source_gone") {
+          console.info(
+            "[memory-cron] route=cron_summarize step=shared_source_gone session=%s",
+            sessionId
+          );
+        }
+        await markSharedSummaryDone(sessionId, userId);
+      },
+      markSessionSummarized: markSharedSummaryDone,
+    },
+    session,
+    {
+      summary,
+      topics,
+      messageCount: sharedMessages.length,
+      generatedByModel: SUMMARY_MODEL,
+    }
+  );
+}
+
+/**
+ * The batch of summaries of shared-data parts: its own candidates and its
+ * own state columns, on the run's clock, so it only uses the time the batch
+ * before it left. `onCandidatesRead` is called once the candidate read has
+ * returned.
+ */
+async function runSharedSummaryBatch(
+  apiKey: string,
+  runStartedAtMs: number,
+  onCandidatesRead: () => void
+): Promise<MemoryCronBatchStats> {
+  return runMemoryCronBatch<ChatSession>({
+    route: "cron_summarize",
+    now: Date.now,
+    runStartedAtMs,
+    candidateLimit: SESSION_CANDIDATE_LIMIT,
+    batchLimit: SUMMARIZE_BATCH_LIMIT,
+    hasBudget: cronRunHasBudgetForAnotherCall,
+    fetchCandidates: async (limit, nowIso) => {
+      const candidates = await getSessionsNeedingSharedSummary(limit, nowIso);
+      onCandidatesRead();
+      return candidates;
+    },
+    failuresOf: (s) => s.shared_summary_failures,
+    processSession: (s, tracker) => summarizeSharedSpan(apiKey, s, tracker),
+    onSessionError: (s, error) => {
+      console.error(
+        "[memory-cron] route=cron_summarize step=shared_session session=%s code=%s",
+        s.id,
+        errorCodeForLog(error)
+      );
+    },
+    writeBackoff: (s, next) =>
+      writeCronBackoff("shared_summary", s.id, s.user_id, next),
+    writeCountedFailure: (s, before, next) =>
+      writeCronCountedFailure("shared_summary", s.id, s.user_id, before, next),
+    writeGiveUp: (s, before, reason, at) =>
+      writeCronGiveUp("shared_summary", s.id, s.user_id, before, reason, at),
   });
 }
 
@@ -365,6 +561,9 @@ export async function GET(request: NextRequest) {
     stopped: false,
   };
 
+  // Every error line and cron_runs.error carry identifiers and an error code
+  // only (errorCodeForLog): an error's message, details or cause can carry a
+  // row or the provider's answer.
   try {
     const toClose = await getSessionsToClose(CLOSE_BATCH_LIMIT);
     for (const session of toClose) {
@@ -374,18 +573,21 @@ export async function GET(request: NextRequest) {
       } catch (error) {
         stats.closeFailed++;
         console.error(
-          `Summarize cron: failed to close session ${session.id}:`,
-          error
+          "[memory-cron] route=cron_summarize step=close session=%s code=%s",
+          session.id,
+          errorCodeForLog(error)
         );
       }
     }
   } catch (error) {
-    console.error("Summarize cron: getSessionsToClose failed:", error);
-    infraError =
-      `getSessionsToClose failed: ` +
-      `${error instanceof Error ? error.message : String(error)}`;
+    const code = errorCodeForLog(error);
+    console.error("[memory-cron] route=cron_summarize step=close_read code=%s", code);
+    infraError = `close_read code=${code}`;
   }
 
+  // Set once the candidate read has returned, so a rejection of the batch is
+  // labelled by where it happened.
+  let candidatesRead = false;
   try {
     const batch = await runMemoryCronBatch<ChatSession>({
       route: "cron_summarize",
@@ -394,14 +596,18 @@ export async function GET(request: NextRequest) {
       candidateLimit: SESSION_CANDIDATE_LIMIT,
       batchLimit: SUMMARIZE_BATCH_LIMIT,
       hasBudget: cronRunHasBudgetForAnotherCall,
-      fetchCandidates: (limit, nowIso) =>
-        getSessionsNeedingSummary(limit, nowIso),
+      fetchCandidates: async (limit, nowIso) => {
+        const candidates = await getSessionsNeedingSummary(limit, nowIso);
+        candidatesRead = true;
+        return candidates;
+      },
       failuresOf: (s) => s.summary_failures,
       processSession: (s, tracker) => summarizeOneSession(apiKey, s, tracker),
       onSessionError: (s, error) => {
         console.error(
-          `Summarize cron: failed to summarize session ${s.id}:`,
-          error
+          "[memory-cron] route=cron_summarize step=session session=%s code=%s",
+          s.id,
+          errorCodeForLog(error)
         );
       },
       writeBackoff: (s, next) =>
@@ -422,37 +628,75 @@ export async function GET(request: NextRequest) {
     stats.stoppedSkipped = batch.stoppedSkipped;
     stats.stopped = batch.stopped;
   } catch (error) {
-    console.error(
-      "Summarize cron: getSessionsNeedingSummary failed:",
-      error
-    );
-    infraError =
-      (infraError ? infraError + "; " : "") +
-      `getSessionsNeedingSummary failed: ` +
-      `${error instanceof Error ? error.message : String(error)}`;
+    const step = candidatesRead ? "batch" : "candidates";
+    const code = errorCodeForLog(error);
+    console.error("[memory-cron] route=cron_summarize step=%s code=%s", step, code);
+    infraError = (infraError ? infraError + "; " : "") + `${step} code=${code}`;
   }
 
-  console.info("Summarize cron complete:", stats);
+  // The summaries of sessions' shared-data parts, only while the switch is
+  // on: off, nothing below runs, no candidate is read and the run's record
+  // carries no count for them. It runs after the batch above, on the same
+  // clock, and not at all when that batch stopped the run.
+  const sharedStats = isSharedSummaryEnabled()
+    ? {
+        sharedSummarized: 0,
+        sharedFailed: 0,
+        sharedGivenUp: 0,
+        sharedStateWriteFailed: 0,
+        sharedDeferred: 0,
+        sharedStopped: false,
+      }
+    : null;
+  if (sharedStats !== null && !stats.stopped) {
+    let sharedCandidatesRead = false;
+    try {
+      const shared = await runSharedSummaryBatch(apiKey, startedAt.getTime(), () => {
+        sharedCandidatesRead = true;
+      });
+      const sharedItems = cronRunItems(shared);
+      sharedStats.sharedSummarized = sharedItems.itemsProcessed;
+      sharedStats.sharedFailed = sharedItems.itemsFailed;
+      sharedStats.sharedGivenUp = shared.givenUp;
+      sharedStats.sharedStateWriteFailed = shared.stateWriteFailed;
+      sharedStats.sharedDeferred = shared.deferred;
+      sharedStats.sharedStopped = shared.stopped;
+    } catch (error) {
+      const step = sharedCandidatesRead ? "shared_batch" : "shared_candidates";
+      const code = errorCodeForLog(error);
+      console.error("[memory-cron] route=cron_summarize step=%s code=%s", step, code);
+      infraError = (infraError ? infraError + "; " : "") + `${step} code=${code}`;
+    }
+  }
+  const runStats = sharedStats === null ? stats : { ...stats, ...sharedStats };
 
-  // cron_runs에 실행 기록 (격리 — 기록 실패가 본업/응답을 망치지 않게).
+  console.info("Summarize cron complete:", runStats);
+
+  // Record the run in cron_runs (isolated, so a failed record cannot break the
+  // run's work or its response).
   // A session given up this run failed this run, so it is among the failed
   // items and the run's status reflects it.
   try {
     await recordCronRun({
       jobName: "summarize",
       startedAt,
-      itemsProcessed: stats.closed + stats.summarized,
-      itemsFailed: stats.closeFailed + stats.summarizeFailed,
-      stats,
+      itemsProcessed:
+        stats.closed + stats.summarized + (sharedStats?.sharedSummarized ?? 0),
+      itemsFailed:
+        stats.closeFailed + stats.summarizeFailed + (sharedStats?.sharedFailed ?? 0),
+      stats: runStats,
       error: infraError,
       forceFailed: infraError !== null,
     });
   } catch (recordError) {
-    console.error("Summarize cron: failed to record cron_runs row:", recordError);
+    console.error(
+      "[memory-cron] route=cron_summarize step=record code=%s",
+      errorCodeForLog(recordError)
+    );
   }
 
   return NextResponse.json({
     success: true,
-    ...stats,
+    ...runStats,
   });
 }

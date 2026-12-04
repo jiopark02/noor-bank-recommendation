@@ -5,7 +5,7 @@ import { describe, it, expect } from "vitest";
 /**
  * Source probe: what the dashboard shows when a bank read fails.
  *
- * Two rules, both about the money figures and the banner above them:
+ * Two rules, both about what the dashboard draws from bank data:
  *
  *  - Text the server did not send never reaches the screen. A fetch that
  *    rejects and a 2xx body that does not parse end as a fixed sentence, not
@@ -17,7 +17,7 @@ import { describe, it, expect } from "vitest";
  *    are always objects; the summary body is checked by
  *    parseFinanceSummaryResponse, whose rules bankSummaryView.test.ts executes.
  *
- * And what the money figures are made of: every amount comes from the finance
+ * And what the amounts are made of: every amount comes from the finance
  * summary route, and the screen keeps no arithmetic of its own over bank data.
  *
  * WHY A SOURCE PROBE
@@ -143,8 +143,9 @@ describe("dashboard bank reads: a wrong-shaped 2xx is a failed read", () => {
     // check moves after the state is set.
     const setAt = FETCH_LIVE.indexOf("setBank(parsed)");
     expect(setAt).toBeGreaterThan(-1);
+    // The body is held once, so the next step can be read from the same one.
     expect(FETCH_LIVE).toMatch(
-      /const parsed = parseFinanceSummaryResponse\(\s*await readJsonOrFail\(summaryRes, BANK_DATA_LOAD_FAILED\)\s*\);/
+      /const body = await readJsonOrFail\(summaryRes, BANK_DATA_LOAD_FAILED\);\s*const parsed = parseFinanceSummaryResponse\(body\);/
     );
     const check = /if \(parsed === null\) \{\s*throw new Error\(BANK_DATA_LOAD_FAILED\);/;
     expect(FETCH_LIVE).toMatch(check);
@@ -176,8 +177,11 @@ describe("dashboard money figures come only from the summary route", () => {
   });
 
   it("sends the browser's time zone with the summary request", () => {
-    // Red if: the summary request stops naming the browser's time zone.
-    expect(FETCH_LIVE).toContain("body: JSON.stringify({ timeZone: browserTimeZone() }),");
+    // Red if: the summary request stops naming the browser's time zone. That
+    // the update line counts in the same zone is checked in
+    // dashboardView.test.ts.
+    expect(FETCH_LIVE).toContain("const timeZone = browserTimeZone();");
+    expect(FETCH_LIVE).toContain("body: JSON.stringify({ timeZone }),");
   });
 
   it("does not ask for the transaction list it does not draw", () => {
@@ -188,90 +192,79 @@ describe("dashboard money figures come only from the summary route", () => {
   });
 
   it("keeps no arithmetic of its own over bank data", () => {
-    // Red if: a client-side total, net worth or budget comes back.
+    // Red if: a client-side total, net worth or budget comes back. What the
+    // user owns and owes is drawn only from what dashboardView returns, which
+    // takes it from the plan screen's functions (dashboardView.test.ts).
     expect(PAGE).not.toMatch(/\.reduce\(/);
     expect(PAGE).not.toContain("Net Worth");
-    expect(PAGE).not.toContain("netWorth");
+    expect(PAGE).not.toMatch(/\bplanNetWorth\b|\bnetWorthView\b/);
+    expect(PAGE.match(/\bnetWorth\b/g)?.length ?? 0).toBe(
+      PAGE.match(/\bmoney\.netWorth\b/g)?.length ?? 0
+    );
     expect(PAGE).not.toContain("noor_budget");
     expect(PAGE).not.toContain("STORAGE_KEY_BUDGET");
     expect(PAGE).not.toContain("inferredSubscriptions");
   });
 
-  it("decides what to show through bankSummaryView", () => {
-    // Red if: the display state, safe-to-spend gate or missing-bank line is
-    // decided in the page instead of by the tested helper.
+  it("decides what to show through bankSummaryView and dashboardView", () => {
+    // Red if: the display state or the safe-to-spend figure is decided in
+    // the page instead of by the tested helpers, or the page reads a figure
+    // of the summary itself.
     expect(PAGE).toContain("decideBankView({");
-    expect(PAGE).toContain("const moneyDisplay: MoneyDisplayState = view.figures;");
-    expect(PAGE).toContain("missingBanksNote(view.missingFrom)");
-    expect(PAGE).toContain("if (!view.showSafeToSpend) {");
-    // The spending sign is decided by the helper, never typed in front of it.
-    expect(PAGE).toContain("{formatSpending(figures.spending)}");
-    expect(PAGE).not.toMatch(/-\{formatCents\(figures\.spending\)\}/);
-    // The safe-to-spend amount is read only after that gate. (The spendable
-    // cash figure, a balance total, may be read before it.)
-    const gateAt = PAGE.indexOf("if (!view.showSafeToSpend) {");
-    expect(PAGE.indexOf("amountCents")).toBeGreaterThan(gateAt);
-    // The sentence comes from the tested helper, and a shortfall is never
-    // read from the uncovered-obligations field, which can be 0 while the
-    // figure is negative.
-    expect(PAGE.indexOf("safeToSpendLines(")).toBeGreaterThan(gateAt);
-    // The cushion the sentence names is the one the figure was computed
-    // with, read from the summary; the page writes no amount of its own.
-    expect(PAGE).toContain(
-      "safeToSpendLines(s.amountCents ?? 0, s.horizon, s.totals.cushionFloorCents)"
+    expect(PAGE).toMatch(
+      /const money = dashboardMoney\(\{\s*view,\s*response: bank,\s*planAccounts,\s*nextAction,\s*timeZone: sentTimeZone,\s*now: new Date\(\),\s*\}\);/
     );
+    expect(PAGE).not.toMatch(/\bbank\.summary\b|\bsummary\.\w/);
+    expect(PAGE).not.toContain("amountCents");
+    expect(PAGE).not.toContain("safeToSpend");
+    // A shortfall is never read from the uncovered-obligations field, which
+    // can be 0 while the figure is negative.
     expect(PAGE).not.toContain("uncoveredObligationsCents");
   });
 });
 
 /*
- * Dollar amounts on the screen. Every amount drawn in the page's markup is
- * inside MoneyFigure (no amount while loading or after a failed load) or a
- * recurring item's row value, from a list that is emptied when a load starts
- * and filled only from a ready answer. The assistant text above the markup
- * builds its amounts only past the safe-to-spend gate (checked above).
+ * Dollar amounts on the screen. The page formats no amount: every sentence
+ * that can carry one comes from dashboardMoney, which gives none while
+ * loading, after a failed load or with no bank connected
+ * (dashboardView.test.ts executes that). Each part of its answer is drawn
+ * only inside the branch for its own kind. The answer it works from is
+ * emptied when a load starts and set only from a checked body.
  *
  * Mutations that turn this block red:
- *   - any figure moved out of MoneyFigure
- *   - the recurring list filled without the ready gate, or not emptied when a
- *     load starts
+ *   - an amount formatted, or a dollar sign written, in the page
+ *   - a part of the ready answer drawn outside the ready branch
+ *   - the answer not emptied when a load starts
  */
-const FORMAT_CALL = /\bformat(?:Cents|CentsOrDash|MonthlyOrUnknown|Spending)\(([^)]*)\)/g;
-
 describe("dashboard: no amount drawn while loading or after a failure", () => {
   const JSX = slice(PAGE, "<PageLayout>", "</PageLayout>");
 
-  it("every amount is inside MoneyFigure or is a recurring item's row value", () => {
-    const ranges: Array<[number, number]> = [];
-    const open = /<MoneyFigure state=\{moneyDisplay\}>/g;
-    for (let m = open.exec(JSX); m; m = open.exec(JSX)) {
-      const close = JSX.indexOf("</MoneyFigure>", m.index);
-      ranges.push([m.index, close < 0 ? JSX.length : close]);
-    }
-    let guarded = 0;
-    let rows = 0;
-    const bare: string[] = [];
-    FORMAT_CALL.lastIndex = 0;
-    for (let m = FORMAT_CALL.exec(JSX); m; m = FORMAT_CALL.exec(JSX)) {
-      const at = m.index;
-      if (ranges.some(([s, e]) => at > s && at < e)) guarded++;
-      else if (/^\s*item\./.test(m[1])) rows++;
-      else bare.push(m[0]);
-    }
-    expect(bare).toEqual([]);
-    expect(guarded).toBeGreaterThanOrEqual(5);
-    expect(rows).toBeGreaterThan(0);
-    expect(JSX).not.toMatch(/toFixed\(/);
+  it("the page formats no amount and writes no dollar sign", () => {
+    expect(PAGE).not.toMatch(/\bformat\w*\(/);
+    expect(PAGE).not.toMatch(/toFixed\(|toLocaleString\(|Intl\.NumberFormat/);
+    expect(JSX.replace(/\$\{/g, "")).not.toContain("$");
   });
 
-  it("the recurring rows come only from a ready answer, emptied when a load starts", () => {
-    const bindings = JSX.match(/\.map\(\(\s*item\b/g) ?? [];
-    const fromList = JSX.match(/figures\.recurringItems(?:\.slice\([^)]*\))?\.map\(\(\s*item\b/g) ?? [];
-    expect(bindings.length).toBeGreaterThan(0);
-    expect(fromList.length).toBe(bindings.length);
-    expect(PAGE).toContain('const summary = view.figures === "ready" && bank ? bank.summary : null;');
-    expect(PAGE).toContain("recurringItems: summary ? summary.recurring.items : [],");
+  it("each part of the ready answer is drawn only inside the ready branch", () => {
+    // Every block opens on one kind and closes before the next opens.
+    const blocks = JSX.split(/\{money\.kind === "/).slice(1);
+    expect(blocks.length).toBeGreaterThan(0);
+    for (const block of blocks) {
+      const kind = block.slice(0, block.indexOf('"'));
+      for (const part of ["status", "comingUp", "updated", "netWorth"]) {
+        if (block.includes(`money.${part}`)) expect(kind, part).toBe("ready");
+      }
+      // The Reconnect link is carried by the ready and the unavailable answer.
+      if (block.includes("money.reconnect")) expect(["ready", "unavailable"], "reconnect").toContain(kind);
+      for (const part of ["line", "link"]) {
+        if (new RegExp(`money\\.${part}\\b`).test(block)) expect(kind, part).not.toBe("ready");
+      }
+    }
+    const beforeFirst = JSX.slice(0, JSX.indexOf('{money.kind === "'));
+    expect(beforeFirst).not.toMatch(/\bmoney\./);
+  });
 
+  it("the answer is emptied when a load starts and set only from a checked body", () => {
     const reset = FETCH_LIVE.slice(0, FETCH_LIVE.indexOf("await "));
     expect(reset).toContain("setBank(null);");
     const elsewhere = PAGE.replace(FETCH_LIVE, "");
@@ -282,11 +275,104 @@ describe("dashboard: no amount drawn while loading or after a failure", () => {
 });
 
 /*
+ * The status card and the blocks under it.
+ *
+ * Mutations that turn this block red:
+ *   - the status, its action, or whether either is drawn, decided in the page
+ *     instead of by dashboardMoney (which takes them from dashboardStatus)
+ *   - the blocks drawn in another order
+ *   - the action row given a click handler, a button, a request or a storage
+ *     write: it is a link that only goes somewhere
+ *   - the next step kept from an earlier load when a new one starts
+ *   - the next step read from anywhere but the summary body just checked
+ *   - the summary dropped somewhere without the next step it came with
+ */
+describe("dashboard: the status card", () => {
+  const JSX = slice(PAGE, "<PageLayout>", "</PageLayout>");
+  const CARD = code(read("../../app/dashboard/StatusCard.tsx"));
+
+  it("draws only what dashboardMoney returns", () => {
+    expect(PAGE).not.toMatch(/\bdashboardStatus\(|\bnextActionCard\(|\bnextStepLink\(|NEXT_STEP_LINKS/);
+    expect(JSX.match(/<StatusCard\b[^>]*\/>/g) ?? []).toEqual(["<StatusCard status={money.status} />"]);
+    // The page reads no field of the next step itself.
+    expect(PAGE).not.toMatch(/\bnextAction\s*\??\.\s*\w/);
+    expect(PAGE).not.toMatch(/\.pick\b/);
+  });
+
+  it("the update line, the status, the charges coming up, the net worth, then the household", () => {
+    const order = [
+      "{money.updated}",
+      "<StatusCard status={money.status} />",
+      "{money.comingUp.allLabel}",
+      "{money.netWorth.amount}",
+      "<HouseholdCard />",
+    ].map((marker) => {
+      const at = JSX.indexOf(marker);
+      expect(at, marker).toBeGreaterThan(-1);
+      return at;
+    });
+    expect(order.slice().sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("T8: the action row is one link that only goes somewhere", () => {
+    const links = CARD.match(/<Link\b[\s\S]*?<\/Link>/g) ?? [];
+    expect(links).toHaveLength(1);
+    const row = links[0];
+    expect(row.match(/href=/g) ?? []).toEqual(["href="]);
+    expect(row).toContain("href={action.href}");
+    expect(row).toContain("{action.label}");
+    expect(row).not.toMatch(/<button\b|<a\b|<form\b|onClick|onSubmit|onMouse|onPointer|onTouch/);
+    // The only control besides it opens the cushion line, in this file's state.
+    expect(CARD.match(/onClick=/g) ?? []).toEqual(["onClick="]);
+    expect(CARD).toContain("onClick={() => setOpen((was) => !was)}");
+    expect(CARD).not.toMatch(/\bfetch\b|localStorage|sessionStorage|indexedDB|document\.cookie|router\.|useRouter/);
+    expect(CARD).not.toMatch(/\bformat\w*\(/);
+  });
+
+  it("no tabular figures or monospace face on the dashboard; amounts carry ui-amount", () => {
+    for (const [file, source] of [["page", PAGE], ["StatusCard", CARD]] as const) {
+      expect(source, file).not.toMatch(/tabular-nums|font-mono|monospace|font-variant-numeric/);
+    }
+    expect(JSX).toMatch(/className="[^"]*\bui-amount\b[^"]*">\{row\.amount\}/);
+  });
+
+  it("drops the previous next step before the request, and sets it only from the checked body", () => {
+    const reset = FETCH_LIVE.slice(0, FETCH_LIVE.indexOf("await "));
+    expect(reset).toContain("setNextAction(null);");
+    expect(PAGE.match(/setNextAction\((?!null\))[^)]*\)+;/g) ?? []).toEqual([
+      "setNextAction(parseSummaryNextAction(body));",
+    ]);
+    const setAt = FETCH_LIVE.indexOf("setNextAction(parseSummaryNextAction(body));");
+    expect(setAt).toBeGreaterThan(FETCH_LIVE.indexOf("setBank(parsed);"));
+    expect(setAt).toBeGreaterThan(FETCH_LIVE.search(/if \(parsed === null\) \{/));
+    expect(PAGE).toContain("useState<ScreenNextAction | null>(null)");
+  });
+
+  // Red if: a place that drops the summary keeps the next step that came
+  // with it.
+  it("drops the next step wherever the summary is dropped", () => {
+    const dropped = PAGE.match(/setBank\(null\);/g) ?? [];
+    const together = PAGE.match(/setBank\(null\);\s*setNextAction\(null\);/g) ?? [];
+    expect(dropped.length).toBeGreaterThan(0);
+    expect(together.length).toBe(dropped.length);
+    // And never the other way round: the next step is dropped nowhere else.
+    expect((PAGE.match(/setNextAction\(null\);/g) ?? []).length).toBe(dropped.length);
+    // Each region that drops the summary is covered: the connection check,
+    // the summary load's early return and reset, and its no-connection answer.
+    expect(MOUNT_EFFECT).toMatch(/setBank\(null\);\s*setNextAction\(null\);/);
+    expect(FETCH_LIVE.match(/setBank\(null\);\s*setNextAction\(null\);/g) ?? []).toHaveLength(
+      (FETCH_LIVE.match(/setBank\(null\);/g) ?? []).length
+    );
+  });
+});
+
+/*
  * Mutations that turn this block red:
  *   - the summary state typed with the route's full body type again
- *   - the period line dropped, or moved away from the 90-day figures
+ *   - the account list read from anywhere but the summary body just checked,
+ *     or kept from an earlier load when a new one starts
  */
-describe("dashboard: checked fields and the incomplete-period line", () => {
+describe("dashboard: checked fields", () => {
   it("holds the summary in the checked type only", () => {
     expect(PAGE).toContain("useState<ScreenSummaryResponse | null>(null)");
     expect(PAGE).not.toMatch(/\bFinanceSummaryResponse\b/);
@@ -294,15 +380,15 @@ describe("dashboard: checked fields and the incomplete-period line", () => {
     expect(PAGE).not.toMatch(/\bas any\b|as unknown as/);
   });
 
-  it("puts the period line next to the 90-day figures", () => {
-    expect(PAGE).toContain("const periodNote = summaryPeriodNote(view, bank);");
-    expect(slice(PAGE, "{DISPLAY_WINDOW_LABEL}</p>", "Income</p>")).toContain("{periodNote}");
-  });
-
-  // Red if: the window heading is a literal again, apart from the window the
-  // route computes the figures over.
-  it("takes the window heading from the shared constant", () => {
-    expect(PAGE).not.toContain("Last 90 days");
-    expect(PAGE).toContain("{DISPLAY_WINDOW_LABEL}");
+  it("reads the account list from the checked body, after the figures, and drops it with them", () => {
+    expect(PAGE).toContain("useState<PlanAccount[] | null>(null)");
+    expect(PAGE.match(/setPlanAccounts\((?!null\))[^;]*;/g) ?? []).toEqual([
+      "setPlanAccounts(parsePlanAccounts(body));",
+    ]);
+    expect(FETCH_LIVE.indexOf("setPlanAccounts(parsePlanAccounts(body));")).toBeGreaterThan(
+      FETCH_LIVE.indexOf("setBank(parsed);")
+    );
+    const reset = FETCH_LIVE.slice(0, FETCH_LIVE.indexOf("await "));
+    expect(reset).toContain("setPlanAccounts(null);");
   });
 });
