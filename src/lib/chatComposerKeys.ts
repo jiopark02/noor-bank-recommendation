@@ -56,6 +56,35 @@ export function remainingCharsNotice(
   return remaining <= CHAT_REMAINING_NOTICE_AT ? remaining : null;
 }
 
+export interface RemainingCharsLabel {
+  // What the screen draws.
+  shown: string;
+  // What a screen reader reads: the same words, never a minus sign.
+  spoken: string;
+  // True once the draft is over the limit and cannot be sent.
+  over: boolean;
+}
+
+/**
+ * The words for a remainingCharsNotice value. At zero or above the screen
+ * draws the bare count and a screen reader hears "N characters left". Below
+ * zero both draw and read "N characters over the limit", N counted without a
+ * sign, since the send button is then off and the count alone would not say
+ * why. One character takes the singular.
+ */
+export function remainingCharsLabel(remaining: number): RemainingCharsLabel {
+  if (remaining < 0) {
+    const over = -remaining;
+    const sentence = `${over} ${over === 1 ? "character" : "characters"} over the limit`;
+    return { shown: sentence, spoken: sentence, over: true };
+  }
+  return {
+    shown: String(remaining),
+    spoken: `${remaining} ${remaining === 1 ? "character" : "characters"} left`,
+    over: false,
+  };
+}
+
 /**
  * The draft's length as the send path measures it: the send path trims the
  * text before it checks the limit and sends it, so leading and trailing

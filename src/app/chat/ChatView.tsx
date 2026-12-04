@@ -8,6 +8,7 @@ import {
   draftRemainingNotice,
   isAtConversationEnd,
   isDraftSendable,
+  remainingCharsLabel,
   shouldSendOnEnter,
 } from "@/lib/chatComposerKeys";
 import {
@@ -231,6 +232,7 @@ export function ChatComposer({
   // limit cannot be sent by the button or by Enter, and stays in the box.
   const canSend = isDraftSendable(draft) && !disabled;
   const remaining = draftRemainingNotice(draft);
+  const remainingLabel = remaining === null ? null : remainingCharsLabel(remaining);
 
   // Fits the box to its text and tells the conversation how much it grew.
   const fitBox = useCallback(() => {
@@ -326,17 +328,25 @@ export function ChatComposer({
           aria-describedby={remaining === null ? undefined : "chat-remaining"}
           className={`flex-1 min-w-0 min-h-[44px] resize-none rounded-ui-sm bg-ui-surface px-3 py-[10px] text-[16px] leading-6 text-ui-ink placeholder:text-ui-muted ${CHAT_FOCUS_RING}`}
         />
-        {remaining === null ? null : (
+        {remainingLabel === null ? null : (
           // As tall as the send button and on the same bottom edge, so the
-          // count stays level with it however tall the box grows.
+          // count stays level with it however tall the box grows. The
+          // over-the-limit sentence is drawn in ink and wraps within a narrow
+          // width, so the box keeps most of the row.
           <span
             id="chat-remaining"
-            className="flex-none h-11 flex items-center text-[12px] text-ui-muted"
+            className={`flex-none h-11 flex items-center max-w-[7rem] text-right text-[12px] leading-tight ${
+              remainingLabel.over ? "text-ui-ink" : "text-ui-muted"
+            }`}
           >
-            {remaining}
-            <span className="sr-only">
-              {remaining < 0 ? " characters, over the limit" : " characters left"}
-            </span>
+            {remainingLabel.over ? (
+              remainingLabel.shown
+            ) : (
+              <>
+                <span aria-hidden="true">{remainingLabel.shown}</span>
+                <span className="sr-only">{remainingLabel.spoken}</span>
+              </>
+            )}
           </span>
         )}
         <button

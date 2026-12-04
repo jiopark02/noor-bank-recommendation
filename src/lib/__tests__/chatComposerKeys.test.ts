@@ -11,6 +11,7 @@ import {
   draftSendLength,
   isAtConversationEnd,
   isDraftSendable,
+  remainingCharsLabel,
   remainingCharsNotice,
   shouldSendOnEnter,
   shouldSendOnKey,
@@ -73,6 +74,65 @@ describe("remainingCharsNotice", () => {
     expect(remainingCharsNotice(500, 1000)).toBe(500);
     expect(remainingCharsNotice(1000, 1000)).toBe(0);
     expect(remainingCharsNotice(1010, 1000)).toBe(-10);
+  });
+});
+
+describe("remainingCharsLabel", () => {
+  it("one character over says so, in the singular and with no minus sign", () => {
+    expect(remainingCharsLabel(-1)).toEqual({
+      shown: "1 character over the limit",
+      spoken: "1 character over the limit",
+      over: true,
+    });
+  });
+
+  it("several characters over says how many", () => {
+    const label = remainingCharsLabel(-37);
+    expect(label).toEqual({
+      shown: "37 characters over the limit",
+      spoken: "37 characters over the limit",
+      over: true,
+    });
+    expect(label.spoken).not.toContain("-");
+  });
+
+  it("exactly at the limit is a count of zero, not over", () => {
+    expect(remainingCharsLabel(0)).toEqual({
+      shown: "0",
+      spoken: "0 characters left",
+      over: false,
+    });
+  });
+
+  it("while the count is shown it is the bare number, read as characters left", () => {
+    expect(remainingCharsLabel(CHAT_REMAINING_NOTICE_AT)).toEqual({
+      shown: "500",
+      spoken: "500 characters left",
+      over: false,
+    });
+    expect(remainingCharsLabel(1)).toEqual({
+      shown: "1",
+      spoken: "1 character left",
+      over: false,
+    });
+  });
+});
+
+describe("the count as drawn", () => {
+  const view = readFileSync(
+    fileURLToPath(new URL("../../app/chat/ChatView.tsx", import.meta.url)),
+    "utf8"
+  );
+
+  it("uses the label, drawn in ink once over the limit", () => {
+    expect(view).toContain("remainingCharsLabel(remaining)");
+    expect(view).toMatch(/remainingLabel\.over \? "text-ui-ink" : "text-ui-muted"/);
+    expect(view).not.toMatch(/remaining < 0/);
+  });
+
+  it("a screen reader reads the label's words, never the bare number", () => {
+    expect(view).toContain('<span aria-hidden="true">{remainingLabel.shown}</span>');
+    expect(view).toContain('<span className="sr-only">{remainingLabel.spoken}</span>');
   });
 });
 
