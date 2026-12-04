@@ -177,6 +177,11 @@ describe("the chat screen draws the blocks", () => {
     expect(html).toContain('<span class="block ml-7 my-0.5">• b</span>');
   });
 
+  it("the answer block carries no flex-only width class", () => {
+    const html = answer("Text");
+    expect(html.slice(0, html.indexOf(">"))).not.toContain("min-w-0");
+  });
+
   it("bold stays bold; links and code stay text", () => {
     const html = answer("**Rent** at [site](https://x.example) `code`");
     expect(html).toContain("<strong>Rent</strong> at [site](https://x.example) `code`");

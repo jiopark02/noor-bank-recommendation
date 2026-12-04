@@ -181,7 +181,7 @@ export function ChatMessageList({
           <div
             key={msg.id}
             data-chat-role="assistant"
-            className={`min-w-0 text-[15px] leading-relaxed text-ui-ink ${CHAT_WRAP_ANYWHERE}`}
+            className={`text-[15px] leading-relaxed text-ui-ink ${CHAT_WRAP_ANYWHERE}`}
           >
             <span className="sr-only">Noor: </span>
             {formatContent(msg.content)}
@@ -327,9 +327,11 @@ export function ChatComposer({
           className={`flex-1 min-w-0 min-h-[44px] resize-none rounded-ui-sm bg-ui-surface px-3 py-[10px] text-[16px] leading-6 text-ui-ink placeholder:text-ui-muted ${CHAT_FOCUS_RING}`}
         />
         {remaining === null ? null : (
+          // As tall as the send button and on the same bottom edge, so the
+          // count stays level with it however tall the box grows.
           <span
             id="chat-remaining"
-            className="flex-none self-center text-[12px] text-ui-muted"
+            className="flex-none h-11 flex items-center text-[12px] text-ui-muted"
           >
             {remaining}
             <span className="sr-only">

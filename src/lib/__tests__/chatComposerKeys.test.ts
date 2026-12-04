@@ -137,6 +137,22 @@ describe("composerHeight", () => {
   });
 });
 
+describe("the count sits level with the send button", () => {
+  const view = readFileSync(
+    fileURLToPath(new URL("../../app/chat/ChatView.tsx", import.meta.url)),
+    "utf8"
+  );
+
+  it("the row aligns to its bottom, and the count is as tall as the button", () => {
+    expect(view).toMatch(/<form\s+className=\{`[^`]*\bitems-end\b/);
+    expect(view).toMatch(/aria-label="Send"[\s\S]*?className=\{`w-11 h-11 /);
+    const count = view.slice(view.indexOf('id="chat-remaining"'));
+    const className = count.slice(0, count.indexOf(">"));
+    expect(className).toContain("h-11 flex items-center");
+    expect(className).not.toContain("self-center");
+  });
+});
+
 describe("the box refits when the window changes size", () => {
   const view = readFileSync(
     fileURLToPath(new URL("../../app/chat/ChatView.tsx", import.meta.url)),
