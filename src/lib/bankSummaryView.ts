@@ -1615,9 +1615,12 @@ function allInMoneyLabel(total: number): string {
  *   unknown  - the recurring total is unknown: the charges could not be told
  *              yet, which is not the same as having none
  *   none     - the total is known and no recurring charge was found
- *   not_soon - charges were found, but none falls in comingUp's period;
+ *   not_soon - charges were found, but comingUp listed none of them;
  *              `allLabel` is the same link text comingUp gives
  * Meant for a summary comingUp returned null for; it does not look at dates.
+ * So not_soon covers every reason comingUp leaves a charge out: a date after
+ * the period, a date that has passed, no expected date, a payment pending or
+ * already taken as made. A sentence drawn for it must hold in each of them.
  */
 export function comingUpEmpty(
   summary: ScreenSummary

@@ -6,7 +6,12 @@ import { useRouter } from "next/navigation";
 import { PageLayout } from "@/components/layout";
 import HouseholdCard from "./HouseholdCard";
 import StatusCard from "./StatusCard";
-import { COMING_UP_TITLE, NET_WORTH_TITLE, dashboardMoney } from "./dashboardView";
+import {
+  COMING_UP_TITLE,
+  NET_WORTH_TITLE,
+  comingUpMissingNote,
+  dashboardMoney,
+} from "./dashboardView";
 import { buildJsonAuthorizedHeaders } from "@/lib/supabaseAuthHeaders";
 import { getSupabaseBearerHeaders, readSession } from "@/lib/supabase-browser";
 import {
@@ -358,6 +363,9 @@ export default function HomePage() {
     timeZone: sentTimeZone,
     now: new Date(),
   });
+  // The banks the figures leave out, named in the Coming up block as Money
+  // names them; null unless the figures are ready and a bank was not read.
+  const comingUpNote = comingUpMissingNote(money, view);
 
   // Reloads rather than reading again: a client whose auth read has hung stays
   // hung until the page recreates it.
@@ -482,6 +490,9 @@ export default function HomePage() {
                   </li>
                 ))}
               </ul>
+              {comingUpNote !== null && (
+                <p className="mt-1 text-[13px] text-ui-muted">{comingUpNote}</p>
+              )}
               <Link
                 href={money.comingUp.href}
                 className={`${FRAME_END_LINK} text-[14px] text-ui-ink underline underline-offset-2`}
@@ -493,6 +504,9 @@ export default function HomePage() {
           {money.comingUp.kind === "line" && (
             <>
               <p className="mt-2 text-[15px] text-ui-muted">{money.comingUp.line}</p>
+              {comingUpNote !== null && (
+                <p className="mt-1 text-[13px] text-ui-muted">{comingUpNote}</p>
+              )}
               {money.comingUp.link !== null && (
                 <Link
                   href={money.comingUp.link.href}

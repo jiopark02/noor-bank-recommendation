@@ -2,9 +2,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import { type PlanAccount } from "../planView";
+import { spendTab } from "../../app/money/moneyView";
 import {
   comingUpEmpty,
   decideBankView,
+  missingBanksNote,
   type BankView,
   type ScreenSummary,
   type ScreenSummaryResponse,
@@ -15,6 +17,7 @@ import {
   COMING_UP_UNKNOWN,
   NET_WORTH_BANKS_NOT_READ,
   NET_WORTH_NONE_COUNTED,
+  comingUpMissingNote,
   dashboardMoney,
   type DashboardInput,
   type DashboardMoney,
@@ -51,6 +54,15 @@ import {
  *     losing its height or its margin above and below      -> "layout"
  *   - the update line taken out of the status card's wrapper, or a gap
  *     put between them, or the row's 44px height dropped   -> "layout"
+ *   - comingUpEmpty answering "none" (or anything but not_soon) for charges
+ *     that are only past due, only without a date, or only pending or paid,
+ *     or the not_soon sentence naming a period or a time the screen does not
+ *     show                                                 -> "not listed"
+ *   - the Coming up block drawing no note, or its own text, when a bank was
+ *     not read: under rows, under the none, unknown or not_soon sentence; a
+ *     note drawn in a state other than ready, or when every bank was read;
+ *     the note drawn after the frame-end link, or in only one branch; a
+ *     rule that differs from Money's spend tab           -> "missing banks"
  */
 
 function read(relativePath: string): string {
@@ -267,6 +279,96 @@ describe("Coming up: none and not known yet are told apart", () => {
 
   it("charges in the period are still listed as rows", () => {
     expect(at({ totalMonthlyCents: 1599, items: [charge("Netflix", "2026-11-20")] }).kind).toBe("rows");
+  });
+});
+
+describe("not listed: the not_soon sentence holds whatever kept the charges out", () => {
+  const notSoon = { kind: "line", line: COMING_UP_NOT_SOON, link: { href: "/money", label: "All 1 in Money" } };
+  const only = (item: Item) => {
+    const s = summary({ recurring: { totalMonthlyCents: 1599, items: [item] } });
+    return { empty: comingUpEmpty(s), block: ready(input({ response: response({ summary: s }) })).comingUp };
+  };
+
+  it.each<[string, Item]>([
+    ["only past due", { ...charge("Rent", "2026-11-10"), pastDue: true }],
+    ["only past due, date not yet reached", { ...charge("Rent", "2026-11-20"), pastDue: true }],
+    ["only no date", charge("Gym", null)],
+    ["only a date filled in with today", { ...charge("Gym", "2026-11-18"), nextDateAssumedToday: true }],
+    ["only a payment pending", { ...charge("Phone", "2026-11-20"), paymentSincePredicted: "pending" }],
+    ["only a payment taken as made", { ...charge("Phone", "2026-11-20"), paymentSincePredicted: "counted" }],
+    ["only after the period", charge("Gym", "2026-12-15")],
+  ])("%s: not_soon, with the not_soon sentence and the link to Money", (_l, item) => {
+    const { empty, block } = only(item);
+    expect(empty).toEqual({ kind: "not_soon", allLabel: "All 1 in Money" });
+    expect(block).toEqual(notSoon);
+  });
+
+  it("the sentence names no period and no time the screen may not show", () => {
+    expect(COMING_UP_NOT_SOON).toBe("None of your recurring charges has a date coming up soon.");
+    expect(COMING_UP_NOT_SOON).not.toMatch(/\bperiod\b|\bthis\b|\bbefore\b|\bexpected\b/i);
+  });
+});
+
+describe("missing banks: Coming up names the banks not read, as Money does", () => {
+  const withBank2Unread = (recurring: ScreenSummary["recurring"]) => {
+    const r = response({ connections: [ok(1), failed(2)], summary: summary({ recurring }) });
+    const i = input({ response: r });
+    return { money: dashboardMoney(i), view: i.view, r };
+  };
+  const cases: Array<[string, ScreenSummary["recurring"], string]> = [
+    ["rows", { totalMonthlyCents: 1599, items: [charge("Netflix", "2026-11-20")] }, "rows"],
+    ["none", { totalMonthlyCents: 0, items: [] }, "line"],
+    ["unknown", { totalMonthlyCents: null, items: [] }, "line"],
+    ["not_soon", { totalMonthlyCents: 1599, items: [charge("Gym", "2026-12-15")] }, "line"],
+  ];
+
+  it.each(cases)("%s: Money's own note, from missingBanksNote", (_l, recurring, kind) => {
+    const { money, view } = withBank2Unread(recurring);
+    expect(money.kind).toBe("ready");
+    expect(money.comingUp.kind).toBe(kind);
+    expect(comingUpMissingNote(money, view)).toBe(missingBanksNote(view.missingFrom));
+    expect(comingUpMissingNote(money, view)).toBe("Doesn't include Bank 2");
+  });
+
+  it.each(cases)("%s: the same rule as Money's spend tab, which keeps its note with rows or without", (_l, recurring) => {
+    const { money, view, r } = withBank2Unread(recurring);
+    const tab = spendTab(view, r, []);
+    expect(tab.kind).toBe("ready");
+    if (tab.kind === "ready") expect(comingUpMissingNote(money, view)).toBe(tab.value.missingNote);
+  });
+
+  it("no note when every bank was read, or in any state but ready", () => {
+    const all = input();
+    expect(comingUpMissingNote(dashboardMoney(all), all.view)).toBeNull();
+    const stale = response({ connections: [ok(1), failed(2)] });
+    for (const view of [
+      decideBankView({ hasActiveConnection: false, fetchState: "idle", response: stale }),
+      decideBankView({ hasActiveConnection: true, fetchState: "loading", response: stale }),
+      decideBankView({ hasActiveConnection: true, fetchState: "failed", response: stale }),
+      decideBankView({ hasActiveConnection: true, fetchState: "loaded", response: response({ summary: null }) }),
+    ]) {
+      const money = dashboardMoney({ ...input(), view, response: stale });
+      expect(money.kind).not.toBe("ready");
+      // A view that names a bank would still give no note outside ready.
+      expect(comingUpMissingNote(money, { ...view, missingFrom: ["Bank 2"] })).toBeNull();
+    }
+  });
+
+  it("the page draws the note in both branches, after the rows or the sentence and before the link", () => {
+    const JSX = PAGE.slice(PAGE.indexOf("<PageLayout>"), PAGE.indexOf("</PageLayout>"));
+    expect(PAGE).toContain("const comingUpNote = comingUpMissingNote(money, view);");
+    const frame = JSX.slice(JSX.indexOf("{COMING_UP_TITLE}"), JSX.indexOf("{NET_WORTH_TITLE}"));
+    const note = /\{comingUpNote !== null && \(\s*<p className="[^"]*">\{comingUpNote\}<\/p>\s*\)\}/g;
+    expect(frame.match(note) ?? []).toHaveLength(2);
+    const rows = frame.slice(frame.indexOf('money.comingUp.kind === "rows"'), frame.indexOf('money.comingUp.kind === "line"'));
+    expect(rows.indexOf("</ul>")).toBeLessThan(rows.indexOf("{comingUpNote}"));
+    expect(rows.indexOf("{comingUpNote}")).toBeLessThan(rows.indexOf("{money.comingUp.allLabel}"));
+    const line = frame.slice(frame.indexOf('money.comingUp.kind === "line"'));
+    expect(line.indexOf("{money.comingUp.line}")).toBeLessThan(line.indexOf("{comingUpNote}"));
+    expect(line.indexOf("{comingUpNote}")).toBeLessThan(line.indexOf("{money.comingUp.link.label}"));
+    // The note's words are Money's: neither file writes them itself.
+    expect(PAGE).not.toContain("Doesn't include");
+    expect(code(read("../../app/dashboard/dashboardView.ts"))).not.toContain("Doesn't include");
   });
 });
 

@@ -16,8 +16,10 @@
 //     one of three states.
 //   - The charges coming up are comingUp's, over the figure's period, counted
 //     from today on the calendar of the zone the request carried. When it
-//     lists none, comingUpEmpty says whether there are none, none in the
-//     period, or none known yet, and each has its own sentence.
+//     lists none, comingUpEmpty says whether there are none, none listed
+//     (whatever the reason), or none known yet, and each has its own
+//     sentence. When the figures leave a bank out, the block also draws
+//     Money's note naming it (comingUpMissingNote), with rows or without.
 //   - The update line is counted in that zone too, the same rule as Money and
 //     Plan (connectionsUpdatedLine). A bank that needs signing in again adds
 //     one Reconnect link to that line, whatever the status says, and to the
@@ -35,6 +37,7 @@ import {
   comingUpEmpty,
   connectionsUpdatedLine,
   dashboardStatus,
+  missingBanksNote,
   type BankView,
   type ComingUpRow,
   type DashboardLink,
@@ -65,7 +68,12 @@ export const COMING_UP_NOT_READ = "We couldn't read your recurring charges just 
 export const COMING_UP_UNKNOWN =
   "We can't tell your recurring charges yet; they show up once your bank has enough history.";
 export const COMING_UP_NONE = "No recurring charges found in your bank history.";
-export const COMING_UP_NOT_SOON = "None of your recurring charges is expected before this period ends.";
+/**
+ * comingUpEmpty's not_soon: true whether the charges fall after the period,
+ * are past due, have no expected date, or are pending or paid. It names no
+ * period, since the screen may show none.
+ */
+export const COMING_UP_NOT_SOON = "None of your recurring charges has a date coming up soon.";
 
 export const NET_WORTH_NO_CONNECTION = "Connect a bank to see what you own and what you owe.";
 export const NET_WORTH_NOT_READ = "We couldn't read what you own and owe just now.";
@@ -192,6 +200,18 @@ export function dashboardMoney(input: DashboardInput): DashboardMoney {
         ? figure
         : netWorthSays(worth.kind === "empty" ? NET_WORTH_NONE_COUNTED : NET_WORTH_BANKS_NOT_READ, figure.notCounted),
   };
+}
+
+/**
+ * The line drawn in the Coming up block under its rows or its sentence when
+ * the figures leave a bank out: Money's own note (missingBanksNote), under the
+ * same rule Money follows, which draws it whenever the figures are ready
+ * whether or not there are rows. null in every other state, and when every
+ * bank was read.
+ */
+export function comingUpMissingNote(money: DashboardMoney, view: BankView): string | null {
+  if (money.kind !== "ready" || money.comingUp.kind === "blank") return null;
+  return missingBanksNote(view.missingFrom);
 }
 
 function comingUpLine(empty: ReturnType<typeof comingUpEmpty>): ComingUpBlock {
