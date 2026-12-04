@@ -1,6 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState, type Ref } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
 import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
 import { parseAnswerBlocks } from "@/lib/chatAnswerBlocks";
 import {
@@ -12,6 +19,7 @@ import {
   remainingCharsLabel,
   shouldSendOnEnter,
 } from "@/lib/chatComposerKeys";
+import { isFoldedTextCut, scrollAfterFold } from "@/lib/chatMessageCollapse";
 import {
   FINE_POINTER_QUERY,
   focusAfterSend,
@@ -26,7 +34,9 @@ import { STARTER_PROMPT_LIMIT, type StarterPrompt } from "@/lib/chatStarterPromp
  * line shown while a request is in flight, the error row and the message
  * dock. Props only: the page owns the session, the profile and the
  * conversation, and nothing here reads storage, fetches or navigates. The
- * only state is the dock's draft text.
+ * state here is for drawing only: the dock's draft text and height, and in
+ * each of the user's bubbles whether a long message is unfolded. None of it
+ * survives a reload.
  *
  * Kept under src/app so Tailwind sees its class names.
  */
@@ -157,6 +167,111 @@ export function ChatEmptyState({
   );
 }
 
+// The fold button at the foot of the user's bubble. Its own export so the
+// tests can draw both states; the bubble draws it only when its folded text
+// is cut. White on the ink bubble, with a white focus ring, since the ink
+// ring the other controls use would not show there.
+export function ChatFoldButton({
+  expanded,
+  onToggle,
+}: {
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      onClick={onToggle}
+      className="-mb-3 flex min-h-[44px] items-center pr-4 rounded-ui-sm text-[13px] font-medium text-white underline underline-offset-2 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+    >
+      {expanded ? "Show less" : "Show more"}
+    </button>
+  );
+}
+
+// The user's message in its bubble. A message taller than
+// CHAT_USER_MESSAGE_FOLDED_LINES screen lines is drawn folded to that many,
+// with a button to unfold it and fold it again. Whether it is open lives here
+// only, so a reload or a return to the chat draws it folded again.
+function ChatUserBubble({ content }: { content: string }) {
+  const [expanded, setExpanded] = useState(false);
+  // Whether the folded text is cut, as last measured while folded. It is
+  // kept while the bubble is open, where the text is never cut, so the
+  // button stays to fold it again.
+  const [cut, setCut] = useState(false);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  // Set by a press that folds the bubble, so the scroll check runs after
+  // that fold only, not when the bubble first appears.
+  const foldedByPressRef = useRef(false);
+
+  // Measured before the screen is painted, so a long message does not show
+  // first without its button and then jump; measured again whenever the
+  // body's size changes (a resized or rotated window rewraps the text). Only
+  // while folded: an open body is never cut, and that reading would hide the
+  // button.
+  useLayoutEffect(() => {
+    if (expanded) return;
+    const body = bodyRef.current;
+    if (!body) return;
+    const measure = () => setCut(isFoldedTextCut(body.scrollHeight, body.clientHeight));
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [expanded]);
+
+  // Opening leaves the page where it is. After a fold, a bubble whose top is
+  // now above the part of the window the header leaves visible is scrolled
+  // back down to it, so the reader is not left below the message.
+  useLayoutEffect(() => {
+    if (expanded || !foldedByPressRef.current) return;
+    foldedByPressRef.current = false;
+    const bubble = bubbleRef.current;
+    if (!bubble) return;
+    const delta = scrollAfterFold(bubble.getBoundingClientRect().top);
+    if (delta !== 0) window.scrollBy({ top: delta });
+  }, [expanded]);
+
+  const toggle = () => {
+    if (expanded) foldedByPressRef.current = true;
+    setExpanded(!expanded);
+  };
+
+  return (
+    <div className="flex justify-end">
+      <div
+        ref={bubbleRef}
+        data-chat-role="user"
+        className={`${CHAT_USER_BUBBLE_WIDTH} px-4 py-3 rounded-ui-lg bg-ui-ink text-white text-[15px] leading-relaxed whitespace-pre-wrap ${CHAT_WRAP_ANYWHERE}`}
+      >
+        {/* The fold is on this wrapper, so the speaker name and the text
+            keep their own markup. A blank line is a line here too, since
+            line breaks are kept. A screen reader still reads the whole
+            message while it is folded. */}
+        <div
+          ref={bodyRef}
+          data-chat-user-body=""
+          className={expanded ? "relative" : "relative line-clamp-6"}
+        >
+          <span className="sr-only">You: </span>
+          {/* What the user typed, as typed: no marks are read, and line
+              breaks are kept. Spaces and blank lines around the text are
+              dropped, as the send path drops them, so a stored message
+              that still carries them is not drawn as an empty bubble. */}
+          <span>{normalizeOutgoingMessage(content)}</span>
+        </div>
+        {cut ? <ChatFoldButton expanded={expanded} onToggle={toggle} /> : null}
+      </div>
+    </div>
+  );
+}
+
 export function ChatMessageList({
   messages,
 }: {
@@ -168,19 +283,7 @@ export function ChatMessageList({
     <div className="pt-6 space-y-5">
       {messages.map((msg) =>
         msg.role === "user" ? (
-          <div key={msg.id} className="flex justify-end">
-            <div
-              data-chat-role="user"
-              className={`${CHAT_USER_BUBBLE_WIDTH} px-4 py-3 rounded-ui-lg bg-ui-ink text-white text-[15px] leading-relaxed whitespace-pre-wrap ${CHAT_WRAP_ANYWHERE}`}
-            >
-              <span className="sr-only">You: </span>
-              {/* What the user typed, as typed: no marks are read, and line
-                  breaks are kept. Spaces and blank lines around the text are
-                  dropped, as the send path drops them, so a stored message
-                  that still carries them is not drawn as an empty bubble. */}
-              <span>{normalizeOutgoingMessage(msg.content)}</span>
-            </div>
-          </div>
+          <ChatUserBubble key={msg.id} content={msg.content} />
         ) : (
           <div
             key={msg.id}
