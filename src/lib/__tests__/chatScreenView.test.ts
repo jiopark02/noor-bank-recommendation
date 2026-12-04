@@ -438,6 +438,20 @@ describe("S15 the user's message is drawn as typed, and nothing overflows sidewa
   });
 });
 
+// Mutation: the bubble drawing msg.content raw -> S15b red.
+describe("S15b a user message with blank lines around it is drawn without them", () => {
+  it("leading and trailing blank lines are dropped, inner ones kept", () => {
+    const html = render({
+      messages: [
+        { id: "u1", role: "user", content: "\n\n\n\n\nS" },
+        { id: "u2", role: "user", content: "  \na\n\n\nb\n\n  " },
+      ],
+    });
+    expect(html).toContain('<span class="sr-only">You: </span><span>S</span>');
+    expect(html).toContain('<span class="sr-only">You: </span><span>a\n\n\nb</span>');
+  });
+});
+
 describe("S12 only the message input is 16px", () => {
   it.each([
     ["empty", EMPTY],

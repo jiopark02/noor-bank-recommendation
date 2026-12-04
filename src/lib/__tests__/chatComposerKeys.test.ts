@@ -11,6 +11,7 @@ import {
   draftSendLength,
   isAtConversationEnd,
   isDraftSendable,
+  normalizeOutgoingMessage,
   remainingCharsLabel,
   remainingCharsNotice,
   shouldSendOnEnter,
@@ -156,6 +157,57 @@ describe("a draft measured as it will be sent", () => {
     expect(draftRemainingNotice(atLimit)).toBe(0);
     expect(isDraftSendable(`${atLimit}a`)).toBe(false);
     expect(draftRemainingNotice(`${atLimit}a`)).toBe(-1);
+  });
+});
+
+/**
+ * The text a draft is sent as, and the count measured on that same text.
+ * Mutations and the tests each one turns red:
+ *   only the end trimmed, or nothing trimmed                     -> N1, N2
+ *   inner blank lines collapsed                                  -> N2
+ *   the count measured on the raw draft                          -> N3, N4
+ *   the box sending the raw draft, or the count taken elsewhere  -> N5
+ */
+describe("normalizeOutgoingMessage", () => {
+  it("N1 leading blank lines are dropped", () => {
+    expect(normalizeOutgoingMessage("\n\n\n\n\nS")).toBe("S");
+    expect(normalizeOutgoingMessage("  \n \n\tS")).toBe("S");
+  });
+
+  it("N2 trailing spaces and line breaks are dropped; inner blank lines stay as written", () => {
+    expect(normalizeOutgoingMessage("a\n\n\nb  \n\n ")).toBe("a\n\n\nb");
+    expect(normalizeOutgoingMessage("a\n\n\nb")).toBe("a\n\n\nb");
+    expect(normalizeOutgoingMessage("  a  b  ")).toBe("a  b");
+  });
+
+  it("N3 a draft of spaces and line breaks only is empty and not sendable", () => {
+    expect(normalizeOutgoingMessage(" \n\n \t\n")).toBe("");
+    expect(draftSendLength(" \n\n \t\n")).toBe(0);
+    expect(isDraftSendable(" \n\n \t\n")).toBe(false);
+  });
+
+  it("N4 the limit exactly, with blank lines around it, is within the limit", () => {
+    const atLimit = "a".repeat(CHAT_MAX_LAST_USER_MESSAGE_CHARS);
+    const padded = `\n\n\n${atLimit}\n\n  `;
+    expect(normalizeOutgoingMessage(padded)).toBe(atLimit);
+    expect(draftSendLength(padded)).toBe(CHAT_MAX_LAST_USER_MESSAGE_CHARS);
+    expect(isDraftSendable(padded)).toBe(true);
+    expect(draftRemainingNotice(padded)).toBe(0);
+  });
+
+  it("N5 the box sends the normalized text, and the count measures the same function", () => {
+    const view = readFileSync(
+      fileURLToPath(new URL("../../app/chat/ChatView.tsx", import.meta.url)),
+      "utf8"
+    );
+    const send = view.slice(view.indexOf("const send = () => {"));
+    expect(send).toContain("onSend(normalizeOutgoingMessage(draft));");
+    expect(view).not.toMatch(/onSend\(draft\)/);
+    const keys = readFileSync(
+      fileURLToPath(new URL("../chatComposerKeys.ts", import.meta.url)),
+      "utf8"
+    );
+    expect(keys).toContain("return normalizeOutgoingMessage(draft).length;");
   });
 });
 

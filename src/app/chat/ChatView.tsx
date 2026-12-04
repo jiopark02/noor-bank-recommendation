@@ -8,6 +8,7 @@ import {
   draftRemainingNotice,
   isAtConversationEnd,
   isDraftSendable,
+  normalizeOutgoingMessage,
   remainingCharsLabel,
   shouldSendOnEnter,
 } from "@/lib/chatComposerKeys";
@@ -174,8 +175,10 @@ export function ChatMessageList({
             >
               <span className="sr-only">You: </span>
               {/* What the user typed, as typed: no marks are read, and line
-                  breaks are kept. */}
-              <span>{msg.content}</span>
+                  breaks are kept. Spaces and blank lines around the text are
+                  dropped, as the send path drops them, so a stored message
+                  that still carries them is not drawn as an empty bubble. */}
+              <span>{normalizeOutgoingMessage(msg.content)}</span>
             </div>
           </div>
         ) : (
@@ -276,7 +279,8 @@ export function ChatComposer({
 
   const send = () => {
     if (!canSend) return;
-    onSend(draft);
+    // The text the length check measured, not the raw draft.
+    onSend(normalizeOutgoingMessage(draft));
     setDraft("");
     // On a mouse or trackpad the box keeps focus for the next message; on a
     // touch screen it lets focus go, so the keyboard comes down and the
