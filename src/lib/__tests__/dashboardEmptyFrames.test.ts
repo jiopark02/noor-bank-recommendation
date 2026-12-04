@@ -12,7 +12,10 @@ import {
   type ScreenSummaryResponse,
 } from "../bankSummaryView";
 import {
+  COMING_UP_NO_CONNECTION,
   COMING_UP_NONE,
+  DASHBOARD_NO_CONNECTION,
+  NET_WORTH_NO_CONNECTION,
   COMING_UP_NOT_SOON,
   COMING_UP_UNKNOWN,
   NET_WORTH_BANKS_NOT_READ,
@@ -63,6 +66,10 @@ import {
  *     note drawn in a state other than ready, or when every bank was read;
  *     the note drawn after the frame-end link, or in only one branch; a
  *     rule that differs from Money's spend tab           -> "missing banks"
+ *   - a no-bank block sentence that asks to connect a bank again (starts
+ *     with "Connect a bank" like the status card), the two blocks given
+ *     different sentences, or the status card's sentence or link changed
+ *                                                          -> "no bank"
  */
 
 function read(relativePath: string): string {
@@ -369,6 +376,33 @@ describe("missing banks: Coming up names the banks not read, as Money does", () 
     // The note's words are Money's: neither file writes them itself.
     expect(PAGE).not.toContain("Doesn't include");
     expect(code(read("../../app/dashboard/dashboardView.ts"))).not.toContain("Doesn't include");
+  });
+});
+
+describe("no bank: only the status card asks for a bank", () => {
+  const none = dashboardMoney({
+    ...input(),
+    view: decideBankView({ hasActiveConnection: false, fetchState: "idle", response: null }),
+    response: null,
+  });
+
+  it("the status card keeps its sentence and its link to Money", () => {
+    expect(none.kind).toBe("none");
+    if (none.kind !== "none") return;
+    expect(none.line).toBe(DASHBOARD_NO_CONNECTION);
+    expect(DASHBOARD_NO_CONNECTION).toBe("Connect a bank to see what you can spend and what you own and owe.");
+    expect(none.link).toEqual({ href: "/money", label: "Go to Money" });
+  });
+
+  it("both blocks say the same short sentence, which does not ask again", () => {
+    expect(none.comingUp).toEqual({ kind: "line", line: COMING_UP_NO_CONNECTION, link: null });
+    expect(none.netWorth).toEqual({ kind: "lines", lines: [NET_WORTH_NO_CONNECTION], notCounted: [] });
+    expect(COMING_UP_NO_CONNECTION).toBe("Shows up once a bank is connected.");
+    expect(NET_WORTH_NO_CONNECTION).toBe(COMING_UP_NO_CONNECTION);
+    for (const line of [COMING_UP_NO_CONNECTION, NET_WORTH_NO_CONNECTION]) {
+      expect(line).not.toMatch(/^Connect a bank/);
+      expect(line.length).toBeLessThan(DASHBOARD_NO_CONNECTION.length);
+    }
   });
 });
 

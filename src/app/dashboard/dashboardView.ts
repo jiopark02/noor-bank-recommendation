@@ -10,8 +10,9 @@
 //     text from the server.
 //   - The Coming up and Net worth blocks are answered in every state, so the
 //     page draws their frames and titles whether or not there is data. An
-//     empty block says what is missing and how to get it; while loading it is
-//     blank.
+//     empty block says what is missing; while loading it is blank. With no
+//     bank connected only the status card says how to connect one, and the
+//     two blocks share one short sentence, so the ask is not repeated.
 //   - The status card is dashboardStatus's: one amount the summary sent, in
 //     one of three states.
 //   - The charges coming up are comingUp's, over the figure's period, counted
@@ -63,7 +64,13 @@ export const COMING_UP_TITLE = "Coming up";
 /** The Net worth block's title, drawn in every state. */
 export const NET_WORTH_TITLE = NET_WORTH_LABEL;
 
-export const COMING_UP_NO_CONNECTION = "Connect a bank to see the recurring charges coming up.";
+/**
+ * The Coming up and Net worth blocks with no bank connected. One short
+ * sentence for both: the status card above already asks for a bank and links
+ * to Money, and each block's title says what will show up.
+ */
+const BLOCK_NO_CONNECTION = "Shows up once a bank is connected.";
+export const COMING_UP_NO_CONNECTION = BLOCK_NO_CONNECTION;
 export const COMING_UP_NOT_READ = "We couldn't read your recurring charges just now.";
 export const COMING_UP_UNKNOWN =
   "We can't tell your recurring charges yet; they show up once your bank has enough history.";
@@ -75,7 +82,7 @@ export const COMING_UP_NONE = "No recurring charges found in your bank history."
  */
 export const COMING_UP_NOT_SOON = "None of your recurring charges has a date coming up soon.";
 
-export const NET_WORTH_NO_CONNECTION = "Connect a bank to see what you own and what you owe.";
+export const NET_WORTH_NO_CONNECTION = BLOCK_NO_CONNECTION;
 export const NET_WORTH_NOT_READ = "We couldn't read what you own and owe just now.";
 export const NET_WORTH_NONE_COUNTED =
   "We have no account to count yet; connect a checking, savings, card, loan or investment account in Money.";
