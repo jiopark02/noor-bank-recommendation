@@ -6,9 +6,11 @@
  * - A blank line (empty or whitespace only) starts a new paragraph; several
  *   in a row count as one, and blank lines at the start or end are dropped.
  *   The block after one carries `gapBefore`.
- * - A divider line (one of "-", "*" or "_" three or more times, with only
- *   spaces besides: "---", "* * *") counts as a blank line. It is checked
- *   before bullets, so "* * *" and "- - -" are never bullets.
+ * - A divider line ("-" or "*" three or more times, the same mark, with
+ *   only spaces besides: "---", "* * *") counts as a blank line. It is
+ *   checked before bullets, so "* * *" and "- - -" are never bullets. A line
+ *   of underscores ("____", "_ _ _") is not a divider: it can be a blank to
+ *   fill in, so it is kept as written.
  * - A numbered item is a line that starts with one or two digits, a dot or a
  *   closing parenthesis, and a space ("10. Pay rent", "2) Save"). A longer
  *   number ("2025. was") is ordinary text. The line is kept whole, number
@@ -28,7 +30,7 @@ export type AnswerBlock =
   | { kind: "numbered"; text: string; gapBefore: boolean }
   | { kind: "bullet"; text: string; level: 0 | 1; gapBefore: boolean };
 
-const DIVIDER = /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const DIVIDER = /^[ \t]*([-*])(?:[ \t]*\1){2,}[ \t]*$/;
 const NUMBERED = /^\d{1,2}[.)] /;
 const HEADING = /^#{1,6} (.*)$/;
 const QUOTE = /^> (.*)$/;

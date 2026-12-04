@@ -58,8 +58,14 @@ describe("classifyAnswerLine", () => {
   });
 
   it("a divider line of each form is blank", () => {
-    for (const line of ["---", "***", "___", "* * *", "- - -", "-----", "_ _ _ ", "  ***"]) {
+    for (const line of ["---", "***", "* * *", "- - -", "-----", "  ***"]) {
       expect(classifyAnswerLine(line)).toEqual({ kind: "blank" });
+    }
+  });
+
+  it("a line of underscores is not a divider and stays as written", () => {
+    for (const line of ["____", "___", "_ _ _", "_ _ _ ", "Name: ____"]) {
+      expect(classifyAnswerLine(line)).toEqual({ kind: "text", text: line });
     }
   });
 
@@ -134,9 +140,17 @@ describe("parseAnswerBlocks", () => {
   });
 
   it("a divider is one paragraph gap, and none at the ends", () => {
-    expect(parseAnswerBlocks("---\nFirst\n\n* * *\n\nSecond\n___")).toEqual([
+    expect(parseAnswerBlocks("---\nFirst\n\n* * *\n\nSecond\n***")).toEqual([
       { kind: "text", text: "First", gapBefore: false },
       { kind: "text", text: "Second", gapBefore: true },
+    ]);
+  });
+
+  it("a line of underscores is kept as a line of its own", () => {
+    expect(parseAnswerBlocks("Your income:\n____\n\nDone")).toEqual([
+      { kind: "text", text: "Your income:", gapBefore: false },
+      { kind: "text", text: "____", gapBefore: false },
+      { kind: "text", text: "Done", gapBefore: true },
     ]);
   });
 
