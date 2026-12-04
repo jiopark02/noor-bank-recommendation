@@ -2,28 +2,37 @@
 // What the dashboard draws, decided from one load of the finance summary.
 //
 // Pure: the page passes in what it holds and lays out what comes back. Every
-// sentence and every amount comes from bankSummaryView and planView; nothing
-// here formats an amount or adds one up. The rules, executed by
-// dashboardView.test.ts:
+// sentence and every amount comes from bankSummaryView and planView or from
+// the sentences below; nothing here formats an amount or adds one up. The
+// rules, executed by dashboardView.test.ts and dashboardEmptyFrames.test.ts:
 //   - While loading, after a failed load and with no bank connected, no
 //     amount is drawn anywhere, and a failed load is one fixed sentence, never
 //     text from the server.
+//   - The Coming up and Net worth blocks are answered in every state, so the
+//     page draws their frames and titles whether or not there is data. An
+//     empty block says what is missing and how to get it; while loading it is
+//     blank.
 //   - The status card is dashboardStatus's: one amount the summary sent, in
 //     one of three states.
 //   - The charges coming up are comingUp's, over the figure's period, counted
-//     from today on the calendar of the zone the request carried.
+//     from today on the calendar of the zone the request carried. When it
+//     lists none, comingUpEmpty says whether there are none, none in the
+//     period, or none known yet, and each has its own sentence.
 //   - The update line is counted in that zone too, the same rule as Money and
 //     Plan (connectionsUpdatedLine). A bank that needs signing in again adds
 //     one Reconnect link to that line, whatever the status says, and to the
 //     sentence drawn when no bank could be read.
 //   - What the user owns and owes is the Plan screen's figure, from the same
-//     function (planNetWorth), as one number (netWorthFigure).
+//     function (planNetWorth), as one number (netWorthFigure). When that
+//     figure has no line to draw, a sentence here says why, and the accounts
+//     left out of it are still listed.
 // =============================================================================
 
 import {
   DASHBOARD_RECONNECT,
   calendarDayIn,
   comingUp,
+  comingUpEmpty,
   connectionsUpdatedLine,
   dashboardStatus,
   type BankView,
@@ -33,7 +42,13 @@ import {
   type ScreenNextAction,
   type ScreenSummaryResponse,
 } from "@/lib/bankSummaryView";
-import { netWorthFigure, planNetWorth, type NetWorthFigure, type PlanAccount } from "@/lib/planView";
+import {
+  NET_WORTH_LABEL,
+  netWorthFigure,
+  planNetWorth,
+  type NetWorthFigure,
+  type PlanAccount,
+} from "@/lib/planView";
 
 export const DASHBOARD_LOADING = "Loading your bank data...";
 /** The same sentence Money draws for a failed load (moneyView's MONEY_LOAD_FAILED). */
@@ -42,26 +57,62 @@ export const DASHBOARD_NO_CONNECTION =
   "Connect a bank to see what you can spend and what you own and owe.";
 export const DASHBOARD_CONNECT_LINK: DashboardLink = { href: "/money", label: "Go to Money" };
 export const COMING_UP_TITLE = "Coming up";
+/** The Net worth block's title, drawn in every state. */
+export const NET_WORTH_TITLE = NET_WORTH_LABEL;
+
+export const COMING_UP_NO_CONNECTION = "Connect a bank to see the recurring charges coming up.";
+export const COMING_UP_NOT_READ = "We couldn't read your recurring charges just now.";
+export const COMING_UP_UNKNOWN =
+  "We can't tell your recurring charges yet; they show up once your bank has enough history.";
+export const COMING_UP_NONE = "No recurring charges found in your bank history.";
+export const COMING_UP_NOT_SOON = "None of your recurring charges is expected before this period ends.";
+
+export const NET_WORTH_NO_CONNECTION = "Connect a bank to see what you own and what you owe.";
+export const NET_WORTH_NOT_READ = "We couldn't read what you own and owe just now.";
+export const NET_WORTH_NONE_COUNTED =
+  "We have no account to count yet; connect a checking, savings, card, loan or investment account in Money.";
+export const NET_WORTH_BANKS_NOT_READ =
+  "We couldn't read every bank, so this can't be added up yet; check your banks in Money.";
+
+/**
+ * What the Coming up block draws under its title:
+ *   rows  - the charges, then `allLabel` linking to `href`
+ *   line  - one sentence saying what is missing, then `link` when not null
+ *   blank - nothing (while loading)
+ */
+export type ComingUpBlock =
+  | { kind: "rows"; rows: ComingUpRow[]; allLabel: string; href: string }
+  | { kind: "line"; line: string; link: DashboardLink | null }
+  | { kind: "blank" };
+
+/**
+ * What the Net worth block draws under its title: netWorthFigure's amount or
+ * lines, each followed by its `notCounted` lines, or nothing (blank, while
+ * loading). Never hidden: a figure with nothing to draw is given a sentence.
+ */
+export type NetWorthBlock = Exclude<NetWorthFigure, { kind: "hidden" }> | { kind: "blank" };
 
 /**
  *   loading     - draw `line`, no amount
  *   none        - no bank connected: draw `line` and `link`, no amount
  *   unavailable - the load failed, or no bank could be read: draw `line`
  *                 and its Reconnect link when not null, no amount
- *   ready       - draw the update line with its Reconnect link, the status
- *                 card, the charges coming up and the net worth, each that
- *                 is not null
- * Only unavailable and ready carry a Reconnect link: while loading and with
- * no bank connected there is no bank to sign in to again.
+ *   ready       - draw the update line with its Reconnect link and the
+ *                 status card
+ * Every kind carries `comingUp` and `netWorth`, drawn in their own frames
+ * under the status. Only unavailable and ready carry a Reconnect link: while
+ * loading and with no bank connected there is no bank to sign in to again.
  */
 export type DashboardMoney =
-  | { kind: "loading"; line: string }
-  | { kind: "none"; line: string; link: DashboardLink }
+  | { kind: "loading"; line: string; comingUp: ComingUpBlock; netWorth: NetWorthBlock }
+  | { kind: "none"; line: string; link: DashboardLink; comingUp: ComingUpBlock; netWorth: NetWorthBlock }
   | {
       kind: "unavailable";
       line: string;
       /** Drawn beside the sentence while a bank needs signing in again. */
       reconnect: DashboardLink | null;
+      comingUp: ComingUpBlock;
+      netWorth: NetWorthBlock;
     }
   | {
       kind: "ready";
@@ -70,8 +121,8 @@ export type DashboardMoney =
       /** Drawn at the end of the update line while a bank needs signing in again. */
       reconnect: DashboardLink | null;
       status: DashboardStatus;
-      comingUp: { rows: ComingUpRow[]; allLabel: string; href: string } | null;
-      netWorth: NetWorthFigure;
+      comingUp: ComingUpBlock;
+      netWorth: NetWorthBlock;
     };
 
 export interface DashboardInput {
@@ -87,26 +138,64 @@ export interface DashboardInput {
   now: Date;
 }
 
+function comingUpSays(line: string): ComingUpBlock {
+  return { kind: "line", line, link: null };
+}
+
+function netWorthSays(line: string, notCounted: string[] = []): NetWorthBlock {
+  return { kind: "lines", lines: [line], notCounted };
+}
+
 export function dashboardMoney(input: DashboardInput): DashboardMoney {
   const { view, response } = input;
-  if (view.figures === "loading") return { kind: "loading", line: DASHBOARD_LOADING };
+  if (view.figures === "loading") {
+    return { kind: "loading", line: DASHBOARD_LOADING, comingUp: { kind: "blank" }, netWorth: { kind: "blank" } };
+  }
   if (view.figures === "none") {
-    return { kind: "none", line: DASHBOARD_NO_CONNECTION, link: DASHBOARD_CONNECT_LINK };
+    return {
+      kind: "none",
+      line: DASHBOARD_NO_CONNECTION,
+      link: DASHBOARD_CONNECT_LINK,
+      comingUp: comingUpSays(COMING_UP_NO_CONNECTION),
+      netWorth: netWorthSays(NET_WORTH_NO_CONNECTION),
+    };
   }
   // A failed load lists no action, so this is null then; a load where no bank
   // could be read still lists the banks that need signing in again.
   const reconnect = view.actions.some((a) => a.kind === "relink") ? DASHBOARD_RECONNECT : null;
   if (view.figures !== "ready" || response === null || response.summary === null) {
-    return { kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect };
+    return {
+      kind: "unavailable",
+      line: DASHBOARD_NOT_READ,
+      reconnect,
+      comingUp: comingUpSays(COMING_UP_NOT_READ),
+      netWorth: netWorthSays(NET_WORTH_NOT_READ),
+    };
   }
   const summary = response.summary;
   const coming = comingUp(summary, calendarDayIn(input.now, input.timeZone));
+  const worth = planNetWorth(response.connections, input.planAccounts, summary);
+  const figure = netWorthFigure(worth);
   return {
     kind: "ready",
     updated: connectionsUpdatedLine(response.connections, input.timeZone),
     reconnect,
     status: dashboardStatus(view, summary, input.nextAction),
-    comingUp: coming === null ? null : { rows: coming.rows, allLabel: coming.allLabel, href: "/money" },
-    netWorth: netWorthFigure(planNetWorth(response.connections, input.planAccounts, summary)),
+    comingUp:
+      coming === null
+        ? comingUpLine(comingUpEmpty(summary))
+        : { kind: "rows", rows: coming.rows, allLabel: coming.allLabel, href: "/money" },
+    // A figure with nothing to draw is either no account to count or only
+    // banks that were not read; planNetWorth's kind tells which.
+    netWorth:
+      figure.kind !== "hidden"
+        ? figure
+        : netWorthSays(worth.kind === "empty" ? NET_WORTH_NONE_COUNTED : NET_WORTH_BANKS_NOT_READ, figure.notCounted),
   };
+}
+
+function comingUpLine(empty: ReturnType<typeof comingUpEmpty>): ComingUpBlock {
+  if (empty.kind === "unknown") return comingUpSays(COMING_UP_UNKNOWN);
+  if (empty.kind === "none") return comingUpSays(COMING_UP_NONE);
+  return { kind: "line", line: COMING_UP_NOT_SOON, link: { href: "/money", label: empty.allLabel } };
 }
