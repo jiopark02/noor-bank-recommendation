@@ -137,6 +137,30 @@ describe("composerHeight", () => {
   });
 });
 
+describe("the box refits when the window changes size", () => {
+  const view = readFileSync(
+    fileURLToPath(new URL("../../app/chat/ChatView.tsx", import.meta.url)),
+    "utf8"
+  );
+
+  it("one fit, run on a text change and on a resize", () => {
+    expect(view).toMatch(/const fitBox = useCallback\(/);
+    expect(view).toMatch(/useEffect\(\(\) => \{\s*fitBox\(\);\s*\}, \[draft, fitBox\]\);/);
+    expect(view).toContain('window.addEventListener("resize", fitBox)');
+  });
+
+  it("the fit tells the conversation how much the box grew", () => {
+    const fit = view.slice(view.indexOf("const fitBox = useCallback("));
+    expect(fit.slice(0, fit.indexOf("}, [onGrow]);"))).toContain(
+      "onGrow?.(height - composerHeight(0));"
+    );
+  });
+
+  it("removes the resize listener on unmount", () => {
+    expect(view).toContain('return () => window.removeEventListener("resize", fitBox);');
+  });
+});
+
 describe("isAtConversationEnd", () => {
   it("at the end, and within the tolerance of it", () => {
     expect(isAtConversationEnd(1200, 800, 2000)).toBe(true);

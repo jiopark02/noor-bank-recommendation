@@ -232,8 +232,8 @@ export function ChatComposer({
   const canSend = isDraftSendable(draft) && !disabled;
   const remaining = draftRemainingNotice(draft);
 
-  // Fits the box to its text after every change, a send's clearing included.
-  useEffect(() => {
+  // Fits the box to its text and tells the conversation how much it grew.
+  const fitBox = useCallback(() => {
     const box = boxRef.current;
     if (!box) return;
     box.style.height = "auto";
@@ -241,7 +241,21 @@ export function ChatComposer({
     box.style.height = `${height}px`;
     box.style.overflowY = box.scrollHeight > height ? "auto" : "hidden";
     onGrow?.(height - composerHeight(0));
-  }, [draft, onGrow]);
+  }, [onGrow]);
+
+  // After every change of the text, a send's clearing included.
+  useEffect(() => {
+    fitBox();
+  }, [draft, fitBox]);
+
+  // And whenever the window changes size (a rotation, a resized window, a
+  // touch keyboard that resizes the page), since the same text wraps onto a
+  // different number of lines at another width. The listener goes with the
+  // box.
+  useEffect(() => {
+    window.addEventListener("resize", fitBox);
+    return () => window.removeEventListener("resize", fitBox);
+  }, [fitBox]);
 
   // On a mouse or trackpad the box takes focus when the screen opens, and a
   // character typed while no other field has focus moves focus to the box
