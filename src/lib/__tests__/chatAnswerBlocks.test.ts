@@ -57,6 +57,51 @@ describe("classifyAnswerLine", () => {
     });
   });
 
+  it("a divider line of each form is blank", () => {
+    for (const line of ["---", "***", "___", "* * *", "- - -", "-----", "_ _ _ ", "  ***"]) {
+      expect(classifyAnswerLine(line)).toEqual({ kind: "blank" });
+    }
+  });
+
+  it("a divider is never a bullet", () => {
+    expect(classifyAnswerLine("* * *")).not.toMatchObject({ kind: "bullet" });
+    expect(classifyAnswerLine("- - -")).not.toMatchObject({ kind: "bullet" });
+    expect(classifyAnswerLine("  - - -")).not.toMatchObject({ kind: "bullet" });
+  });
+
+  it("fewer than three marks, mixed marks, or other text is not a divider", () => {
+    expect(classifyAnswerLine("--")).toEqual({ kind: "text", text: "--" });
+    expect(classifyAnswerLine("-*-")).toEqual({ kind: "text", text: "-*-" });
+    expect(classifyAnswerLine("--- end")).toEqual({ kind: "text", text: "--- end" });
+    expect(classifyAnswerLine("- - x")).toEqual({ kind: "bullet", text: "- x", level: 0 });
+  });
+
+  it("one or two digits and a closing parenthesis start a numbered item", () => {
+    expect(classifyAnswerLine("1) Pay rent")).toEqual({ kind: "numbered", text: "1) Pay rent" });
+    expect(classifyAnswerLine("12) Save")).toEqual({ kind: "numbered", text: "12) Save" });
+    expect(classifyAnswerLine("123) items")).toEqual({ kind: "text", text: "123) items" });
+    expect(classifyAnswerLine("1)no space")).toEqual({ kind: "text", text: "1)no space" });
+  });
+
+  it("a quoted line loses its mark and is an ordinary line", () => {
+    expect(classifyAnswerLine("> Pay yourself first")).toEqual({
+      kind: "text",
+      text: "Pay yourself first",
+    });
+    expect(classifyAnswerLine("> - rent")).toEqual({ kind: "text", text: "- rent" });
+    expect(classifyAnswerLine(">no space")).toEqual({ kind: "text", text: ">no space" });
+  });
+
+  it("a quote or heading mark with nothing after it is blank", () => {
+    expect(classifyAnswerLine("> ")).toEqual({ kind: "blank" });
+    expect(classifyAnswerLine("#  ")).toEqual({ kind: "blank" });
+  });
+
+  it("table rows, their divider row included, stay as written", () => {
+    expect(classifyAnswerLine("| a | b |")).toEqual({ kind: "text", text: "| a | b |" });
+    expect(classifyAnswerLine("|---|---|")).toEqual({ kind: "text", text: "|---|---|" });
+  });
+
   it("an empty or whitespace-only line is blank", () => {
     expect(classifyAnswerLine("")).toEqual({ kind: "blank" });
     expect(classifyAnswerLine("   \t")).toEqual({ kind: "blank" });
@@ -85,6 +130,13 @@ describe("parseAnswerBlocks", () => {
     expect(parseAnswerBlocks("Pay \\$5\r\n\r\nDone")).toEqual([
       { kind: "text", text: "Pay $5", gapBefore: false },
       { kind: "text", text: "Done", gapBefore: true },
+    ]);
+  });
+
+  it("a divider is one paragraph gap, and none at the ends", () => {
+    expect(parseAnswerBlocks("---\nFirst\n\n* * *\n\nSecond\n___")).toEqual([
+      { kind: "text", text: "First", gapBefore: false },
+      { kind: "text", text: "Second", gapBefore: true },
     ]);
   });
 

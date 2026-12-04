@@ -6,11 +6,16 @@
  * - A blank line (empty or whitespace only) starts a new paragraph; several
  *   in a row count as one, and blank lines at the start or end are dropped.
  *   The block after one carries `gapBefore`.
- * - A numbered item is a line that starts with one or two digits, a dot and a
- *   space ("10. Pay rent"). A longer number ("2025. was") is ordinary text.
- *   The line is kept whole, number included.
- * - A heading line ("# " to "###### ") loses its marks and becomes an
- *   ordinary line, with no change of weight or size.
+ * - A divider line (one of "-", "*" or "_" three or more times, with only
+ *   spaces besides: "---", "* * *") counts as a blank line. It is checked
+ *   before bullets, so "* * *" and "- - -" are never bullets.
+ * - A numbered item is a line that starts with one or two digits, a dot or a
+ *   closing parenthesis, and a space ("10. Pay rent", "2) Save"). A longer
+ *   number ("2025. was") is ordinary text. The line is kept whole, number
+ *   included.
+ * - A heading line ("# " to "###### ") or a quoted line ("> ") loses its
+ *   marks and becomes an ordinary line, with no change of weight or size.
+ *   One with nothing after the marks counts as a blank line.
  * - A bullet is a line that starts with "- ", "• " or "* "; the same mark
  *   after two to four spaces is a bullet one level deeper. The mark is
  *   dropped and the screen draws its own.
@@ -23,8 +28,10 @@ export type AnswerBlock =
   | { kind: "numbered"; text: string; gapBefore: boolean }
   | { kind: "bullet"; text: string; level: 0 | 1; gapBefore: boolean };
 
-const NUMBERED = /^\d{1,2}\. /;
+const DIVIDER = /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const NUMBERED = /^\d{1,2}[.)] /;
 const HEADING = /^#{1,6} (.*)$/;
+const QUOTE = /^> (.*)$/;
 const BULLET = /^[-•*] (.*)$/;
 const NESTED_BULLET = /^ {2,4}[-•*] (.*)$/;
 
@@ -37,9 +44,12 @@ type LineShape =
 /** The shape of one line of an answer, without the line break. */
 export function classifyAnswerLine(line: string): LineShape {
   if (line.trim() === "") return { kind: "blank" };
+  if (DIVIDER.test(line)) return { kind: "blank" };
   if (NUMBERED.test(line)) return { kind: "numbered", text: line };
-  const heading = HEADING.exec(line);
-  if (heading) return { kind: "text", text: heading[1] };
+  const marked = HEADING.exec(line) ?? QUOTE.exec(line);
+  if (marked) {
+    return marked[1].trim() === "" ? { kind: "blank" } : { kind: "text", text: marked[1] };
+  }
   const bullet = BULLET.exec(line);
   if (bullet) return { kind: "bullet", text: bullet[1], level: 0 };
   const nested = NESTED_BULLET.exec(line);
