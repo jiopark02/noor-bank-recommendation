@@ -14,7 +14,8 @@ import {
 } from "@/lib/householdClient";
 
 /**
- * The dashboard's household row: who is in the caller's household, the
+ * The dashboard's household block, in the same line-bordered frame as the
+ * blocks above it: who is in the caller's household, the
  * Manager's open invite, and one link to the household screen, where
  * inviting and leaving happen. It reads GET /api/household through
  * loadHouseholdCard (src/lib/householdClient.ts) and nothing else, holds its
@@ -49,7 +50,7 @@ export default function HouseholdCard() {
   const row = householdRowView(view);
 
   return (
-    <div className="w-full font-ui">
+    <div className="w-full rounded-ui-lg border border-ui-line px-4 py-4 font-ui">
       {(row.kind === "loading" || row.kind === "unavailable") && (
         <p role={row.kind === "loading" ? "status" : undefined} className="text-[15px] text-ui-muted">
           {row.line}

@@ -185,7 +185,7 @@ describe("T9: the household row", () => {
     }
   });
 
-  it("the card keeps its load and its two parts, and draws no frame, pill or middle dot", () => {
+  it("the card keeps its load and its two parts, and draws no pill or middle dot", () => {
     const CARD = code(read("../../app/dashboard/HouseholdCard.tsx"));
     expect(CARD.split("loadHouseholdCard(").length - 1).toBe(1);
     expect(CARD.split("<SharePrompt refreshKey={0} />").length - 1).toBe(1);
@@ -210,9 +210,10 @@ describe("dashboard household card: separate from the page", () => {
     const loads = slice(PAGE, "useEffect(() => {", "const view = decideBankView(");
     expect(loads.toLowerCase()).not.toContain("household");
 
-    // The last child of the section, after every money block has closed, so
-    // no money state decides whether it is drawn.
-    expect(PAGE).toMatch(/\)\}\s*<HouseholdCard \/>\s*<\/section>/);
+    // The last child of the section, after the money blocks and the frames
+    // drawn in every state have closed, so no money state decides whether it
+    // is drawn.
+    expect(PAGE).toMatch(/<\/div>\s*<HouseholdCard \/>\s*<\/section>/);
     const cardAt = PAGE.indexOf("<HouseholdCard />");
     const lastMoneyBlock = PAGE.lastIndexOf("{money.kind", cardAt);
     expect(lastMoneyBlock).toBeGreaterThan(-1);

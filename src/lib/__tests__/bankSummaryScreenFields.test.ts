@@ -500,7 +500,7 @@ describe("T6: the charges coming up stay inside the figure's period", () => {
     expect(monthlyAmountLabel(null)).toBe("Amount unknown");
   });
 
-  it("nothing in the period: no block", () => {
+  it("nothing in the period: null", () => {
     const s = withItems([item("later", "2026-12-15")], { to: "2026-11-30", rule: "end_of_calendar_month" });
     expect(comingUp(s, TODAY)).toBeNull();
   });

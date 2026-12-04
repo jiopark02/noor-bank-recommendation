@@ -3,11 +3,10 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { motion } from "framer-motion";
 import { PageLayout } from "@/components/layout";
 import HouseholdCard from "./HouseholdCard";
 import StatusCard from "./StatusCard";
-import { COMING_UP_TITLE, dashboardMoney } from "./dashboardView";
+import { COMING_UP_TITLE, NET_WORTH_TITLE, dashboardMoney } from "./dashboardView";
 import { buildJsonAuthorizedHeaders } from "@/lib/supabaseAuthHeaders";
 import { getSupabaseBearerHeaders, readSession } from "@/lib/supabase-browser";
 import {
@@ -65,6 +64,12 @@ async function readJsonOrFail(res: Response, message: string): Promise<unknown> 
     throw new Error(message);
   }
 }
+
+// The status card's place while there is no status: the same block on the
+// surface background as the card's held-back state, with no border.
+const STATUS_FRAME = "rounded-ui-lg bg-ui-surface px-4 py-4";
+// The blocks under it: one line border, no background (never both).
+const BLOCK_FRAME = "rounded-ui-lg border border-ui-line px-4 py-4";
 
 function isPlainRecord(value: unknown): boolean {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -351,18 +356,18 @@ export default function HomePage() {
   // hung until the page recreates it.
   if (sessionDelayed) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white px-6">
+      <div className="min-h-screen flex items-center justify-center bg-white px-6 font-ui">
         <div className="max-w-sm w-full text-center">
-          <h1 className="text-xl font-semibold text-black mb-2">
+          <h1 className="font-display text-[24px] text-ui-ink mb-2">
             We couldn&apos;t confirm your sign-in
           </h1>
-          <p className="text-gray-500 mb-6">
+          <p className="text-[15px] text-ui-muted mb-6">
             Please check your connection and try again.
           </p>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="w-full py-3 bg-black text-white rounded-xl font-medium hover:bg-gray-800 transition-colors"
+            className="w-full min-h-[44px] bg-ui-ink text-white rounded-ui-lg text-[15px]"
           >
             Try again
           </button>
@@ -373,14 +378,10 @@ export default function HomePage() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="flex flex-col items-center gap-3">
-          <motion.div
-            className="w-8 h-8 border-2 border-gray-200 border-t-black rounded-full"
-            animate={{ rotate: 360 }}
-            transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
-          />
-          <p className="text-sm text-gray-500">Loading your dashboard...</p>
+      <div className="min-h-screen flex items-center justify-center bg-white font-ui">
+        <div className="flex flex-col items-center gap-3" role="status">
+          <div className="w-6 h-6 border-2 border-ui-line border-t-ui-ink rounded-full animate-spin" />
+          <p className="text-[14px] text-ui-muted">Loading your dashboard...</p>
         </div>
       </div>
     );
@@ -405,13 +406,15 @@ export default function HomePage() {
         )}
 
         {money.kind === "loading" && (
-          <p className="text-[15px] text-ui-muted" role="status">
-            {money.line}
-          </p>
+          <div className={STATUS_FRAME}>
+            <p className="text-[15px] text-ui-muted" role="status">
+              {money.line}
+            </p>
+          </div>
         )}
 
         {money.kind === "unavailable" && (
-          <div className="flex flex-wrap items-center gap-x-3">
+          <div className={`${STATUS_FRAME} flex flex-wrap items-center gap-x-3`}>
             <p className="text-[15px] text-ui-ink">{money.line}</p>
             {money.reconnect !== null && (
               <Link
@@ -425,7 +428,7 @@ export default function HomePage() {
         )}
 
         {money.kind === "none" && (
-          <div>
+          <div className={STATUS_FRAME}>
             <p className="text-[15px] text-ui-ink">{money.line}</p>
             <Link
               href={money.link.href}
@@ -438,58 +441,72 @@ export default function HomePage() {
 
         {money.kind === "ready" && <StatusCard status={money.status} />}
 
-        {money.kind === "ready" && money.comingUp !== null && (
-          <div>
-            <h2 className="text-[15px] text-ui-ink">{COMING_UP_TITLE}</h2>
-            <ul className="mt-3">
-              {money.comingUp.rows.map((row) => (
-                <li key={row.key} className="flex items-center gap-3 py-2">
-                  <span
-                    aria-hidden="true"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ui-surface text-[14px] text-ui-ink"
-                  >
-                    {row.initial}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[15px] text-ui-ink">{row.name}</p>
-                    <p className="text-[13px] text-ui-muted">{row.date}</p>
-                  </div>
-                  <p className="shrink-0 text-[15px] text-ui-ink ui-amount">{row.amount}</p>
-                </li>
-              ))}
-            </ul>
-            <Link
-              href={money.comingUp.href}
-              className="inline-flex min-h-[44px] items-center text-[14px] text-ui-ink underline underline-offset-2"
-            >
-              {money.comingUp.allLabel}
-            </Link>
-          </div>
-        )}
+        {/* Drawn in every state: the frame and the title stay, and an empty
+            block says what is missing (dashboardView decides each line). */}
+        <div className={BLOCK_FRAME}>
+          <h2 className="text-[15px] text-ui-ink">{COMING_UP_TITLE}</h2>
+          {money.comingUp.kind === "rows" && (
+            <>
+              <ul className="mt-3">
+                {money.comingUp.rows.map((row) => (
+                  <li key={row.key} className="flex items-center gap-3 py-2">
+                    <span
+                      aria-hidden="true"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ui-surface text-[14px] text-ui-ink"
+                    >
+                      {row.initial}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[15px] text-ui-ink">{row.name}</p>
+                      <p className="text-[13px] text-ui-muted">{row.date}</p>
+                    </div>
+                    <p className="shrink-0 text-[15px] text-ui-ink ui-amount">{row.amount}</p>
+                  </li>
+                ))}
+              </ul>
+              <Link
+                href={money.comingUp.href}
+                className="inline-flex min-h-[44px] items-center text-[14px] text-ui-ink underline underline-offset-2"
+              >
+                {money.comingUp.allLabel}
+              </Link>
+            </>
+          )}
+          {money.comingUp.kind === "line" && (
+            <>
+              <p className="mt-2 text-[15px] text-ui-muted">{money.comingUp.line}</p>
+              {money.comingUp.link !== null && (
+                <Link
+                  href={money.comingUp.link.href}
+                  className="inline-flex min-h-[44px] items-center text-[14px] text-ui-ink underline underline-offset-2"
+                >
+                  {money.comingUp.link.label}
+                </Link>
+              )}
+            </>
+          )}
+        </div>
 
-        {money.kind === "ready" && money.netWorth.kind !== "hidden" && (
-          <div>
-            {money.netWorth.kind === "amount" && (
-              <>
-                <h2 className="text-[15px] text-ui-muted">{money.netWorth.label}</h2>
-                <p className="mt-1 font-display text-[28px] leading-tight text-ui-ink">
-                  {money.netWorth.amount}
-                </p>
-              </>
-            )}
-            {money.netWorth.kind === "lines" &&
-              money.netWorth.lines.map((line, i) => (
-                <p key={`${i}-${line}`} className="text-[15px] text-ui-ink">
-                  {line}
-                </p>
-              ))}
-            {money.netWorth.notCounted.map((line, i) => (
+        <div className={BLOCK_FRAME}>
+          <h2 className="text-[15px] text-ui-muted">{NET_WORTH_TITLE}</h2>
+          {money.netWorth.kind === "amount" && (
+            <p className="mt-1 font-display text-[28px] leading-tight text-ui-ink">
+              {money.netWorth.amount}
+            </p>
+          )}
+          {money.netWorth.kind === "lines" &&
+            money.netWorth.lines.map((line, i) => (
+              <p key={`${i}-${line}`} className="mt-2 text-[15px] text-ui-ink">
+                {line}
+              </p>
+            ))}
+          {money.netWorth.kind !== "blank" &&
+            money.netWorth.notCounted.map((line, i) => (
               <p key={`${i}-${line}`} className="mt-1 text-[13px] text-ui-muted">
                 {line}
               </p>
             ))}
-          </div>
-        )}
+        </div>
 
         <HouseholdCard />
       </section>

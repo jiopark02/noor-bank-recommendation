@@ -16,14 +16,30 @@ import {
 } from "../bankSummaryView";
 import { MONEY_LOAD_FAILED } from "../../app/money/moneyView";
 import {
+  COMING_UP_NO_CONNECTION,
+  COMING_UP_NONE,
+  COMING_UP_NOT_READ,
   DASHBOARD_CONNECT_LINK,
   DASHBOARD_LOADING,
   DASHBOARD_NO_CONNECTION,
   DASHBOARD_NOT_READ,
+  NET_WORTH_NO_CONNECTION,
+  NET_WORTH_NOT_READ,
   dashboardMoney,
   type DashboardInput,
   type DashboardMoney,
 } from "../../app/dashboard/dashboardView";
+
+/** The Coming up and Net worth blocks each state carries besides its sentence. */
+const LOADING_BLOCKS = { comingUp: { kind: "blank" }, netWorth: { kind: "blank" } };
+const NO_CONNECTION_BLOCKS = {
+  comingUp: { kind: "line", line: COMING_UP_NO_CONNECTION, link: null },
+  netWorth: { kind: "lines", lines: [NET_WORTH_NO_CONNECTION], notCounted: [] },
+};
+const NOT_READ_BLOCKS = {
+  comingUp: { kind: "line", line: COMING_UP_NOT_READ, link: null },
+  netWorth: { kind: "lines", lines: [NET_WORTH_NOT_READ], notCounted: [] },
+};
 
 /**
  * What the dashboard draws (dashboardView.ts), executed. Every test is named
@@ -185,10 +201,15 @@ describe("T1: no amount while loading, after a failed load, or with no bank conn
   it("each state says what it is; a failed load is Money's fixed sentence; no connection points at Money", () => {
     const at = (view: BankView) =>
       dashboardMoney({ view, response: null, planAccounts: null, nextAction: null, timeZone: null, now: NOW });
-    expect(at(cases[0][1])).toEqual({ kind: "loading", line: DASHBOARD_LOADING });
-    expect(at(cases[2][1])).toEqual({ kind: "none", line: DASHBOARD_NO_CONNECTION, link: DASHBOARD_CONNECT_LINK });
+    expect(at(cases[0][1])).toEqual({ kind: "loading", line: DASHBOARD_LOADING, ...LOADING_BLOCKS });
+    expect(at(cases[2][1])).toEqual({
+      kind: "none",
+      line: DASHBOARD_NO_CONNECTION,
+      link: DASHBOARD_CONNECT_LINK,
+      ...NO_CONNECTION_BLOCKS,
+    });
     expect(DASHBOARD_CONNECT_LINK.href).toBe("/money");
-    expect(at(cases[1][1])).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect: null });
+    expect(at(cases[1][1])).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect: null, ...NOT_READ_BLOCKS });
     expect(DASHBOARD_NOT_READ).toBe(MONEY_LOAD_FAILED);
   });
 
@@ -269,15 +290,20 @@ describe("Reconnect sits once, on the update line, while a bank needs signing in
         })
       );
     const relink = at(response({ connections: [loginRequired(1), failed(2)], summary: null }));
-    expect(relink).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect: DASHBOARD_RECONNECT });
+    expect(relink).toEqual({
+      kind: "unavailable",
+      line: DASHBOARD_NOT_READ,
+      reconnect: DASHBOARD_RECONNECT,
+      ...NOT_READ_BLOCKS,
+    });
     const noRelink = at(response({ connections: [failed(1)], summary: null }));
-    expect(noRelink).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect: null });
+    expect(noRelink).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect: null, ...NOT_READ_BLOCKS });
     // A failed load knows of no bank, so it carries none.
     const failedLoad = dashboardMoney({
       ...readyInput(),
       view: decideBankView({ hasActiveConnection: true, fetchState: "failed", response: response() }),
     });
-    expect(failedLoad).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect: null });
+    expect(failedLoad).toEqual({ kind: "unavailable", line: DASHBOARD_NOT_READ, reconnect: null, ...NOT_READ_BLOCKS });
   });
 
   it("the page draws the unavailable answer's Reconnect link inside its own branch", () => {
@@ -347,12 +373,12 @@ describe("the charges coming up are counted from today in the zone the request c
     expect(names("Asia/Seoul")).toEqual(["B"]);
   });
 
-  it("links to the money screen, and is absent when nothing falls in the period", () => {
+  it("links to the money screen, and says so in a sentence when there are none", () => {
     const money = ready(readyInput());
-    expect(money.comingUp?.href).toBe("/money");
-    expect(money.comingUp?.allLabel).toBe("All 1 in Money");
+    expect(money.comingUp.kind === "rows" && money.comingUp.href).toBe("/money");
+    expect(money.comingUp.kind === "rows" && money.comingUp.allLabel).toBe("All 1 in Money");
     const none = response({ summary: summary({ recurring: { totalMonthlyCents: 0, items: [] } }) });
-    expect(ready(readyInput({ response: none })).comingUp).toBeNull();
+    expect(ready(readyInput({ response: none })).comingUp).toEqual({ kind: "line", line: COMING_UP_NONE, link: null });
   });
 });
 

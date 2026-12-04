@@ -46,10 +46,10 @@ Spacing and touch
 
 - Bottom tabs: Dashboard, AI, Money, Plan. Settings opens from the top-right of Dashboard and Plan.
 - Dashboard top: one status card, a dot and one line, large. When the status carries a savings-cushion line, pressing the line opens it. Only when money is short does the card add a single link to where the move can be made; it only goes somewhere and changes nothing.
+- Every block on a screen keeps its frame and its title when it has no data. An empty block says, in one sentence inside it, what is missing and how to fill it. A block is left out only when it does not apply to the person (a block about sharing while they are on their own, say). The dashboard follows this first.
 - Money: Accounts, Cash flow, Spend, Debt. Lists live in Money; the overall shape lives in Plan. The same table never appears on two screens; a preview of up to three rows that links to the full list is allowed.
 - Plan: one page. One sentence, one small chart, plain-sentence indicators, one check-in button.
 - AI: the person's messages sit in black bubbles; NOOR's replies are plain text without a bubble.
-- AI: a message of the person's longer than six lines on screen shows its first six, with "Show more" at the foot of the bubble and "Show less" once open; it opens folded again after a reload. NOOR's replies are never folded.
 - AI replies show the bold pairs the model writes, as written. This is the only exception to the rule against bold inside a sentence.
 - Long words and web addresses wrap onto the next line; no screen scrolls sideways.
 - A breakdown is listed only if its parts add up to the total it explains.

@@ -227,13 +227,17 @@ describe("dashboard money figures come only from the summary route", () => {
  * Dollar amounts on the screen. The page formats no amount: every sentence
  * that can carry one comes from dashboardMoney, which gives none while
  * loading, after a failed load or with no bank connected
- * (dashboardView.test.ts executes that). Each part of its answer is drawn
- * only inside the branch for its own kind. The answer it works from is
- * emptied when a load starts and set only from a checked body.
+ * (dashboardView.test.ts executes that, for the Coming up and Net worth
+ * blocks of every state too). The status and the update line are drawn only
+ * inside the ready branch; the Coming up and Net worth blocks, which every
+ * state's answer carries, are drawn after the branches, outside all of them.
+ * The answer it works from is emptied when a load starts and set only from a
+ * checked body.
  *
  * Mutations that turn this block red:
  *   - an amount formatted, or a dollar sign written, in the page
- *   - a part of the ready answer drawn outside the ready branch
+ *   - the status or the update line drawn outside the ready branch
+ *   - the Coming up or Net worth block drawn inside a kind branch
  *   - the answer not emptied when a load starts
  */
 describe("dashboard: no amount drawn while loading or after a failure", () => {
@@ -245,23 +249,33 @@ describe("dashboard: no amount drawn while loading or after a failure", () => {
     expect(JSX.replace(/\$\{/g, "")).not.toContain("$");
   });
 
-  it("each part of the ready answer is drawn only inside the ready branch", () => {
+  it("the status and update line only inside the ready branch; the blocks under them in every state", () => {
+    // The kind branches come first; the Coming up and Net worth frames follow
+    // them, outside every branch, and each state's answer carries both.
+    const framesAt = JSX.indexOf("{COMING_UP_TITLE}");
+    expect(framesAt).toBeGreaterThan(-1);
+    const branches = JSX.slice(0, framesAt);
+    const frames = slice(JSX, "{COMING_UP_TITLE}", "<HouseholdCard />");
     // Every block opens on one kind and closes before the next opens.
-    const blocks = JSX.split(/\{money\.kind === "/).slice(1);
+    const blocks = branches.split(/\{money\.kind === "/).slice(1);
     expect(blocks.length).toBeGreaterThan(0);
     for (const block of blocks) {
       const kind = block.slice(0, block.indexOf('"'));
-      for (const part of ["status", "comingUp", "updated", "netWorth"]) {
+      for (const part of ["status", "updated"]) {
         if (block.includes(`money.${part}`)) expect(kind, part).toBe("ready");
       }
+      for (const part of ["comingUp", "netWorth"]) expect(block, part).not.toContain(`money.${part}`);
       // The Reconnect link is carried by the ready and the unavailable answer.
       if (block.includes("money.reconnect")) expect(["ready", "unavailable"], "reconnect").toContain(kind);
       for (const part of ["line", "link"]) {
         if (new RegExp(`money\\.${part}\\b`).test(block)) expect(kind, part).not.toBe("ready");
       }
     }
-    const beforeFirst = JSX.slice(0, JSX.indexOf('{money.kind === "'));
+    const beforeFirst = branches.slice(0, branches.indexOf('{money.kind === "'));
     expect(beforeFirst).not.toMatch(/\bmoney\./);
+    // The frames depend on no kind and draw nothing but their own two blocks.
+    expect(frames).not.toContain("money.kind");
+    expect(frames.match(/\bmoney\.\w+/g)?.every((m) => m === "money.comingUp" || m === "money.netWorth")).toBe(true);
   });
 
   it("the answer is emptied when a load starts and set only from a checked body", () => {
