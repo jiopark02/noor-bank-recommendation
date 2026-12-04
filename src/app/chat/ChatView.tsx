@@ -1,7 +1,23 @@
 "use client";
 
-import React, { useState, type Ref } from "react";
+import React, { useCallback, useEffect, useRef, useState, type Ref } from "react";
 import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
+import { parseAnswerBlocks } from "@/lib/chatAnswerBlocks";
+import {
+  composerHeight,
+  draftRemainingNotice,
+  isAtConversationEnd,
+  isDraftSendable,
+  normalizeOutgoingMessage,
+  remainingCharsLabel,
+  shouldSendOnEnter,
+} from "@/lib/chatComposerKeys";
+import {
+  FINE_POINTER_QUERY,
+  focusAfterSend,
+  shouldFocusOnOpen,
+  shouldMoveTypingToBox,
+} from "@/lib/chatTypeToFocus";
 import { renderInlineBold } from "@/lib/inlineBold";
 import { STARTER_PROMPT_LIMIT, type StarterPrompt } from "@/lib/chatStarterPrompts";
 
@@ -43,31 +59,60 @@ export const CHAT_COLUMN_WIDTH = "max-w-3xl";
 // window narrower than about 646px the 85% is the smaller of the two.
 export const CHAT_USER_BUBBLE_WIDTH = "max-w-[min(85%,32rem)]";
 
+// A word or address longer than the line breaks anywhere rather than pushing
+// the screen sideways.
+export const CHAT_WRAP_ANYWHERE = "[overflow-wrap:anywhere]";
+
 // The keyboard focus ring every control on the chat screens uses.
 export const CHAT_FOCUS_RING =
   "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-ink";
 
+// True on a mouse or trackpad. Read at the moment of each decision (focus on
+// open, Enter, focus after a send), so a device that changes pointer while
+// the screen is open is answered for the pointer it has now. False where the
+// query cannot be asked.
+function pointerIsFine(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia(FINE_POINTER_QUERY).matches
+  );
+}
+
+// Noor's answer, one block per line (chatAnswerBlocks.ts decides the
+// shapes). Text stays React text; only a bold pair becomes an element.
 function formatContent(content: string): React.ReactNode {
-  const lines = content.replace(/\\\$/g, "$").split("\n");
-  return lines.map((line, i) => {
-    if (line.startsWith("- ") || line.startsWith("• ")) {
-      return <span key={i} className="block ml-3 my-0.5">• {renderInlineBold(line.slice(2))}</span>;
+  return parseAnswerBlocks(content).map((block, i) => {
+    const gap = block.gapBefore ? " mt-3" : "";
+    if (block.kind === "bullet") {
+      const indent = block.level === 1 ? "ml-7" : "ml-3";
+      return (
+        <span key={i} className={`block ${indent} my-0.5${gap}`}>
+          • {renderInlineBold(block.text)}
+        </span>
+      );
     }
-    if (/^(\d+)\.\s/.test(line)) {
-      return <span key={i} className="block ml-3 my-0.5">{renderInlineBold(line)}</span>;
+    if (block.kind === "numbered") {
+      return (
+        <span key={i} className={`block ml-3 my-0.5${gap}`}>
+          {renderInlineBold(block.text)}
+        </span>
+      );
     }
-    if (line.includes("**")) {
-      return <span key={i} className="block">{renderInlineBold(line)}</span>;
-    }
-    return <span key={i} className={i > 0 ? "block" : undefined}>{line}</span>;
+    return (
+      <span key={i} className={`block${gap}`}>
+        {renderInlineBold(block.text)}
+      </span>
+    );
   });
 }
 
 export function ChatHeader() {
   return (
     <header className="fixed top-0 inset-x-0 z-30 h-16 bg-white border-b border-ui-line">
-      <div className={`${CHAT_COLUMN_WIDTH} mx-auto h-full px-[22px] flex items-center`}>
-        <h1 className="font-display text-[30px] text-ui-ink">Noor AI</h1>
+      <div className={`${CHAT_COLUMN_WIDTH} mx-auto h-full px-[22px] flex flex-col justify-center`}>
+        <h1 className="font-display text-[30px] leading-none text-ui-ink">Noor AI</h1>
+        <p className="mt-1 font-ui text-[13px] leading-tight text-ui-muted">AI assistant</p>
       </div>
     </header>
   );
@@ -126,17 +171,21 @@ export function ChatMessageList({
           <div key={msg.id} className="flex justify-end">
             <div
               data-chat-role="user"
-              className={`${CHAT_USER_BUBBLE_WIDTH} px-4 py-3 rounded-ui-lg bg-ui-ink text-white text-[15px] leading-relaxed`}
+              className={`${CHAT_USER_BUBBLE_WIDTH} px-4 py-3 rounded-ui-lg bg-ui-ink text-white text-[15px] leading-relaxed whitespace-pre-wrap ${CHAT_WRAP_ANYWHERE}`}
             >
               <span className="sr-only">You: </span>
-              {formatContent(msg.content)}
+              {/* What the user typed, as typed: no marks are read, and line
+                  breaks are kept. Spaces and blank lines around the text are
+                  dropped, as the send path drops them, so a stored message
+                  that still carries them is not drawn as an empty bubble. */}
+              <span>{normalizeOutgoingMessage(msg.content)}</span>
             </div>
           </div>
         ) : (
           <div
             key={msg.id}
             data-chat-role="assistant"
-            className="text-[15px] leading-relaxed text-ui-ink"
+            className={`text-[15px] leading-relaxed text-ui-ink ${CHAT_WRAP_ANYWHERE}`}
           >
             <span className="sr-only">Noor: </span>
             {formatContent(msg.content)}
@@ -172,12 +221,73 @@ export function ChatErrorRow({ error }: { error: string | null }) {
 export function ChatComposer({
   disabled,
   onSend,
+  onGrow,
 }: {
   disabled: boolean;
   onSend: (text: string) => void;
+  // Told how many pixels the box has grown above its one-line height, so the
+  // conversation can keep its end clear of the taller dock.
+  onGrow?: (extraPx: number) => void;
 }) {
   const [draft, setDraft] = useState("");
-  const canSend = draft.trim() !== "" && !disabled;
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  // Both measure the draft as the send path will: trimmed. A draft over the
+  // limit cannot be sent by the button or by Enter, and stays in the box.
+  const canSend = isDraftSendable(draft) && !disabled;
+  const remaining = draftRemainingNotice(draft);
+  const remainingLabel = remaining === null ? null : remainingCharsLabel(remaining);
+
+  // Fits the box to its text and tells the conversation how much it grew.
+  const fitBox = useCallback(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    box.style.height = "auto";
+    const height = composerHeight(box.scrollHeight);
+    box.style.height = `${height}px`;
+    box.style.overflowY = box.scrollHeight > height ? "auto" : "hidden";
+    onGrow?.(height - composerHeight(0));
+  }, [onGrow]);
+
+  // After every change of the text, a send's clearing included.
+  useEffect(() => {
+    fitBox();
+  }, [draft, fitBox]);
+
+  // And whenever the window changes size (a rotation, a resized window, a
+  // touch keyboard that resizes the page), since the same text wraps onto a
+  // different number of lines at another width. The listener goes with the
+  // box.
+  useEffect(() => {
+    window.addEventListener("resize", fitBox);
+    return () => window.removeEventListener("resize", fitBox);
+  }, [fitBox]);
+
+  // On a mouse or trackpad the box takes focus when the screen opens, and a
+  // character typed while no other field has focus moves focus to the box
+  // first, so it lands there.
+  useEffect(() => {
+    if (shouldFocusOnOpen(pointerIsFine())) boxRef.current?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const focused = document.activeElement as HTMLElement | null;
+      if (!shouldMoveTypingToBox(e, focused)) return;
+      boxRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const send = () => {
+    if (!canSend) return;
+    // The text the length check measured, not the raw draft.
+    onSend(normalizeOutgoingMessage(draft));
+    setDraft("");
+    // On a mouse or trackpad the box keeps focus for the next message; on a
+    // touch screen it lets focus go, so the keyboard comes down and the
+    // answer is in view.
+    if (focusAfterSend(pointerIsFine()) === "keep") boxRef.current?.focus();
+    else boxRef.current?.blur();
+  };
 
   return (
     <div
@@ -186,26 +296,71 @@ export function ChatComposer({
       style={{ paddingBottom: BOTTOM_NAV_CLEARANCE }}
     >
       <form
-        className={`${CHAT_COLUMN_WIDTH} mx-auto pt-3 px-[22px] flex items-center gap-2`}
+        className={`${CHAT_COLUMN_WIDTH} mx-auto pt-3 px-[22px] flex items-end gap-2`}
         onSubmit={(e) => {
           e.preventDefault();
-          if (!canSend) return;
-          onSend(draft);
-          setDraft("");
+          send();
         }}
       >
-        <input
-          type="text"
+        <textarea
+          ref={boxRef}
+          rows={1}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            // On a touch screen Enter is left alone and adds a line break.
+            if (
+              !shouldSendOnEnter(
+                {
+                  key: e.key,
+                  shiftKey: e.shiftKey,
+                  isComposing: e.nativeEvent.isComposing,
+                  keyCode: e.keyCode,
+                },
+                pointerIsFine()
+              )
+            ) {
+              return;
+            }
+            // On a mouse or trackpad Enter never adds a line break, even when
+            // there is nothing to send.
+            e.preventDefault();
+            send();
+          }}
           placeholder="Ask about your money"
           aria-label="Message"
-          className={`flex-1 min-w-0 min-h-[44px] rounded-ui-sm bg-ui-surface px-3 text-[16px] text-ui-ink placeholder:text-ui-muted ${CHAT_FOCUS_RING}`}
+          aria-describedby={remaining === null ? undefined : "chat-remaining"}
+          className={`flex-1 min-w-0 min-h-[44px] resize-none rounded-ui-sm bg-ui-surface px-3 py-[10px] text-[16px] leading-6 text-ui-ink placeholder:text-ui-muted ${CHAT_FOCUS_RING}`}
         />
+        {remainingLabel === null ? null : (
+          // As tall as the send button and on the same bottom edge, so the
+          // count stays level with it however tall the box grows. The
+          // over-the-limit sentence is drawn in ink and wraps within a narrow
+          // width, so the box keeps most of the row.
+          <span
+            id="chat-remaining"
+            className={`flex-none h-11 flex items-center max-w-[7rem] text-right text-[12px] leading-tight ${
+              remainingLabel.over ? "text-ui-ink" : "text-ui-muted"
+            }`}
+          >
+            {remainingLabel.over ? (
+              remainingLabel.shown
+            ) : (
+              <>
+                <span aria-hidden="true">{remainingLabel.shown}</span>
+                <span className="sr-only">{remainingLabel.spoken}</span>
+              </>
+            )}
+          </span>
+        )}
         <button
           type="submit"
           aria-label="Send"
           disabled={!canSend}
+          // A press does not take focus from the box, on any pointer: the
+          // send decides where focus goes next (focusAfterSend), so the box
+          // is never left half-blurred by the press itself.
+          onMouseDown={(e) => e.preventDefault()}
           className={`w-11 h-11 flex-none flex items-center justify-center rounded-ui-lg ${CHAT_FOCUS_RING} ${
             canSend ? "bg-ui-ink text-white" : "bg-ui-surface text-ui-muted"
           }`}
@@ -244,13 +399,42 @@ export function ChatScreen({
   onSend,
   endRef,
 }: ChatScreenProps) {
+  // Pixels the message box has grown above one line; the messages area adds
+  // them to its clearance so the end of the conversation stays above the dock.
+  const [dockGrowth, setDockGrowth] = useState(0);
+  const growthRef = useRef(0);
+  // Whether the reader was at the end of the conversation when the box last
+  // changed height, read before the padding changes the page's height.
+  const followEndRef = useRef(false);
+  const handleGrow = useCallback((extraPx: number) => {
+    if (extraPx === growthRef.current) return;
+    growthRef.current = extraPx;
+    followEndRef.current = isAtConversationEnd(
+      window.scrollY,
+      window.innerHeight,
+      document.documentElement.scrollHeight
+    );
+    setDockGrowth(extraPx);
+  }, []);
+  // A reader at the end stays at the end; one reading higher up keeps their
+  // place, since padding added below the conversation does not move it.
+  useEffect(() => {
+    if (!followEndRef.current) return;
+    followEndRef.current = false;
+    window.scrollTo({ top: document.documentElement.scrollHeight });
+  }, [dockGrowth]);
+  const bottomPadding =
+    dockGrowth > 0
+      ? `calc(${CHAT_DOCK_ROW_REM + CHAT_MESSAGES_GAP_REM}rem + ${dockGrowth}px + ${BOTTOM_NAV_CLEARANCE})`
+      : CHAT_MESSAGES_BOTTOM_PADDING;
+
   return (
     <>
       <ChatHeader />
       <main
         data-chat-messages=""
         className="pt-16"
-        style={{ paddingBottom: CHAT_MESSAGES_BOTTOM_PADDING }}
+        style={{ paddingBottom: bottomPadding }}
       >
         <div className={`${CHAT_COLUMN_WIDTH} mx-auto px-[22px]`}>
           {messages.length === 0 ? (
@@ -270,7 +454,7 @@ export function ChatScreen({
           <div ref={endRef} />
         </div>
       </main>
-      <ChatComposer disabled={isLoading} onSend={onSend} />
+      <ChatComposer disabled={isLoading} onSend={onSend} onGrow={handleGrow} />
     </>
   );
 }

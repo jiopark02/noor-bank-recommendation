@@ -9,6 +9,7 @@ import {
   CHAT_MESSAGES_BOTTOM_PADDING,
   CHAT_MESSAGES_GAP_REM,
   CHAT_USER_BUBBLE_WIDTH,
+  CHAT_WRAP_ANYWHERE,
   ChatScreen,
   type ChatScreenProps,
   type ChatViewMessage,
@@ -26,7 +27,8 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
  *   a background or style on Noor's answers, or a speaker name read
  *     into the message with no separator                             -> S2
  *   the user's bubble without its ink background                     -> S2b
- *   a badge, subtitle or button in the header                        -> S3
+ *   a badge or button in the header, or the subtitle missing, moved
+ *     off the title, or out of the muted UI face                     -> S3
  *   more than four prompt rows, a prompt chip row in the dock, or the
  *     wordmark or the profile claim back                             -> S4
  *   the page or view going back through history (the router's or the
@@ -45,6 +47,8 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
  *   the header, the conversation or the dock given a width of its
  *     own, or the shared width set to anything but max-w-3xl         -> S14
  *   the user's bubble without its 32rem ceiling or its 85% share     -> S14b
+ *   marks read in the user's bubble, its line breaks collapsed, or
+ *     the bubble or the answer without the anywhere line break       -> S15
  */
 
 const PROMPTS = [
@@ -165,11 +169,11 @@ describe("S2 only the user's messages sit in a bubble", () => {
   });
 });
 
-describe("S3 the header is the title alone", () => {
+describe("S3 the header is the title and its subtitle", () => {
   it.each([
     ["empty", EMPTY],
     ["conversation", TALK],
-  ])("one h1, Noor AI, in the display face, no button (%s)", (_state, html) => {
+  ])("one h1, Noor AI, in the display face, the subtitle under it, no button (%s)", (_state, html) => {
     const h1s = html.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/g) ?? [];
     expect(h1s).toHaveLength(1);
     expect(h1s[0].replace(/<[^>]*>/g, "")).toBe("Noor AI");
@@ -178,7 +182,13 @@ describe("S3 the header is the title alone", () => {
     expect(headers).toHaveLength(1);
     expect(tags(headers[0], "button")).toHaveLength(0);
     expect(headers[0]).toContain(h1s[0]);
-    expect(html).not.toContain("AI assistant");
+    const subtitle = /<\/h1>\s*(<p\b[^>]*>)([^<]*)<\/p>/.exec(headers[0]);
+    expect(subtitle?.[2]).toBe("AI assistant");
+    const subtitleClass = classOf(subtitle?.[1] ?? "");
+    expect(subtitleClass).toMatch(/(^|\s)font-ui(\s|$)/);
+    expect(subtitleClass).toMatch(/(^|\s)text-ui-muted(\s|$)/);
+    expect(subtitleClass).toMatch(/(^|\s)text-\[1[34]px\](\s|$)/);
+    expect(html.split("AI assistant")).toHaveLength(2);
     expect(html).not.toContain("Foundations");
     expect(html).not.toContain('aria-label="Back"');
   });
@@ -223,7 +233,7 @@ describe("S6 every control is at least 44px tall", () => {
     ["empty", EMPTY],
     ["conversation", TALK],
   ])("buttons and inputs (%s)", (_state, html) => {
-    const controls = [...tags(html, "button"), ...tags(html, "input")];
+    const controls = [...tags(html, "button"), ...tags(html, "input"), ...tags(html, "textarea")];
     expect(controls.length).toBeGreaterThan(0);
     for (const tag of controls) {
       expect(classOf(tag)).toMatch(/(^|\s)(min-h-\[44px\]|h-11)(\s|$)/);
@@ -363,7 +373,7 @@ describe("S11 the messages area clears the whole dock", () => {
     const dock = elementWith(EMPTY, "data-chat-dock");
     const row = openingTag(/<form\b[\s\S]*$/.exec(dock)?.[0] ?? "");
     const topPadding = Number(/(?:^|\s)pt-(\d+)(?:\s|$)/.exec(classOf(row))?.[1] ?? NaN) * 4;
-    const input = tags(dock, "input")[0] ?? "";
+    const input = [...tags(dock, "input"), ...tags(dock, "textarea")][0] ?? "";
     const inputHeight = Number(/min-h-\[(\d+)px\]/.exec(classOf(input))?.[1] ?? NaN);
     expect(topPadding).toBe(12);
     expect(inputHeight).toBe(44);
@@ -402,12 +412,52 @@ describe("S14 the header, the conversation and the dock share one width", () => 
   });
 });
 
+describe("S15 the user's message is drawn as typed, and nothing overflows sideways", () => {
+  const TYPED = "**not bold**\n- not a bullet\n# not a heading\nhttps://example.com/" + "a".repeat(80);
+  const html = render({
+    messages: [
+      { id: "u1", role: "user", content: TYPED },
+      { id: "a1", role: "assistant", content: "x".repeat(120) },
+    ],
+  });
+  const user = elementWith(html, 'data-chat-role="user"');
+  const noor = elementWith(html, 'data-chat-role="assistant"');
+
+  it("no mark is read in the user's bubble, and its line breaks are kept", () => {
+    expect(user).toContain(`<span class="sr-only">You: </span><span>${TYPED}</span>`);
+    expect(user).not.toContain("<strong");
+    expect(user).not.toContain("•");
+    expect(classOf(openingTag(user))).toMatch(/(^|\s)whitespace-pre-wrap(\s|$)/);
+  });
+
+  it("both the bubble and the answer break a long word anywhere", () => {
+    expect(CHAT_WRAP_ANYWHERE).toBe("[overflow-wrap:anywhere]");
+    for (const element of [user, noor]) {
+      expect(classOf(openingTag(element)).split(/\s+/)).toContain(CHAT_WRAP_ANYWHERE);
+    }
+  });
+});
+
+// Mutation: the bubble drawing msg.content raw -> S15b red.
+describe("S15b a user message with blank lines around it is drawn without them", () => {
+  it("leading and trailing blank lines are dropped, inner ones kept", () => {
+    const html = render({
+      messages: [
+        { id: "u1", role: "user", content: "\n\n\n\n\nS" },
+        { id: "u2", role: "user", content: "  \na\n\n\nb\n\n  " },
+      ],
+    });
+    expect(html).toContain('<span class="sr-only">You: </span><span>S</span>');
+    expect(html).toContain('<span class="sr-only">You: </span><span>a\n\n\nb</span>');
+  });
+});
+
 describe("S12 only the message input is 16px", () => {
   it.each([
     ["empty", EMPTY],
     ["conversation", TALK],
   ])("%s", (_state, html) => {
-    const inputs = tags(html, "input");
+    const inputs = [...tags(html, "input"), ...tags(html, "textarea")];
     expect(inputs).toHaveLength(1);
     expect(classOf(inputs[0])).toMatch(/(^|\s)text-\[16px\](\s|$)/);
     const sixteen = (html.match(/<\w+\b[^>]*\btext-\[16px\][^>]*>/g) ?? []);

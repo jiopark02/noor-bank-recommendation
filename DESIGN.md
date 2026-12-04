@@ -49,6 +49,8 @@ Spacing and touch
 - Money: Accounts, Cash flow, Spend, Debt. Lists live in Money; the overall shape lives in Plan. The same table never appears on two screens; a preview of up to three rows that links to the full list is allowed.
 - Plan: one page. One sentence, one small chart, plain-sentence indicators, one check-in button.
 - AI: the person's messages sit in black bubbles; NOOR's replies are plain text without a bubble.
+- AI replies show the bold pairs the model writes, as written. This is the only exception to the rule against bold inside a sentence.
+- Long words and web addresses wrap onto the next line; no screen scrolls sideways.
 - A breakdown is listed only if its parts add up to the total it explains.
 
 ## Never
@@ -71,7 +73,7 @@ Spacing and touch
 2. Are there radius values other than 12px and 6px (dots and avatars aside)?
 3. Is there any shadow?
 4. Is any text set in a typeface other than the two above, or is the display face used outside titles and lead sentences?
-5. Is a word or number bolded or colored inside a sentence?
+5. Is a word or number bolded or colored inside a sentence (bold in an AI reply excepted)?
 6. Does any item from "Never" appear?
 7. Does missing data show as $0 anywhere? Does stale data say when it is from?
 8. Are all tap targets at least 44px, and are paired choices the same size?
