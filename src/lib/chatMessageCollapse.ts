@@ -31,19 +31,36 @@ export function isFoldedTextCut(
   return scrollHeight - clientHeight > tolerancePx;
 }
 
-// The chat header is fixed at the top and 4rem (h-16, 64px) tall; text
-// under it cannot be seen.
+// The chat header is fixed at the top and 4rem (h-16) tall; text under it
+// cannot be seen. 4rem is 64px only while the root font size is 16px, so the
+// screen reads the header's real bottom edge at the moment of a fold and uses
+// this value only when it cannot (see visibleTopBelowHeader).
 export const CHAT_HEADER_HEIGHT_PX = 64;
 // Room left between the header and the top of a bubble brought back into view.
 export const CHAT_FOLD_SCROLL_GAP_PX = 12;
 
 /**
+ * The top of the part of the window the fixed header leaves visible, from
+ * the header's bottom edge as the screen read it (getBoundingClientRect().
+ * bottom, relative to the window). A header that was not found (null or
+ * undefined), or whose edge is not a positive number (a box not laid out
+ * reads 0), gives CHAT_HEADER_HEIGHT_PX instead.
+ */
+export function visibleTopBelowHeader(headerBottom: number | null | undefined): number {
+  if (typeof headerBottom !== "number" || !isFinite(headerBottom) || !(headerBottom > 0)) {
+    return CHAT_HEADER_HEIGHT_PX;
+  }
+  return headerBottom;
+}
+
+/**
  * How far to scroll the window after a bubble folds, as a value for
  * window.scrollBy: negative to move up, 0 to leave the page where it is.
  * bubbleTop is the bubble's top edge relative to the window, read after the
- * fold. Only when that edge is above the part of the window the fixed header
- * leaves visible does the page move, and then just far enough to show the
- * edge with the gap above it.
+ * fold; visibleTop is where the visible part of the window starts below the
+ * fixed header (visibleTopBelowHeader). Only when that edge is above it does
+ * the page move, and then just far enough to show the edge with the gap
+ * above it.
  */
 export function scrollAfterFold(
   bubbleTop: number,

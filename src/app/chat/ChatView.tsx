@@ -19,7 +19,11 @@ import {
   remainingCharsLabel,
   shouldSendOnEnter,
 } from "@/lib/chatComposerKeys";
-import { isFoldedTextCut, scrollAfterFold } from "@/lib/chatMessageCollapse";
+import {
+  isFoldedTextCut,
+  scrollAfterFold,
+  visibleTopBelowHeader,
+} from "@/lib/chatMessageCollapse";
 import {
   FINE_POINTER_QUERY,
   focusAfterSend,
@@ -117,9 +121,14 @@ function formatContent(content: string): React.ReactNode {
   });
 }
 
+// The header carries data-chat-header so a bubble that folds can read where
+// the header ends at that moment (ChatUserBubble).
 export function ChatHeader() {
   return (
-    <header className="fixed top-0 inset-x-0 z-30 h-16 bg-white border-b border-ui-line">
+    <header
+      data-chat-header=""
+      className="fixed top-0 inset-x-0 z-30 h-16 bg-white border-b border-ui-line"
+    >
       <div className={`${CHAT_COLUMN_WIDTH} mx-auto h-full px-[22px] flex flex-col justify-center`}>
         <h1 className="font-display text-[30px] leading-none text-ui-ink">Noor AI</h1>
         <p className="mt-1 font-ui text-[13px] leading-tight text-ui-muted">AI assistant</p>
@@ -208,33 +217,57 @@ function ChatUserBubble({ content }: { content: string }) {
 
   // Measured before the screen is painted, so a long message does not show
   // first without its button and then jump; measured again whenever the
-  // body's size changes (a resized or rotated window rewraps the text). Only
-  // while folded: an open body is never cut, and that reading would hide the
-  // button.
+  // body's size changes (a resized or rotated window rewraps the text), and
+  // once more when the page's fonts have finished loading, since a font swap
+  // rewraps the text without changing the folded box's size. Only while
+  // folded: an open body is never cut, and that reading would hide the
+  // button. The cleanup runs on opening and on unmount, and after it no
+  // reading, a late font load's included, changes the state.
   useLayoutEffect(() => {
     if (expanded) return;
     const body = bodyRef.current;
     if (!body) return;
-    const measure = () => setCut(isFoldedTextCut(body.scrollHeight, body.clientHeight));
+    let live = true;
+    const measure = () => {
+      if (!live) return;
+      setCut(isFoldedTextCut(body.scrollHeight, body.clientHeight));
+    };
     measure();
+    // Skipped where the browser has no font loading interface.
+    const fonts = typeof document.fonts === "undefined" ? null : document.fonts;
+    if (fonts && fonts.ready && typeof fonts.ready.then === "function") {
+      fonts.ready.then(measure, () => undefined);
+    }
+    let stopWatching: () => void;
     if (typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", measure);
-      return () => window.removeEventListener("resize", measure);
+      stopWatching = () => window.removeEventListener("resize", measure);
+    } else {
+      const observer = new ResizeObserver(measure);
+      observer.observe(body);
+      stopWatching = () => observer.disconnect();
     }
-    const observer = new ResizeObserver(measure);
-    observer.observe(body);
-    return () => observer.disconnect();
+    return () => {
+      live = false;
+      stopWatching();
+    };
   }, [expanded]);
 
   // Opening leaves the page where it is. After a fold, a bubble whose top is
   // now above the part of the window the header leaves visible is scrolled
-  // back down to it, so the reader is not left below the message.
+  // back down to it, so the reader is not left below the message. Where that
+  // part starts is the header's bottom edge as drawn now, so a root font size
+  // other than the usual one is followed.
   useLayoutEffect(() => {
     if (expanded || !foldedByPressRef.current) return;
     foldedByPressRef.current = false;
     const bubble = bubbleRef.current;
     if (!bubble) return;
-    const delta = scrollAfterFold(bubble.getBoundingClientRect().top);
+    const header = document.querySelector("[data-chat-header]");
+    const visibleTop = visibleTopBelowHeader(
+      header ? header.getBoundingClientRect().bottom : null
+    );
+    const delta = scrollAfterFold(bubble.getBoundingClientRect().top, visibleTop);
     if (delta !== 0) window.scrollBy({ top: delta });
   }, [expanded]);
 

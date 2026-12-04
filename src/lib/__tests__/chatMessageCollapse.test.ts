@@ -10,6 +10,7 @@ import {
   CHAT_USER_MESSAGE_FOLDED_LINES,
   isFoldedTextCut,
   scrollAfterFold,
+  visibleTopBelowHeader,
 } from "../chatMessageCollapse";
 import { ChatFoldButton, ChatHeader, ChatScreen } from "@/app/chat/ChatView";
 
@@ -25,6 +26,8 @@ import { ChatFoldButton, ChatHeader, ChatScreen } from "@/app/chat/ChatView";
  *   the cut check comparing the wrong way round                          -> F1
  *   a fold that scrolls when the bubble's top is still in view, or that
  *     scrolls by less than the distance under the header plus the gap    -> F2
+ *   the header's edge ignored for the constant, or a missing, zero or
+ *     non-finite edge used instead of the constant                       -> F2
  *   the folded line count changed in one place but not the other         -> F3
  *   the fold class missing from the user's bubble body, or put on the
  *     bubble itself or on Noor's answer                                  -> F3
@@ -34,8 +37,13 @@ import { ChatFoldButton, ChatHeader, ChatScreen } from "@/app/chat/ChatView";
  *   the button drawn before the bubble has been measured                 -> F5
  *   the measurement taken while open, by a plain effect, or without a
  *     resize trigger                                                     -> F5
+ *   no measurement after the fonts load, no check that the browser has
+ *     the font interface, or a late font load that can still set the
+ *     state after opening or unmount                                     -> F5
  *   a scroll on opening, or a fold scroll not guarded by the press       -> F6
- *   the header's height changed without the scroll constant             -> F6
+ *   the fold scroll not reading the header's edge, or the header without
+ *     its marker                                                         -> F6
+ *   the header's height changed without the fallback constant           -> F6
  */
 
 function read(relative: string): string {
@@ -111,6 +119,30 @@ describe("F2 scrollAfterFold", () => {
     expect(CHAT_FOLD_SCROLL_GAP_PX).toBe(12);
     expect(scrollAfterFold(CHAT_HEADER_HEIGHT_PX - 1)).toBe(-1 - CHAT_FOLD_SCROLL_GAP_PX);
     expect(scrollAfterFold(-500)).toBe(-500 - CHAT_HEADER_HEIGHT_PX - CHAT_FOLD_SCROLL_GAP_PX);
+  });
+
+  it("follows a header that ends lower than 64px (a larger root font size)", () => {
+    // 4rem at a 20px root font size.
+    const visibleTop = visibleTopBelowHeader(80);
+    expect(visibleTop).toBe(80);
+    expect(scrollAfterFold(80, visibleTop)).toBe(0);
+    expect(scrollAfterFold(70, visibleTop)).toBe(-10 - CHAT_FOLD_SCROLL_GAP_PX);
+    expect(scrollAfterFold(-500, visibleTop)).toBe(-580 - CHAT_FOLD_SCROLL_GAP_PX);
+  });
+
+  it("follows a header that ends higher than 64px (a smaller root font size)", () => {
+    const visibleTop = visibleTopBelowHeader(48);
+    expect(scrollAfterFold(50, visibleTop)).toBe(0);
+    expect(scrollAfterFold(40, visibleTop)).toBe(-8 - CHAT_FOLD_SCROLL_GAP_PX);
+  });
+
+  it("falls back to the header constant when the header's edge cannot be read", () => {
+    expect(visibleTopBelowHeader(null)).toBe(CHAT_HEADER_HEIGHT_PX);
+    expect(visibleTopBelowHeader(undefined)).toBe(CHAT_HEADER_HEIGHT_PX);
+    expect(visibleTopBelowHeader(0)).toBe(CHAT_HEADER_HEIGHT_PX);
+    expect(visibleTopBelowHeader(-20)).toBe(CHAT_HEADER_HEIGHT_PX);
+    expect(visibleTopBelowHeader(Number.NaN)).toBe(CHAT_HEADER_HEIGHT_PX);
+    expect(visibleTopBelowHeader(Number.POSITIVE_INFINITY)).toBe(CHAT_HEADER_HEIGHT_PX);
   });
 });
 
@@ -209,19 +241,42 @@ describe("F5 the button appears only after a measurement says the text is cut", 
     expect(measureEffect).toContain('window.addEventListener("resize", measure)');
     expect(measureEffect).toContain('window.removeEventListener("resize", measure)');
   });
+
+  it("measures again once the fonts have loaded, never after opening or unmount", () => {
+    const measureEffect = BUBBLE_SOURCE.slice(
+      BUBBLE_SOURCE.indexOf("useLayoutEffect(() => {"),
+      BUBBLE_SOURCE.indexOf("}, [expanded]);")
+    );
+    expect(measureEffect).toContain('typeof document.fonts === "undefined" ? null : document.fonts');
+    expect(measureEffect).toContain("fonts.ready.then(measure, () => undefined)");
+    expect(measureEffect).toMatch(
+      /const measure = \(\) => \{\s*if \(!live\) return;\s*setCut\(isFoldedTextCut\(body\.scrollHeight, body\.clientHeight\)\);/
+    );
+    expect(measureEffect).toMatch(/return \(\) => \{\s*live = false;\s*stopWatching\(\);\s*\};\s*$/);
+    expect(measureEffect.match(/setCut\(/g)).toHaveLength(1);
+  });
 });
 
 describe("F6 only a fold scrolls, and only by scrollAfterFold", () => {
   it("one scroll call in the bubble, after a fold the press asked for", () => {
     expect(BUBBLE_SOURCE.match(/window\.scroll/g)).toHaveLength(1);
     expect(BUBBLE_SOURCE).toMatch(
-      /if \(expanded \|\| !foldedByPressRef\.current\) return;\s*foldedByPressRef\.current = false;[\s\S]*?scrollAfterFold\(bubble\.getBoundingClientRect\(\)\.top\)/
+      /if \(expanded \|\| !foldedByPressRef\.current\) return;\s*foldedByPressRef\.current = false;[\s\S]*?scrollAfterFold\(bubble\.getBoundingClientRect\(\)\.top, visibleTop\)/
     );
     expect(BUBBLE_SOURCE).toMatch(/if \(expanded\) foldedByPressRef\.current = true;/);
     expect(BUBBLE_SOURCE).not.toContain("scrollIntoView");
   });
 
-  it("the scroll constant is the fixed header's height", () => {
+  it("the fold reads the header's bottom edge at that moment, found by its marker", () => {
+    expect(BUBBLE_SOURCE).toMatch(
+      /const header = document\.querySelector\("\[data-chat-header\]"\);\s*const visibleTop = visibleTopBelowHeader\(\s*header \? header\.getBoundingClientRect\(\)\.bottom : null\s*\);/
+    );
+    const header = openingTag(renderToStaticMarkup(createElement(ChatHeader)));
+    expect(header).toMatch(/^<header\b[^>]*\sdata-chat-header=""/);
+    expect(VIEW_SOURCE.match(/data-chat-header=/g)).toHaveLength(1);
+  });
+
+  it("the fallback constant is the fixed header's height at a 16px root", () => {
     const header = openingTag(renderToStaticMarkup(createElement(ChatHeader)));
     expect(classes(header)).toContain("fixed");
     expect(classes(header)).toContain("h-16");
