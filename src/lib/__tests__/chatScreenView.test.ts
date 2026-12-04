@@ -9,6 +9,7 @@ import {
   CHAT_MESSAGES_BOTTOM_PADDING,
   CHAT_MESSAGES_GAP_REM,
   CHAT_USER_BUBBLE_WIDTH,
+  CHAT_WRAP_ANYWHERE,
   ChatScreen,
   type ChatScreenProps,
   type ChatViewMessage,
@@ -45,6 +46,8 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
  *   the header, the conversation or the dock given a width of its
  *     own, or the shared width set to anything but max-w-3xl         -> S14
  *   the user's bubble without its 32rem ceiling or its 85% share     -> S14b
+ *   marks read in the user's bubble, its line breaks collapsed, or
+ *     the bubble or the answer without the anywhere line break       -> S15
  */
 
 const PROMPTS = [
@@ -399,6 +402,32 @@ describe("S14 the header, the conversation and the dock share one width", () => 
     expect(CHAT_USER_BUBBLE_WIDTH).toBe("max-w-[min(85%,32rem)]");
     const user = openingTag(elementWith(TALK, 'data-chat-role="user"'));
     expect(maxWidths(user)).toEqual([CHAT_USER_BUBBLE_WIDTH]);
+  });
+});
+
+describe("S15 the user's message is drawn as typed, and nothing overflows sideways", () => {
+  const TYPED = "**not bold**\n- not a bullet\n# not a heading\nhttps://example.com/" + "a".repeat(80);
+  const html = render({
+    messages: [
+      { id: "u1", role: "user", content: TYPED },
+      { id: "a1", role: "assistant", content: "x".repeat(120) },
+    ],
+  });
+  const user = elementWith(html, 'data-chat-role="user"');
+  const noor = elementWith(html, 'data-chat-role="assistant"');
+
+  it("no mark is read in the user's bubble, and its line breaks are kept", () => {
+    expect(user).toContain(`<span class="sr-only">You: </span><span>${TYPED}</span>`);
+    expect(user).not.toContain("<strong");
+    expect(user).not.toContain("•");
+    expect(classOf(openingTag(user))).toMatch(/(^|\s)whitespace-pre-wrap(\s|$)/);
+  });
+
+  it("both the bubble and the answer break a long word anywhere", () => {
+    expect(CHAT_WRAP_ANYWHERE).toBe("[overflow-wrap:anywhere]");
+    for (const element of [user, noor]) {
+      expect(classOf(openingTag(element)).split(/\s+/)).toContain(CHAT_WRAP_ANYWHERE);
+    }
   });
 });
 

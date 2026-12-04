@@ -43,6 +43,10 @@ export const CHAT_COLUMN_WIDTH = "max-w-3xl";
 // window narrower than about 646px the 85% is the smaller of the two.
 export const CHAT_USER_BUBBLE_WIDTH = "max-w-[min(85%,32rem)]";
 
+// A word or address longer than the line breaks anywhere rather than pushing
+// the screen sideways.
+export const CHAT_WRAP_ANYWHERE = "[overflow-wrap:anywhere]";
+
 // The keyboard focus ring every control on the chat screens uses.
 export const CHAT_FOCUS_RING =
   "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-ink";
@@ -126,17 +130,19 @@ export function ChatMessageList({
           <div key={msg.id} className="flex justify-end">
             <div
               data-chat-role="user"
-              className={`${CHAT_USER_BUBBLE_WIDTH} px-4 py-3 rounded-ui-lg bg-ui-ink text-white text-[15px] leading-relaxed`}
+              className={`${CHAT_USER_BUBBLE_WIDTH} px-4 py-3 rounded-ui-lg bg-ui-ink text-white text-[15px] leading-relaxed whitespace-pre-wrap ${CHAT_WRAP_ANYWHERE}`}
             >
               <span className="sr-only">You: </span>
-              {formatContent(msg.content)}
+              {/* What the user typed, as typed: no marks are read, and line
+                  breaks are kept. */}
+              <span>{msg.content}</span>
             </div>
           </div>
         ) : (
           <div
             key={msg.id}
             data-chat-role="assistant"
-            className="text-[15px] leading-relaxed text-ui-ink"
+            className={`min-w-0 text-[15px] leading-relaxed text-ui-ink ${CHAT_WRAP_ANYWHERE}`}
           >
             <span className="sr-only">Noor: </span>
             {formatContent(msg.content)}
