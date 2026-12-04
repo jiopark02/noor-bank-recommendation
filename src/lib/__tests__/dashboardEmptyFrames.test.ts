@@ -42,6 +42,15 @@ import {
  *   - a Net worth figure with nothing to draw dropped from the screen, its
  *     Not counted lines dropped, or no account to count and banks not read
  *     given the same sentence                              -> "Net worth"
+ *   - the two block titles given different classes, or a title muted
+ *                                                          -> "layout"
+ *   - the Coming up sentence and the Net worth lines given different
+ *     classes, or either not muted                         -> "layout"
+ *   - a link that ends a frame losing its 44px height or its negative
+ *     bottom margin, or the Reconnect link beside the failed-load sentence
+ *     losing its height or its margin above and below      -> "layout"
+ *   - the update line taken out of the status card's wrapper, or a gap
+ *     put between them, or the row's 44px height dropped   -> "layout"
  */
 
 function read(relativePath: string): string {
@@ -288,5 +297,75 @@ describe("Net worth: a figure with nothing to draw says why and keeps its Not co
     const frame = PAGE.slice(PAGE.indexOf("{NET_WORTH_TITLE}"), PAGE.indexOf("<HouseholdCard />"));
     expect(frame).toMatch(/\{money\.netWorth\.kind !== "blank" &&\s*money\.netWorth\.notCounted\.map\(/);
     expect(frame).not.toContain('"hidden"');
+  });
+});
+
+// ---- layout ---------------------------------------------------------------------
+
+describe("layout: titles, empty sentences, frame-end links and the update line", () => {
+  const JSX = PAGE.slice(PAGE.indexOf("<PageLayout>"), PAGE.indexOf("</PageLayout>"));
+  const classesOf = (pattern: RegExp, what: string): string[][] => {
+    const found = Array.from(JSX.match(new RegExp(pattern.source, "g")) ?? []).map((m) => {
+      const c = new RegExp(pattern.source).exec(m);
+      if (!c) throw new Error(what);
+      return c[1].split(/\s+/).sort();
+    });
+    expect(found.length, what).toBeGreaterThan(0);
+    return found;
+  };
+  const constant = (name: string) => {
+    const m = new RegExp(`const ${name} = "([^"]*)";`).exec(PAGE);
+    if (!m) throw new Error(`dashboard/page.tsx: could not read ${name}`);
+    return m[1].split(/\s+/);
+  };
+
+  it("both block titles carry the same classes, in ink", () => {
+    const [coming] = classesOf(/<h2 className="([^"]*)">\{COMING_UP_TITLE\}<\/h2>/, "Coming up title");
+    const [worth] = classesOf(/<h2 className="([^"]*)">\{NET_WORTH_TITLE\}<\/h2>/, "Net worth title");
+    expect(worth).toEqual(coming);
+    expect(coming).toContain("text-ui-ink");
+    expect(coming).not.toContain("text-ui-muted");
+  });
+
+  it("the sentences saying what is missing carry the same classes, muted", () => {
+    const [coming] = classesOf(/<p className="([^"]*)">\{money\.comingUp\.line\}<\/p>/, "Coming up line");
+    const [worth] = classesOf(/<p key=\{`\$\{i\}-\$\{line\}`\} className="([^"]*)">\s*\{line\}\s*<\/p>\s*\)\)\}\s*\{money\.netWorth\.kind !== "blank"/, "Net worth lines");
+    expect(worth).toEqual(coming);
+    expect(coming).toContain("text-ui-muted");
+    expect(coming).not.toContain("text-ui-ink");
+  });
+
+  it("links that end a frame keep 44px and take the room back under them; the inline Reconnect above and below", () => {
+    const end = constant("FRAME_END_LINK");
+    expect(end).toEqual(expect.arrayContaining(["min-h-[44px]", "-mb-3", "inline-flex", "items-center"]));
+    const inline = constant("INLINE_LINK");
+    expect(inline).toEqual(expect.arrayContaining(["min-h-[44px]", "-my-3", "inline-flex", "items-center"]));
+
+    const linkClass = (label: string) => {
+      const m = new RegExp(`className=\\{\`([^\`]*)\`\\}\\s*>\\s*\\{${label.replace(/\./g, "\\.")}\\}\\s*</Link>`).exec(JSX);
+      if (!m) throw new Error(`no template class before ${label}`);
+      return m[1];
+    };
+    expect(linkClass("money.comingUp.allLabel")).toMatch(/^\$\{FRAME_END_LINK\} /);
+    expect(linkClass("money.comingUp.link.label")).toMatch(/^\$\{FRAME_END_LINK\} /);
+    expect(linkClass("money.link.label")).toMatch(/\$\{FRAME_END_LINK\} /);
+    const unavailable = JSX.slice(JSX.indexOf('{money.kind === "unavailable" && ('), JSX.indexOf('{money.kind === "none" && ('));
+    expect(unavailable).toMatch(/className=\{`\$\{INLINE_LINK\} [^`]*`\}\s*>\s*\{money\.reconnect\.label\}/);
+  });
+
+  it("the update line shares one gapless wrapper with the status card and keeps its 44px row", () => {
+    const m = /\{money\.kind === "ready" && \(\s*<div className="([^"]*)">([\s\S]*?)<StatusCard status=\{money\.status\} \/>\s*<\/div>\s*\)\}/.exec(JSX);
+    expect(m).not.toBeNull();
+    const [, wrapper, inside] = m as RegExpExecArray;
+    expect(wrapper.split(/\s+/)).toEqual(["flex", "flex-col"]);
+    expect(inside).toContain("{money.updated}");
+    expect(inside).toContain("{money.reconnect.label}");
+    const row = /<div className="([^"]*)">\s*\{money\.updated !== null/.exec(inside);
+    expect(row).not.toBeNull();
+    expect((row as RegExpExecArray)[1].split(/\s+/)).toContain("min-h-[44px]");
+    // The update line appears once: nothing outside the wrapper draws it.
+    expect(JSX.match(/\{money\.updated\}/g) ?? []).toHaveLength(1);
+    // The section's gap between blocks is unchanged.
+    expect(JSX).toMatch(/<section className="flex flex-col gap-10 font-ui">/);
   });
 });

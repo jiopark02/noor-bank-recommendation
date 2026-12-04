@@ -70,6 +70,13 @@ async function readJsonOrFail(res: Response, message: string): Promise<unknown> 
 const STATUS_FRAME = "rounded-ui-lg bg-ui-surface px-4 py-4";
 // The blocks under it: one line border, no background (never both).
 const BLOCK_FRAME = "rounded-ui-lg border border-ui-line px-4 py-4";
+// A link that ends a frame keeps its 44px tap height, and its negative bottom
+// margin takes back the room that height adds under its text, so the space
+// under the last line matches the frame's top padding. A link beside a
+// sentence on the same line takes the room back above and below instead, so
+// it stays level with the sentence whether or not it wraps under it.
+const FRAME_END_LINK = "-mb-3 inline-flex min-h-[44px] items-center";
+const INLINE_LINK = "-my-3 inline-flex min-h-[44px] items-center";
 
 function isPlainRecord(value: unknown): boolean {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -391,17 +398,27 @@ export default function HomePage() {
     <PageLayout>
       <section className="flex flex-col gap-10 font-ui">
         <h1 className="sr-only">Dashboard</h1>
-        {money.kind === "ready" && (money.updated !== null || money.reconnect !== null) && (
-          <div className="flex min-h-[44px] items-center gap-3 text-[13px] text-ui-muted">
-            {money.updated !== null && <p>{money.updated}</p>}
-            {money.reconnect !== null && (
-              <Link
-                href={money.reconnect.href}
-                className="inline-flex min-h-[44px] items-center text-ui-ink underline underline-offset-2"
-              >
-                {money.reconnect.label}
-              </Link>
+        {/* The update line belongs to the status card: they share one child
+            of the section, with no gap, so the section's gap between blocks
+            is not added under a row that is already 44px tall for its link.
+            The row keeps that height with or without the link, so it looks
+            the same either way. */}
+        {money.kind === "ready" && (
+          <div className="flex flex-col">
+            {(money.updated !== null || money.reconnect !== null) && (
+              <div className="flex min-h-[44px] items-center gap-3 text-[13px] text-ui-muted">
+                {money.updated !== null && <p>{money.updated}</p>}
+                {money.reconnect !== null && (
+                  <Link
+                    href={money.reconnect.href}
+                    className="inline-flex min-h-[44px] items-center text-ui-ink underline underline-offset-2"
+                  >
+                    {money.reconnect.label}
+                  </Link>
+                )}
+              </div>
             )}
+            <StatusCard status={money.status} />
           </div>
         )}
 
@@ -419,7 +436,7 @@ export default function HomePage() {
             {money.reconnect !== null && (
               <Link
                 href={money.reconnect.href}
-                className="inline-flex min-h-[44px] items-center text-[15px] text-ui-ink underline underline-offset-2"
+                className={`${INLINE_LINK} text-[15px] text-ui-ink underline underline-offset-2`}
               >
                 {money.reconnect.label}
               </Link>
@@ -432,17 +449,18 @@ export default function HomePage() {
             <p className="text-[15px] text-ui-ink">{money.line}</p>
             <Link
               href={money.link.href}
-              className="mt-1 inline-flex min-h-[44px] items-center text-[15px] text-ui-ink underline underline-offset-2"
+              className={`mt-1 ${FRAME_END_LINK} text-[15px] text-ui-ink underline underline-offset-2`}
             >
               {money.link.label}
             </Link>
           </div>
         )}
 
-        {money.kind === "ready" && <StatusCard status={money.status} />}
-
         {/* Drawn in every state: the frame and the title stay, and an empty
-            block says what is missing (dashboardView decides each line). */}
+            block says what is missing (dashboardView decides each line).
+            Every block title has the same size and ink; a sentence saying
+            what is missing is muted, so a block with figures or rows reads
+            apart from one without. */}
         <div className={BLOCK_FRAME}>
           <h2 className="text-[15px] text-ui-ink">{COMING_UP_TITLE}</h2>
           {money.comingUp.kind === "rows" && (
@@ -466,7 +484,7 @@ export default function HomePage() {
               </ul>
               <Link
                 href={money.comingUp.href}
-                className="inline-flex min-h-[44px] items-center text-[14px] text-ui-ink underline underline-offset-2"
+                className={`${FRAME_END_LINK} text-[14px] text-ui-ink underline underline-offset-2`}
               >
                 {money.comingUp.allLabel}
               </Link>
@@ -478,7 +496,7 @@ export default function HomePage() {
               {money.comingUp.link !== null && (
                 <Link
                   href={money.comingUp.link.href}
-                  className="inline-flex min-h-[44px] items-center text-[14px] text-ui-ink underline underline-offset-2"
+                  className={`${FRAME_END_LINK} text-[14px] text-ui-ink underline underline-offset-2`}
                 >
                   {money.comingUp.link.label}
                 </Link>
@@ -488,7 +506,7 @@ export default function HomePage() {
         </div>
 
         <div className={BLOCK_FRAME}>
-          <h2 className="text-[15px] text-ui-muted">{NET_WORTH_TITLE}</h2>
+          <h2 className="text-[15px] text-ui-ink">{NET_WORTH_TITLE}</h2>
           {money.netWorth.kind === "amount" && (
             <p className="mt-1 font-display text-[28px] leading-tight text-ui-ink">
               {money.netWorth.amount}
@@ -496,7 +514,7 @@ export default function HomePage() {
           )}
           {money.netWorth.kind === "lines" &&
             money.netWorth.lines.map((line, i) => (
-              <p key={`${i}-${line}`} className="mt-2 text-[15px] text-ui-ink">
+              <p key={`${i}-${line}`} className="mt-2 text-[15px] text-ui-muted">
                 {line}
               </p>
             ))}
