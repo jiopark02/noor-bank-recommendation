@@ -9,6 +9,11 @@ import {
   remainingCharsNotice,
   shouldSendOnKey,
 } from "@/lib/chatComposerKeys";
+import {
+  FINE_POINTER_QUERY,
+  shouldFocusOnOpen,
+  shouldMoveTypingToBox,
+} from "@/lib/chatTypeToFocus";
 import { renderInlineBold } from "@/lib/inlineBold";
 import { STARTER_PROMPT_LIMIT, type StarterPrompt } from "@/lib/chatStarterPrompts";
 
@@ -221,10 +226,30 @@ export function ChatComposer({
     onGrow?.(height - composerHeight(0));
   }, [draft, onGrow]);
 
+  // On a mouse or trackpad the box takes focus when the screen opens, and a
+  // character typed while no other field has focus moves focus to the box
+  // first, so it lands there.
+  useEffect(() => {
+    const pointerIsFine =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia(FINE_POINTER_QUERY).matches;
+    if (shouldFocusOnOpen(pointerIsFine)) boxRef.current?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const focused = document.activeElement as HTMLElement | null;
+      if (!shouldMoveTypingToBox(e, focused)) return;
+      boxRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const send = () => {
     if (!canSend) return;
     onSend(draft);
     setDraft("");
+    // The box keeps focus for the next message.
+    boxRef.current?.focus();
   };
 
   return (
@@ -278,6 +303,9 @@ export function ChatComposer({
           type="submit"
           aria-label="Send"
           disabled={!canSend}
+          // A press does not take focus from the box, so a touch keyboard
+          // stays up between messages.
+          onMouseDown={(e) => e.preventDefault()}
           className={`w-11 h-11 flex-none flex items-center justify-center rounded-ui-lg ${CHAT_FOCUS_RING} ${
             canSend ? "bg-ui-ink text-white" : "bg-ui-surface text-ui-muted"
           }`}
