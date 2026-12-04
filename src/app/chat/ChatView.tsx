@@ -2,6 +2,7 @@
 
 import React, { useState, type Ref } from "react";
 import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
+import { parseAnswerBlocks } from "@/lib/chatAnswerBlocks";
 import { renderInlineBold } from "@/lib/inlineBold";
 import { STARTER_PROMPT_LIMIT, type StarterPrompt } from "@/lib/chatStarterPrompts";
 
@@ -51,19 +52,31 @@ export const CHAT_WRAP_ANYWHERE = "[overflow-wrap:anywhere]";
 export const CHAT_FOCUS_RING =
   "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-ink";
 
+// Noor's answer, one block per line (chatAnswerBlocks.ts decides the
+// shapes). Text stays React text; only a bold pair becomes an element.
 function formatContent(content: string): React.ReactNode {
-  const lines = content.replace(/\\\$/g, "$").split("\n");
-  return lines.map((line, i) => {
-    if (line.startsWith("- ") || line.startsWith("• ")) {
-      return <span key={i} className="block ml-3 my-0.5">• {renderInlineBold(line.slice(2))}</span>;
+  return parseAnswerBlocks(content).map((block, i) => {
+    const gap = block.gapBefore ? " mt-3" : "";
+    if (block.kind === "bullet") {
+      const indent = block.level === 1 ? "ml-7" : "ml-3";
+      return (
+        <span key={i} className={`block ${indent} my-0.5${gap}`}>
+          • {renderInlineBold(block.text)}
+        </span>
+      );
     }
-    if (/^(\d+)\.\s/.test(line)) {
-      return <span key={i} className="block ml-3 my-0.5">{renderInlineBold(line)}</span>;
+    if (block.kind === "numbered") {
+      return (
+        <span key={i} className={`block ml-3 my-0.5${gap}`}>
+          {renderInlineBold(block.text)}
+        </span>
+      );
     }
-    if (line.includes("**")) {
-      return <span key={i} className="block">{renderInlineBold(line)}</span>;
-    }
-    return <span key={i} className={i > 0 ? "block" : undefined}>{line}</span>;
+    return (
+      <span key={i} className={`block${gap}`}>
+        {renderInlineBold(block.text)}
+      </span>
+    );
   });
 }
 
