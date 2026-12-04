@@ -366,7 +366,9 @@ describe("the screens", () => {
 
   it("SP-W1 the prompt renders nothing until there is a question, never throws, and touches no storage or session", () => {
     expect(PROMPT).toMatch(/^"use client";/);
-    expect(PROMPT).toContain("export default function SharePrompt({ refreshKey }: { refreshKey: number }) {");
+    expect(PROMPT.replace(/\s+/g, " ")).toContain(
+      "export default function SharePrompt({ refreshKey, framed = true, }: { refreshKey: number; framed?: boolean; }) {"
+    );
     expect(PROMPT).toContain("export function SharingSettings({ refreshKey }: { refreshKey: number }) {");
     // Nothing is drawn only when there is neither a question nor a notice.
     expect(PROMPT).toContain('if (view.kind === "none" && lines.alone === null) return null;');

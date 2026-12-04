@@ -968,7 +968,10 @@ export const NET_WORTH_LABEL = "Net worth";
  * added up, the plan screen's lines saying what is missing, never $0.
  *   amount - draw `label`, then `amount`
  *   lines  - draw each of `lines`
- *   hidden - draw nothing of the figure
+ *   hidden - no total and no line to draw: no account could be counted
+ *            (planNetWorth's empty), or only banks that were not read keep
+ *            the total back (its missing with no other line); the caller
+ *            says which in its own words
  * `notCounted` names the accounts the figure leaves out, in every kind.
  */
 export type NetWorthFigure =

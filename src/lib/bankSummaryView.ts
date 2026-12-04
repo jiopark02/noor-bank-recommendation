@@ -1570,7 +1570,7 @@ export function calendarDayIn(at: Date, timeZone: string | null): string {
  *     With no horizon (the figure held back) it ends COMING_UP_DEFAULT_DAYS
  *     after today.
  *   - Charges on the same day keep the money screen's order.
- * null when no charge falls in the period. `total` is the number of
+ * null when no charge falls in the period; comingUpEmpty says why. `total` is the number of
  * recurring charges the money screen lists.
  */
 export function comingUp(
@@ -1601,6 +1601,32 @@ export function comingUp(
       amount: monthlyAmountLabel(item.monthlyCents),
     })),
     total,
-    allLabel: `All ${total} in Money`,
+    allLabel: allInMoneyLabel(total),
   };
+}
+
+function allInMoneyLabel(total: number): string {
+  return `All ${total} in Money`;
+}
+
+/**
+ * Why comingUp listed nothing, told apart the way the money screen's spend
+ * tab tells its recurring list apart (moneyView's spendTab):
+ *   unknown  - the recurring total is unknown: the charges could not be told
+ *              yet, which is not the same as having none
+ *   none     - the total is known and no recurring charge was found
+ *   not_soon - charges were found, but comingUp listed none of them;
+ *              `allLabel` is the same link text comingUp gives
+ * Meant for a summary comingUp returned null for; it does not look at dates.
+ * So not_soon covers every reason comingUp leaves a charge out: a date after
+ * the period, a date that has passed, no expected date, a payment pending or
+ * already taken as made. A sentence drawn for it must hold in each of them.
+ */
+export function comingUpEmpty(
+  summary: ScreenSummary
+): { kind: "unknown" } | { kind: "none" } | { kind: "not_soon"; allLabel: string } {
+  const recurring = summary.recurring;
+  if (recurring.totalMonthlyCents === null) return { kind: "unknown" };
+  if (recurring.items.length === 0) return { kind: "none" };
+  return { kind: "not_soon", allLabel: allInMoneyLabel(recurring.items.length) };
 }
