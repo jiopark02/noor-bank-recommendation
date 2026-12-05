@@ -69,6 +69,18 @@ describe("summary prompt", () => {
     );
   });
 
+  it("does not preserve an amount Noor states from the connected accounts, whatever its kind", () => {
+    expect(SUMMARY_PROMPT).toContain(
+      "- Do NOT preserve any amount Noor states from the user's connected accounts: balances, transaction amounts, monthly average income or spending, spending by group or category, safe to spend, recurring charge amounts or totals, or any other total or average."
+    );
+  });
+
+  it("does not preserve such an amount when the user repeats it", () => {
+    expect(SUMMARY_PROMPT).toContain(
+      "or any other total or average. This applies even when the user repeats such an amount back.\n"
+    );
+  });
+
   it("preserves what the user states that the bank feed cannot know", () => {
     expect(SUMMARY_PROMPT).toContain(
       "Preserve specifics the user states that a connected bank feed cannot know: money received from family or other people, rent or bills paid in cash, accounts or cards that are not connected, scholarship or aid amounts and dates"
