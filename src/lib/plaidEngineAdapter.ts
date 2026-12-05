@@ -7,7 +7,10 @@
 // The chat's bank-state read (plaidChatState.ts) calls it for accounts only,
 // with no Item read and its own log origin (BankReadOptions). The household
 // shared-accounts route calls it the same way, once per owner, with that
-// owner's id and only that owner's rows.
+// owner's id and only that owner's rows. The chat's read of the engine's
+// figures (also plaidChatState.ts) makes the summary route's full read, under
+// a log origin of its own, and runs the engine through
+// runCashFlowEngineForChat.
 //
 // Server only: it decrypts stored access tokens and calls Plaid. Client code may
 // import its TYPES (`import type`), never its values; a source probe in the test
@@ -360,7 +363,7 @@ export interface BankReadRequest {
 export interface BankReadOptions {
   itemStatus?: boolean;
   signal?: AbortSignal;
-  logOrigin?: "chat" | "chat-shared" | "household-shared";
+  logOrigin?: "chat" | "chat-shared" | "household-shared" | "chat-aggregates";
 }
 
 function originSuffix(opts: BankReadOptions): string {
@@ -2580,6 +2583,15 @@ export function runCashFlowEngineWithInsights(
   read: BankRead,
   dates: EngineInputDates
 ): { summary: RouteSummary; insights: RouteInsights | null } {
+  const run = runEngineOnce(read, dates);
+  return { summary: run.summary, insights: run.insights };
+}
+
+/** One engine run over a read: its answer, and the summary and insights read from it. */
+function runEngineOnce(
+  read: BankRead,
+  dates: EngineInputDates
+): { answer: unknown; summary: RouteSummary; insights: RouteInsights | null } {
   const answer = callEngine(toPackageInput(read, dates));
   const summary = summaryOf(answer, read);
   let insights: RouteInsights | null;
@@ -2589,7 +2601,86 @@ export function runCashFlowEngineWithInsights(
     console.warn(`[finance-engine] insights=unreadable cause=threw error=${loggedErrorName(error)}`);
     insights = null;
   }
-  return { summary, insights };
+  return { answer, summary, insights };
+}
+
+/**
+ * The nearest expected recurring charge: its date, what is due that day, and
+ * how many charges that is. Read by the chat only; no screen receives it.
+ */
+export interface NextRecurringCharge {
+  date: string;
+  /** The charges due that day, added up; null when one of them has no known amount. */
+  cents: number | null;
+  count: number;
+}
+
+/**
+ * The nearest expected recurring charge of one engine answer, read from the
+ * answer as unknown. A charge counts only when the engine had an expected
+ * date for it (not today's date used in its place) and that date has not
+ * passed. The amount is what the charge takes each time, not its monthly
+ * equivalent. Only dates, amounts and a count are read: never a charge's
+ * label or id.
+ *
+ * null when there is no such charge, when the answer's recurring part cannot
+ * be read, or when every connection's recurring read was empty, the case in
+ * which the summary shows recurring charges as unknown.
+ */
+export function nextRecurringChargeOf(answer: unknown, read: BankRead): NextRecurringCharge | null {
+  if (recurringAllEmpty(read.engineConnections)) return null;
+  const recurring = recordOf(recordOf(answer)?.recurring);
+  if (recurring === null || !Array.isArray(recurring.items)) return null;
+  let next: NextRecurringCharge | null = null;
+  for (let i = 0; i < recurring.items.length; i++) {
+    const item = recordOf(recurring.items[i]);
+    if (item === null) continue;
+    if (item.nextDateAssumedToday !== false || item.pastDue !== false) continue;
+    const date: unknown = item.nextDate;
+    if (!isEngineDate(date)) continue;
+    const cents = centsOf(item.basisCents);
+    if (next === null || date < next.date) {
+      next = { date, cents, count: 1 };
+    } else if (date === next.date) {
+      next = {
+        date: next.date,
+        cents: next.cents === null || cents === null ? null : next.cents + cents,
+        count: next.count + 1,
+      };
+    }
+  }
+  if (next !== null && next.cents !== null && !isCents(next.cents)) {
+    return { date: next.date, cents: null, count: next.count };
+  }
+  return next;
+}
+
+/**
+ * One engine run for the chat: the summary and the insights exactly as
+ * runCashFlowEngineWithInsights returns them, and the nearest expected
+ * recurring charge of the same answer (nextRecurringChargeOf). A next charge
+ * that cannot be read is null and never fails the rest. Throws as
+ * runCashFlowEngine does.
+ */
+export function runCashFlowEngineForChat(
+  read: BankRead,
+  dates: EngineInputDates
+): {
+  summary: RouteSummary;
+  insights: RouteInsights | null;
+  nextRecurring: NextRecurringCharge | null;
+} {
+  const run = runEngineOnce(read, dates);
+  let nextRecurring: NextRecurringCharge | null;
+  try {
+    nextRecurring = nextRecurringChargeOf(run.answer, read);
+  } catch (error: unknown) {
+    console.warn(
+      `[finance-engine] next_recurring=unreadable cause=threw error=${loggedErrorName(error)}`
+    );
+    nextRecurring = null;
+  }
+  return { summary: run.summary, insights: run.insights, nextRecurring };
 }
 
 /** An error's name is written to the log only in this shape. */

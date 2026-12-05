@@ -26,31 +26,49 @@
 //  - Null/undefined Plaid balances are preserved as "unavailable", never 0.
 //  - userId comes only from the verified token (passed in by the caller).
 //
-// The second part of this file (listSharedForChat, readSharedForChat) reads
-// the connections another household member shares with the user, one read
-// per owner with that owner's id; see its own header below.
+// The second part of this file (getOwnAggregatesForChat) reads the same
+// user's connections in full and runs the finance engine over them, for the
+// figures block of a turn with a financial question; the third
+// (listSharedForChat, readSharedForChat) reads the connections another
+// household member shares with the user, one read per owner with that
+// owner's id. Each has its own header below.
 // =============================================================================
 
 import { isPlaidConfigured } from "@/lib/plaid";
 import { createAdminClient, createServerClient } from "@/lib/supabase";
 import {
+  EngineContractBreach,
+  EngineOutputUnexpected,
+  READ_WINDOW_DAYS,
   bankWindow,
+  everyConnectionRead,
   liveAdapterDeps,
+  loggedErrorName,
   readBankData,
+  resolveToday,
+  runCashFlowEngineForChat,
   type BankConnectionState,
   type BankRead,
+  type InsightSection,
+  type NextRecurringCharge,
   type ReadAccount,
+  type RouteInsights,
+  type RouteSummary,
   type StoredConnectionRow,
 } from "@/lib/plaidEngineAdapter";
+import { DISPLAY_WINDOW_DAYS } from "@/lib/bankSummaryView";
 import { isPlaidTokenCryptoConfigured, isPlaidTokenCryptoError } from "@/lib/plaidTokenCrypto";
-import type {
-  PlaidChatAccount,
-  PlaidChatConnection,
-  PlaidChatConnectionRead,
-  PlaidChatDepth,
-  PlaidChatState,
-  SharedChatOwner,
-  SharedChatState,
+import {
+  unavailableOwnAggregates,
+  type OwnAggregateFigure,
+  type OwnAggregatesState,
+  type PlaidChatAccount,
+  type PlaidChatConnection,
+  type PlaidChatConnectionRead,
+  type PlaidChatDepth,
+  type PlaidChatState,
+  type SharedChatOwner,
+  type SharedChatState,
 } from "@/lib/plaidChatContext";
 import {
   SHARED_ACCOUNTS_READ_TIMEOUT_MS,
@@ -242,6 +260,315 @@ export async function getPlaidChatState(
   });
   state.accounts = read.accounts.map(toChatAccount);
   return state;
+}
+
+// =============================================================================
+// Figures the finance engine computes from the user's own banks.
+//
+// The same read and the same engine run the summary route makes for the
+// screens (accounts, transactions, recurring streams and the Item read of
+// every active connection, then one engine run), for the verified user's own
+// connections only: the rows come from one plaid_connections read filtered by
+// that id, and nothing here asks what another household member shares.
+// Nothing is stored or cached; every call reads and computes again.
+//
+// What leaves this function is an OwnAggregatesState: amounts, counts, months
+// and dates. The engine's answer also holds each recurring charge's label and
+// the read holds every transaction's text; neither is copied.
+//
+// It never throws and never outlasts its time limit: a failed or late read,
+// a refused engine input or an unreadable answer comes back as an outcome with
+// every figure not available, so the chat turn goes on without the figures.
+// =============================================================================
+
+/** Default limit of one figures read and its engine run. An unvalidated default. */
+export const OWN_AGGREGATES_READ_TIMEOUT_MS = 12_000;
+
+/**
+ * How one figures read ended:
+ *   ok                      the banks were read and the engine ran
+ *   no_connection           the user has no active connection
+ *   not_configured          Plaid or the token key is not configured
+ *   read_failed             the connection read or the bank read failed
+ *   no_bank_read            no connection could be read
+ *   timeout                 the time limit passed first
+ *   cancelled               the caller cancelled
+ *   engine_input_error      the engine refused the input
+ *   engine_output_unexpected  the engine's answer lacked a field
+ *   engine_failed           the engine run failed in another way
+ */
+export type OwnAggregatesOutcome =
+  | "ok"
+  | "no_connection"
+  | "not_configured"
+  | "read_failed"
+  | "no_bank_read"
+  | "timeout"
+  | "cancelled"
+  | "engine_input_error"
+  | "engine_output_unexpected"
+  | "engine_failed";
+
+export interface OwnAggregatesRead {
+  outcome: OwnAggregatesOutcome;
+  /** An error code or a fixed word for the log; never a message. */
+  code: string;
+  /** The figures; every one not available unless the outcome is "ok". */
+  state: OwnAggregatesState;
+  /** Active connections found, and how many of them were read. */
+  connections: number;
+  read: number;
+  /** Milliseconds the bank read and the engine run took; -1 when not made. */
+  readMs: number;
+  engineMs: number;
+}
+
+function ownAggregatesFailure(
+  outcome: OwnAggregatesOutcome,
+  code: string,
+  counts: { connections?: number; read?: number; readMs?: number; engineMs?: number } = {}
+): OwnAggregatesRead {
+  return {
+    outcome,
+    code: logSafeCode(code),
+    state: unavailableOwnAggregates(),
+    connections: counts.connections ?? 0,
+    read: counts.read ?? 0,
+    readMs: counts.readMs ?? -1,
+    engineMs: counts.engineMs ?? -1,
+  };
+}
+
+function figureOf<T, U>(
+  section: InsightSection<T>,
+  map: (value: T) => U
+): OwnAggregateFigure<U> {
+  if (section.value !== null) return { value: map(section.value), reason: null };
+  if (section.missing === "not_enough_history" || section.missing === "not_applicable") {
+    return { value: null, reason: section.missing };
+  }
+  return { value: null, reason: "unavailable" };
+}
+
+/**
+ * The figures of one engine run, as the chat block takes them. Only amounts,
+ * counts, months and dates are copied: of the recurring charges, their number
+ * and total, never an item. When a connection of the read was not read, every
+ * figure is not available: the engine's input then lacks that bank, so each
+ * would be a figure of the remaining banks only (the rule the insights
+ * already follow).
+ */
+export function ownAggregatesOf(
+  summary: RouteSummary,
+  insights: RouteInsights | null,
+  nextRecurring: NextRecurringCharge | null,
+  read: BankRead
+): OwnAggregatesState {
+  const state = unavailableOwnAggregates();
+  if (!everyConnectionRead(read.connections)) return state;
+
+  if (insights !== null) {
+    state.average = figureOf(insights.monthlyFlow.average, (a) => ({
+      months: a.months.slice(),
+      incomeCents: a.incomeCents,
+      spendingCents: a.spendingCents,
+      surplusCents: a.surplusCents,
+    }));
+    state.months = figureOf(insights.monthlyFlow.months, (rows) =>
+      rows.map((r) => ({
+        month: r.month,
+        essentialCents: r.essentialCents,
+        lumpyCents: r.lumpyCents,
+        discretionaryCents: r.discretionaryCents,
+        debtPaymentsCents: r.debtPaymentsCents,
+      }))
+    );
+  }
+
+  const safe = summary.safeToSpend;
+  if (
+    summary.coverage.safeToSpendShowable === true &&
+    safe.status === "computed" &&
+    typeof safe.amountCents === "number"
+  ) {
+    state.safeToSpend = {
+      value: { amountCents: safe.amountCents, until: safe.horizon ? safe.horizon.to : null },
+      reason: null,
+    };
+  }
+
+  const total = summary.recurring.totalMonthlyCents;
+  if (typeof total === "number") {
+    state.recurring = {
+      value: {
+        count: summary.recurring.items.length,
+        totalMonthlyCents: total,
+        next:
+          nextRecurring === null
+            ? null
+            : { date: nextRecurring.date, cents: nextRecurring.cents },
+      },
+      reason: null,
+    };
+  }
+  return state;
+}
+
+/**
+ * Reads the verified user's own active connections in full and runs the
+ * finance engine over them, for the chat's figures block.
+ *
+ * @param userId  Authenticated user id (from the verified token, never a
+ *   body). Also the additional authenticated data for decrypting the stored
+ *   tokens, so it must be passed through unmodified.
+ * @param opts.signal  Passed to the connection read and to every Plaid call.
+ * @param opts.timeoutMs  The limit of the read and the engine run together
+ *   (OWN_AGGREGATES_READ_TIMEOUT_MS by default). When it passes first the
+ *   Plaid calls are cancelled and the outcome is "timeout".
+ * @param opts.now  The clock, read once; "today" is its UTC date, since a
+ *   chat request carries no time zone.
+ */
+export async function getOwnAggregatesForChat(
+  userId: string,
+  opts: { signal?: AbortSignal; timeoutMs?: number; now?: Date } = {}
+): Promise<OwnAggregatesRead> {
+  const timeoutMs = opts.timeoutMs ?? OWN_AGGREGATES_READ_TIMEOUT_MS;
+  const controller = new AbortController();
+  const outer = opts.signal;
+  const onOuterAbort = (): void => controller.abort();
+  if (outer) {
+    if (outer.aborted) controller.abort();
+    else outer.addEventListener("abort", onOuterAbort);
+  }
+  const startedAtMs = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const work = readAndComputeOwnAggregates(
+      userId,
+      controller.signal,
+      opts.now ?? new Date(),
+      startedAtMs + timeoutMs
+    ).then(undefined, (error: unknown) =>
+      // Nothing below is meant to throw; whatever does is an outcome too.
+      ownAggregatesFailure("read_failed", loggedErrorName(error))
+    );
+    const limit = new Promise<OwnAggregatesRead>((resolve) => {
+      timer = setTimeout(() => {
+        // Answer first, so nothing the abort triggers can settle the race.
+        resolve(ownAggregatesFailure("timeout", "timeout", { readMs: Date.now() - startedAtMs }));
+        controller.abort();
+      }, timeoutMs);
+    });
+    return await Promise.race([work, limit]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (outer) outer.removeEventListener("abort", onOuterAbort);
+  }
+}
+
+async function readAndComputeOwnAggregates(
+  userId: string,
+  signal: AbortSignal,
+  now: Date,
+  limitAtMs: number
+): Promise<OwnAggregatesRead> {
+  if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
+    return ownAggregatesFailure("not_configured", "none");
+  }
+  if (signal.aborted) return ownAggregatesFailure("cancelled", "cancelled");
+
+  const supabase = createServerClient();
+  const { data, error } = await supabase
+    .from("plaid_connections")
+    .select("institution_name,status,access_token,item_id")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .abortSignal(signal);
+  if (error) {
+    const code = (error as { code?: unknown }).code;
+    return ownAggregatesFailure(
+      signal.aborted ? "cancelled" : "read_failed",
+      typeof code === "string" && code !== "" ? code : "db_read"
+    );
+  }
+  const rows: ConnectionRow[] = data ?? [];
+  const adapterRows: StoredConnectionRow[] = [];
+  for (const r of rows) {
+    if (r.status !== "active") continue;
+    adapterRows.push({
+      access_token: r.access_token as string,
+      item_id: r.item_id as string,
+      institution_name: typeof r.institution_name === "string" ? r.institution_name : null,
+    });
+  }
+  const connections = adapterRows.length;
+  if (connections === 0) return ownAggregatesFailure("no_connection", "none");
+  if (signal.aborted) return ownAggregatesFailure("cancelled", "cancelled", { connections });
+
+  // One date decides the read window, the cash-flow period and every date
+  // the engine works out, as on the summary route.
+  const userToday = resolveToday(undefined, now);
+  const readWindow = bankWindow(userToday.today, READ_WINDOW_DAYS);
+  const period = bankWindow(userToday.today, DISPLAY_WINDOW_DAYS);
+
+  const readStartedAtMs = Date.now();
+  let read: BankRead;
+  try {
+    read = await readBankData(
+      userId,
+      adapterRows,
+      { accounts: true, transactions: true, recurring: true },
+      readWindow,
+      liveAdapterDeps(),
+      { signal, logOrigin: "chat-aggregates" }
+    );
+  } catch (error: unknown) {
+    return ownAggregatesFailure(
+      "read_failed",
+      isPlaidTokenCryptoError(error) ? error.reason : "unknown",
+      { connections, readMs: Date.now() - readStartedAtMs }
+    );
+  }
+  const readMs = Date.now() - readStartedAtMs;
+  const readCount = read.connections.filter((c) => c.status === "ok").length;
+  const counts = { connections, read: readCount, readMs };
+
+  // A cancelled call fails its connection like any other failure, so a read
+  // that was cancelled is not used. The engine run is synchronous and no
+  // timer can cut it: it is not started once the limit has passed.
+  if (signal.aborted) return ownAggregatesFailure("cancelled", "cancelled", counts);
+  if (Date.now() >= limitAtMs) return ownAggregatesFailure("timeout", "timeout", counts);
+  // With no bank read there is nothing to compute: an engine run over empty
+  // input would give real-looking zeros.
+  if (readCount === 0) return ownAggregatesFailure("no_bank_read", "none", counts);
+
+  const engineStartedAtMs = Date.now();
+  try {
+    const computed = runCashFlowEngineForChat(read, {
+      ...userToday,
+      nowIso: now.toISOString(),
+      readWindow,
+      period,
+    });
+    return {
+      outcome: "ok",
+      code: "none",
+      state: ownAggregatesOf(computed.summary, computed.insights, computed.nextRecurring, read),
+      connections,
+      read: readCount,
+      readMs,
+      engineMs: Date.now() - engineStartedAtMs,
+    };
+  } catch (error: unknown) {
+    const engineMs = Date.now() - engineStartedAtMs;
+    if (error instanceof EngineContractBreach) {
+      return ownAggregatesFailure("engine_input_error", error.code, { ...counts, engineMs });
+    }
+    if (error instanceof EngineOutputUnexpected) {
+      return ownAggregatesFailure("engine_output_unexpected", "none", { ...counts, engineMs });
+    }
+    return ownAggregatesFailure("engine_failed", loggedErrorName(error), { ...counts, engineMs });
+  }
 }
 
 // =============================================================================
