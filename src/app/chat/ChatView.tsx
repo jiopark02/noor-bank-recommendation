@@ -26,9 +26,10 @@ import {
 } from "@/lib/chatMessageCollapse";
 import {
   FINE_POINTER_QUERY,
+  OPEN_DIALOG_SELECTOR,
   focusAfterSend,
   shouldFocusOnOpen,
-  shouldMoveTypingToBox,
+  shouldMoveTypingFromScreen,
 } from "@/lib/chatTypeToFocus";
 import { renderInlineBold } from "@/lib/inlineBold";
 import { STARTER_PROMPT_LIMIT, type StarterPrompt } from "@/lib/chatStarterPrompts";
@@ -82,7 +83,7 @@ export const CHAT_FOCUS_RING =
   "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-ink";
 
 // True on a mouse or trackpad. Read at the moment of each decision (focus on
-// open, Enter, focus after a send), so a device that changes pointer while
+// open, Enter, focus after a send, a key typed outside the box), so a device that changes pointer while
 // the screen is open is answered for the pointer it has now. False where the
 // query cannot be asked.
 function pointerIsFine(): boolean {
@@ -399,14 +400,22 @@ export function ChatComposer({
   }, [fitBox]);
 
   // On a mouse or trackpad the box takes focus when the screen opens, and a
-  // character typed while no other field has focus moves focus to the box
-  // first, so it lands there.
+  // character typed while no other field has focus and no dialog is open
+  // moves focus to the box first, so it lands there. Both read the pointer
+  // through pointerIsFine at the moment of the decision.
   useEffect(() => {
     if (shouldFocusOnOpen(pointerIsFine())) boxRef.current?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
       const focused = document.activeElement as HTMLElement | null;
-      if (!shouldMoveTypingToBox(e, focused)) return;
+      if (
+        !shouldMoveTypingFromScreen(e, focused, {
+          pointerIsFine: pointerIsFine(),
+          isDialogOpen: () => document.querySelector(OPEN_DIALOG_SELECTOR) !== null,
+        })
+      ) {
+        return;
+      }
       boxRef.current?.focus();
     };
     document.addEventListener("keydown", onKeyDown);

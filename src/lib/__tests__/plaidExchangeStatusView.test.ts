@@ -18,6 +18,7 @@ import type { PlaidExchangeView } from "../../components/plaid/usePlaidExchange"
  *   - the connect card passing a failure colour for progress      -> "progress is not drawn in the failure colour"
  *   - the card's failure sentence losing its ink and danger dot   -> "the sentence keeps the block's colour"
  *   - the retry button drawn without a held token, or not with one -> "the retry button"
+ *   - the retry button losing its radius, border or ink token       -> "the retry button"
  */
 
 function view(overrides: Partial<PlaidExchangeView>): PlaidExchangeView {
@@ -49,7 +50,7 @@ describe("the exchange status", () => {
     const inCard = tagOf(card(exchanging), EXCHANGE_IN_PROGRESS_LABEL);
     expect(inCard).toContain('role="status"');
     expect(inCard).not.toMatch(/red/);
-    expect(inCard).toContain("text-gray-600");
+    expect(inCard).toContain("text-ui-muted");
 
     // A block that colours its sentence as a failure does not colour progress.
     const alone = tagOf(
@@ -84,6 +85,14 @@ describe("the exchange status", () => {
     // The sentence itself ends in "Try again.", so the button is what is read.
     expect(render(true)).toMatch(/<button\b[^>]*>Try again<\/button>/);
     expect(render(false)).not.toContain("<button");
+    // The button's radius, border and text use the design tokens (DESIGN.md:
+    // 12px for buttons, the line colour, ink).
+    const button = /<button\b([^>]*)>Try again<\/button>/.exec(render(true));
+    expect(button).not.toBeNull();
+    const buttonClasses = (button ? button[1] : "").split(/[\s"]+/);
+    for (const token of ["rounded-ui-lg", "border-ui-line", "text-ui-ink"]) {
+      expect(buttonClasses).toContain(token);
+    }
     expect(
       renderToStaticMarkup(createElement(PlaidExchangeStatus, { exchange: view({}) }))
     ).toBe("");
