@@ -176,7 +176,7 @@ describe("T4: held back, with the reason as a fact and no amount", () => {
     ["a stale balance", HELD_BACK, notComputed("stale_balance"), HIDDEN_SAFE_TO_SPEND_ANSWER.balance_unknown],
     ["recurring unknown", HELD_BACK, notComputed("recurring_unavailable"), HIDDEN_SAFE_TO_SPEND_ANSWER.recurring_unknown],
     ["history incomplete", HELD_BACK, notComputed("history_incomplete"), HIDDEN_SAFE_TO_SPEND_ANSWER.history_incomplete],
-    ["fewer than two full pay cycles", HELD_BACK, notComputed("insufficient_buffer_windows"), HIDDEN_SAFE_TO_SPEND_ANSWER.pay_cycles_short],
+    ["too few pay cycles, or a short history", HELD_BACK, notComputed("insufficient_buffer_windows"), HIDDEN_SAFE_TO_SPEND_ANSWER.pay_cycles_short],
     ["no next payday", HELD_BACK, notComputed("no_income_cycle"), HIDDEN_SAFE_TO_SPEND_ANSWER.payday_unconfirmed],
     ["any other reason", HELD_BACK, notComputed("non_usd_account"), HIDDEN_SAFE_TO_SPEND_ANSWER.other],
   ];
@@ -191,7 +191,7 @@ describe("T4: held back, with the reason as a fact and no amount", () => {
       balance_unknown: "A balance isn't up to date yet, so there is no spending number.",
       recurring_unknown: "Recurring charges aren't known yet, so there is no spending number.",
       history_incomplete: "The transaction history isn't complete yet, so there is no spending number.",
-      pay_cycles_short: "Your pay history doesn't show two full pay cycles yet, so there is no spending number.",
+      pay_cycles_short: "There isn't enough account history yet, so there is no spending number.",
       payday_unconfirmed: "Your next payday can't be confirmed yet, so there is no spending number.",
       other: "A spending number can't be worked out from these accounts yet.",
     });
