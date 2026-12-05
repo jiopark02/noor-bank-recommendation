@@ -16,7 +16,7 @@ import type { PlaidExchangeView } from "../../components/plaid/usePlaidExchange"
  * Mutations that turn this file red:
  *   - the progress line given the sentence's classes again        -> "progress is not drawn in the failure colour"
  *   - the connect card passing a failure colour for progress      -> "progress is not drawn in the failure colour"
- *   - the card's failure sentence losing its colour               -> "the sentence keeps the block's colour"
+ *   - the card's failure sentence losing its ink and danger dot   -> "the sentence keeps the block's colour"
  *   - the retry button drawn without a held token, or not with one -> "the retry button"
  */
 
@@ -69,7 +69,8 @@ describe("the exchange status", () => {
 
     const inCard = tagOf(card(failed), EXCHANGE_RETRY_MESSAGE);
     expect(inCard).toContain('role="alert"');
-    expect(inCard).toContain("text-red-500");
+    expect(inCard).toContain("text-ui-ink");
+    expect(inCard).toContain("before:bg-ui-danger");
     expect(card(failed)).not.toContain(EXCHANGE_IN_PROGRESS_LABEL);
   });
 

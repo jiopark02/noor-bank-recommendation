@@ -260,8 +260,9 @@ export function PlaidLinkButton({
       {/* The button stays, so a failed attempt can be retried by pressing
           it again. */}
       {error && (
-        <p className="text-red-500 text-sm text-center mt-2" role="alert">
-          {error}
+        <p className="mt-2 flex items-start justify-center gap-2 text-[13px] text-ui-ink" role="alert">
+          <span aria-hidden="true" className="mt-[5px] h-2 w-2 shrink-0 rounded-full bg-ui-danger" />
+          <span>{error}</span>
         </p>
       )}
 
@@ -292,14 +293,14 @@ interface ConnectBankCardProps {
 export function ConnectBankCard({ userId, exchange }: ConnectBankCardProps) {
   return (
     <motion.div
-      className="noor-card p-6"
+      className="rounded-ui-lg border border-ui-line p-6 font-ui"
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
     >
       <div className="text-center mb-6">
-        <div className="w-16 h-16 bg-gradient-to-br from-blue-100 to-purple-100 rounded-full flex items-center justify-center mx-auto mb-4">
+        <div className="w-16 h-16 bg-ui-surface rounded-ui-sm flex items-center justify-center mx-auto mb-4">
           <svg
-            className="w-8 h-8 text-blue-600"
+            className="w-8 h-8 text-ui-ink"
             fill="none"
             stroke="currentColor"
             viewBox="0 0 24 24"
@@ -312,18 +313,18 @@ export function ConnectBankCard({ userId, exchange }: ConnectBankCardProps) {
             />
           </svg>
         </div>
-        <h3 className="font-semibold text-lg text-black mb-2">
+        <h3 className="font-display text-[20px] text-ui-ink mb-2">
           Automatic Bank Connection
         </h3>
-        <p className="text-gray-500 text-sm">
+        <p className="text-ui-muted text-[14px]">
           Connect your bank accounts to see all your finances in one place.
         </p>
       </div>
 
       <div className="space-y-3 mb-6">
-        <div className="flex items-center gap-3 text-sm text-gray-500">
+        <div className="flex items-center gap-3 text-[14px] text-ui-muted">
           <svg
-            className="w-5 h-5 text-green-500"
+            className="w-5 h-5 text-ui-ink"
             fill="currentColor"
             viewBox="0 0 20 20"
           >
@@ -335,9 +336,9 @@ export function ConnectBankCard({ userId, exchange }: ConnectBankCardProps) {
           </svg>
           <span>View all balances in one place</span>
         </div>
-        <div className="flex items-center gap-3 text-sm text-gray-500">
+        <div className="flex items-center gap-3 text-[14px] text-ui-muted">
           <svg
-            className="w-5 h-5 text-green-500"
+            className="w-5 h-5 text-ui-ink"
             fill="currentColor"
             viewBox="0 0 20 20"
           >
@@ -349,9 +350,9 @@ export function ConnectBankCard({ userId, exchange }: ConnectBankCardProps) {
           </svg>
           <span>Track spending automatically</span>
         </div>
-        <div className="flex items-center gap-3 text-sm text-gray-500">
+        <div className="flex items-center gap-3 text-[14px] text-ui-muted">
           <svg
-            className="w-5 h-5 text-green-500"
+            className="w-5 h-5 text-ui-ink"
             fill="currentColor"
             viewBox="0 0 20 20"
           >
@@ -369,7 +370,7 @@ export function ConnectBankCard({ userId, exchange }: ConnectBankCardProps) {
         userId={userId}
         onSuccess={exchange.onLinkSuccess}
         disabled={exchange.phase === "exchanging"}
-        className="w-full py-4 bg-black text-white font-medium rounded-xl hover:bg-gray-900 transition-all"
+        className="w-full min-h-[44px] bg-ui-ink text-white text-[15px] rounded-ui-lg disabled:opacity-60"
       >
         <span className="flex items-center justify-center gap-2">
           <svg
@@ -395,7 +396,7 @@ export function ConnectBankCard({ userId, exchange }: ConnectBankCardProps) {
           keeps the status block's own plain colour. */}
       <PlaidExchangeStatus
         exchange={exchange}
-        textClassName="text-sm text-red-500 text-center mt-3"
+        textClassName="mt-3 text-[13px] text-ui-ink text-center before:mr-2 before:inline-block before:h-2 before:w-2 before:rounded-full before:bg-ui-danger before:align-middle before:content-['']"
       />
     </motion.div>
   );
