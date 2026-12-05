@@ -8,6 +8,11 @@ import {
   shouldFocusOnOpen,
   shouldMoveTypingToBox,
 } from "../chatTypeToFocus";
+import {
+  OPEN_DIALOG_SELECTOR,
+  isInputMethodKey,
+  shouldMoveTypingFromScreen,
+} from "../chatTypeToFocus";
 
 /** When the chat screen moves focus to its message box by itself. */
 
@@ -73,6 +78,83 @@ describe("shouldMoveTypingToBox", () => {
       expect(shouldMoveTypingToBox({ ...LETTER, key }, BODY)).toBe(false);
     }
     expect(shouldMoveTypingToBox({ ...LETTER, defaultPrevented: true }, BODY)).toBe(false);
+  });
+});
+
+describe("input method keys", () => {
+  it("a key pressed during a composition, Process or keyCode 229 is an input method key", () => {
+    expect(isInputMethodKey({ ...LETTER, key: "ㅎ", isComposing: true })).toBe(true);
+    expect(isInputMethodKey({ ...LETTER, key: "Process" })).toBe(true);
+    expect(isInputMethodKey({ ...LETTER, key: "ㅎ", keyCode: 229 })).toBe(true);
+    expect(isInputMethodKey({ ...LETTER, keyCode: 65, isComposing: false })).toBe(false);
+    expect(isInputMethodKey(LETTER)).toBe(false);
+  });
+
+  it("does not move focus, even when its key value is one character", () => {
+    expect(shouldMoveTypingToBox({ ...LETTER, key: "ㅎ", isComposing: true }, BODY)).toBe(false);
+    expect(shouldMoveTypingToBox({ ...LETTER, key: "ㅎ", keyCode: 229 }, BODY)).toBe(false);
+    expect(shouldMoveTypingToBox({ ...LETTER, key: "g", keyCode: 229 }, BODY)).toBe(false);
+    expect(shouldMoveTypingToBox({ ...LETTER, key: "Process", keyCode: 229 }, BODY)).toBe(false);
+  });
+
+  it("a plain character with its own keyCode still moves", () => {
+    expect(shouldMoveTypingToBox({ ...LETTER, keyCode: 65, isComposing: false }, BODY)).toBe(true);
+  });
+});
+
+describe("shouldMoveTypingFromScreen", () => {
+  const FINE = { pointerIsFine: true, dialogOpen: false };
+
+  it("a character on a fine pointer with no dialog moves to the box", () => {
+    expect(shouldMoveTypingFromScreen(LETTER, BODY, FINE)).toBe(true);
+  });
+
+  it("not on a touch screen or other coarse pointer", () => {
+    expect(shouldMoveTypingFromScreen(LETTER, BODY, { ...FINE, pointerIsFine: false })).toBe(false);
+  });
+
+  it("not while a dialog is open", () => {
+    expect(shouldMoveTypingFromScreen(LETTER, BODY, { ...FINE, dialogOpen: true })).toBe(false);
+    expect(
+      shouldMoveTypingFromScreen(LETTER, { tagName: "BUTTON", isContentEditable: false }, { ...FINE, dialogOpen: true })
+    ).toBe(false);
+  });
+
+  it("keeps every key rule of shouldMoveTypingToBox", () => {
+    expect(shouldMoveTypingFromScreen({ ...LETTER, ctrlKey: true }, BODY, FINE)).toBe(false);
+    expect(shouldMoveTypingFromScreen({ ...LETTER, key: "Tab" }, BODY, FINE)).toBe(false);
+    expect(shouldMoveTypingFromScreen({ ...LETTER, key: " " }, BODY, FINE)).toBe(false);
+    expect(shouldMoveTypingFromScreen({ ...LETTER, key: "ㅎ", keyCode: 229 }, BODY, FINE)).toBe(false);
+    expect(
+      shouldMoveTypingFromScreen(LETTER, { tagName: "INPUT", isContentEditable: false }, FINE)
+    ).toBe(false);
+  });
+
+  it("the dialog selector covers native and ARIA dialogs", () => {
+    for (const part of ["dialog[open]", '[role="dialog"]', '[role="alertdialog"]', '[aria-modal="true"]']) {
+      expect(OPEN_DIALOG_SELECTOR).toContain(part);
+    }
+  });
+});
+
+describe("the key listener wires the screen decision", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../../app/chat/ChatView.tsx", import.meta.url)),
+    "utf8"
+  );
+  const handler = source.slice(
+    source.indexOf("const onKeyDown = (e: KeyboardEvent)"),
+    source.indexOf('document.addEventListener("keydown", onKeyDown)')
+  );
+
+  it("decides through shouldMoveTypingFromScreen with the shared pointer answer", () => {
+    expect(handler).toMatch(/shouldMoveTypingFromScreen\(e, focused, \{\s*pointerIsFine: pointerIsFine\(\),\s*dialogOpen,?\s*\}\)/);
+    expect(handler).not.toMatch(/shouldMoveTypingToBox\(/);
+  });
+
+  it("reads an open dialog on the page and around the focused element", () => {
+    expect(handler).toContain("document.querySelector(OPEN_DIALOG_SELECTOR)");
+    expect(handler).toContain("focused.closest(OPEN_DIALOG_SELECTOR)");
   });
 });
 

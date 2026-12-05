@@ -26,9 +26,10 @@ import {
 } from "@/lib/chatMessageCollapse";
 import {
   FINE_POINTER_QUERY,
+  OPEN_DIALOG_SELECTOR,
   focusAfterSend,
   shouldFocusOnOpen,
-  shouldMoveTypingToBox,
+  shouldMoveTypingFromScreen,
 } from "@/lib/chatTypeToFocus";
 import { renderInlineBold } from "@/lib/inlineBold";
 import { STARTER_PROMPT_LIMIT, type StarterPrompt } from "@/lib/chatStarterPrompts";
@@ -399,14 +400,25 @@ export function ChatComposer({
   }, [fitBox]);
 
   // On a mouse or trackpad the box takes focus when the screen opens, and a
-  // character typed while no other field has focus moves focus to the box
-  // first, so it lands there.
+  // character typed while no other field has focus and no dialog is open
+  // moves focus to the box first, so it lands there. Both read the pointer
+  // through pointerIsFine at the moment of the decision.
   useEffect(() => {
     if (shouldFocusOnOpen(pointerIsFine())) boxRef.current?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
       const focused = document.activeElement as HTMLElement | null;
-      if (!shouldMoveTypingToBox(e, focused)) return;
+      const dialogOpen =
+        document.querySelector(OPEN_DIALOG_SELECTOR) !== null ||
+        (focused !== null && focused.closest(OPEN_DIALOG_SELECTOR) !== null);
+      if (
+        !shouldMoveTypingFromScreen(e, focused, {
+          pointerIsFine: pointerIsFine(),
+          dialogOpen,
+        })
+      ) {
+        return;
+      }
       boxRef.current?.focus();
     };
     document.addEventListener("keydown", onKeyDown);
