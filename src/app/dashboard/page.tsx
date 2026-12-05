@@ -470,7 +470,7 @@ export default function HomePage() {
             what is missing is muted, so a block with figures or rows reads
             apart from one without. */}
         <div className={BLOCK_FRAME}>
-          <h2 className="text-[15px] text-ui-ink">{COMING_UP_TITLE}</h2>
+          <h2 className="font-display text-[20px] text-ui-ink">{COMING_UP_TITLE}</h2>
           {money.comingUp.kind === "rows" && (
             <>
               <ul className="mt-3">
@@ -520,7 +520,7 @@ export default function HomePage() {
         </div>
 
         <div className={BLOCK_FRAME}>
-          <h2 className="text-[15px] text-ui-ink">{NET_WORTH_TITLE}</h2>
+          <h2 className="font-display text-[20px] text-ui-ink">{NET_WORTH_TITLE}</h2>
           {money.netWorth.kind === "amount" && (
             <p className="mt-1 font-display text-[28px] leading-tight text-ui-ink">
               {money.netWorth.amount}
