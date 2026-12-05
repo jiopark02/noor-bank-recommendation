@@ -83,7 +83,7 @@ export const CHAT_FOCUS_RING =
   "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-ink";
 
 // True on a mouse or trackpad. Read at the moment of each decision (focus on
-// open, Enter, focus after a send), so a device that changes pointer while
+// open, Enter, focus after a send, a key typed outside the box), so a device that changes pointer while
 // the screen is open is answered for the pointer it has now. False where the
 // query cannot be asked.
 function pointerIsFine(): boolean {
@@ -408,13 +408,10 @@ export function ChatComposer({
 
     const onKeyDown = (e: KeyboardEvent) => {
       const focused = document.activeElement as HTMLElement | null;
-      const dialogOpen =
-        document.querySelector(OPEN_DIALOG_SELECTOR) !== null ||
-        (focused !== null && focused.closest(OPEN_DIALOG_SELECTOR) !== null);
       if (
         !shouldMoveTypingFromScreen(e, focused, {
           pointerIsFine: pointerIsFine(),
-          dialogOpen,
+          isDialogOpen: () => document.querySelector(OPEN_DIALOG_SELECTOR) !== null,
         })
       ) {
         return;

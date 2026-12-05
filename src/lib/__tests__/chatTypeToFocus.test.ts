@@ -3,15 +3,13 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   FINE_POINTER_QUERY,
+  OPEN_DIALOG_SELECTOR,
   focusAfterSend,
   isEditableElement,
-  shouldFocusOnOpen,
-  shouldMoveTypingToBox,
-} from "../chatTypeToFocus";
-import {
-  OPEN_DIALOG_SELECTOR,
   isInputMethodKey,
+  shouldFocusOnOpen,
   shouldMoveTypingFromScreen,
+  shouldMoveTypingToBox,
 } from "../chatTypeToFocus";
 
 /** When the chat screen moves focus to its message box by itself. */
@@ -103,7 +101,8 @@ describe("input method keys", () => {
 });
 
 describe("shouldMoveTypingFromScreen", () => {
-  const FINE = { pointerIsFine: true, dialogOpen: false };
+  const FINE = { pointerIsFine: true, isDialogOpen: () => false };
+  const DIALOG = { ...FINE, isDialogOpen: () => true };
 
   it("a character on a fine pointer with no dialog moves to the box", () => {
     expect(shouldMoveTypingFromScreen(LETTER, BODY, FINE)).toBe(true);
@@ -114,10 +113,29 @@ describe("shouldMoveTypingFromScreen", () => {
   });
 
   it("not while a dialog is open", () => {
-    expect(shouldMoveTypingFromScreen(LETTER, BODY, { ...FINE, dialogOpen: true })).toBe(false);
+    expect(shouldMoveTypingFromScreen(LETTER, BODY, DIALOG)).toBe(false);
     expect(
-      shouldMoveTypingFromScreen(LETTER, { tagName: "BUTTON", isContentEditable: false }, { ...FINE, dialogOpen: true })
+      shouldMoveTypingFromScreen(LETTER, { tagName: "BUTTON", isContentEditable: false }, DIALOG)
     ).toBe(false);
+  });
+
+  it("asks about a dialog last, only for a key every other check let through", () => {
+    let asked = 0;
+    const counting = (pointerIsFine: boolean) => ({
+      pointerIsFine,
+      isDialogOpen: () => {
+        asked += 1;
+        return false;
+      },
+    });
+    shouldMoveTypingFromScreen({ ...LETTER, ctrlKey: true }, BODY, counting(true));
+    shouldMoveTypingFromScreen({ ...LETTER, key: "ㅎ", keyCode: 229 }, BODY, counting(true));
+    shouldMoveTypingFromScreen({ ...LETTER, key: "Tab" }, BODY, counting(true));
+    shouldMoveTypingFromScreen(LETTER, { tagName: "INPUT", isContentEditable: false }, counting(true));
+    shouldMoveTypingFromScreen(LETTER, BODY, counting(false));
+    expect(asked).toBe(0);
+    expect(shouldMoveTypingFromScreen(LETTER, BODY, counting(true))).toBe(true);
+    expect(asked).toBe(1);
   });
 
   it("keeps every key rule of shouldMoveTypingToBox", () => {
@@ -148,13 +166,15 @@ describe("the key listener wires the screen decision", () => {
   );
 
   it("decides through shouldMoveTypingFromScreen with the shared pointer answer", () => {
-    expect(handler).toMatch(/shouldMoveTypingFromScreen\(e, focused, \{\s*pointerIsFine: pointerIsFine\(\),\s*dialogOpen,?\s*\}\)/);
+    expect(handler).toMatch(
+      /shouldMoveTypingFromScreen\(e, focused, \{\s*pointerIsFine: pointerIsFine\(\),\s*isDialogOpen: \(\) => document\.querySelector\(OPEN_DIALOG_SELECTOR\) !== null,?\s*\}\)/
+    );
     expect(handler).not.toMatch(/shouldMoveTypingToBox\(/);
   });
 
-  it("reads an open dialog on the page and around the focused element", () => {
-    expect(handler).toContain("document.querySelector(OPEN_DIALOG_SELECTOR)");
-    expect(handler).toContain("focused.closest(OPEN_DIALOG_SELECTOR)");
+  it("searches the page for a dialog only inside the function it passes", () => {
+    expect(handler.split("querySelector(").length - 1).toBe(1);
+    expect(handler).not.toContain(".closest(");
   });
 });
 

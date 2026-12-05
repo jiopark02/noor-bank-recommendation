@@ -90,7 +90,10 @@ export function shouldMoveTypingToBox(
 
 /**
  * Open dialogs and modal content: while one is on the page, typing belongs
- * to it, not to the message box.
+ * to it, not to the message box. A native dialog counts only while open;
+ * an element with role="dialog", role="alertdialog" or aria-modal="true"
+ * counts whenever it is mounted, even if it is hidden or closed, so such an
+ * element left in the page turns type-to-focus off.
  */
 export const OPEN_DIALOG_SELECTOR =
   'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
@@ -98,22 +101,25 @@ export const OPEN_DIALOG_SELECTOR =
 export interface TypingScreenState {
   /** The same fine pointer answer the screen uses to focus the box on open. */
   pointerIsFine: boolean;
-  /** A dialog is open on the page, or the focused element is inside one. */
-  dialogOpen: boolean;
+  /**
+   * Whether a dialog is on the page. A function, so the page is searched
+   * only for a key every other check has already let through.
+   */
+  isDialogOpen: () => boolean;
 }
 
 /**
- * The screen's whole decision for a key pressed outside the box: only on a
- * fine pointer (on a touch screen, focusing would raise the on-screen
- * keyboard, as on open), never while a dialog is open, and then as
- * shouldMoveTypingToBox decides.
+ * The screen's whole decision for a key pressed outside the box: as
+ * shouldMoveTypingToBox decides, only on a fine pointer (on a touch screen,
+ * focusing would raise the on-screen keyboard, as on open), and never while
+ * a dialog is open. The dialog is asked last, since it searches the page.
  */
 export function shouldMoveTypingFromScreen(
   key: TypedKey,
   focused: FocusedElementShape | null,
   screen: TypingScreenState
 ): boolean {
+  if (!shouldMoveTypingToBox(key, focused)) return false;
   if (!screen.pointerIsFine) return false;
-  if (screen.dialogOpen) return false;
-  return shouldMoveTypingToBox(key, focused);
+  return !screen.isDialogOpen();
 }

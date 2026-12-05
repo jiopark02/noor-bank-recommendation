@@ -53,7 +53,7 @@ export function PlaidExchangeStatus({
         <button
           type="button"
           onClick={exchange.retry}
-          className="mt-2 rounded-ui-sm border border-ui-line px-3 py-2 text-xs font-medium text-ui-ink"
+          className="mt-2 rounded-ui-lg border border-ui-line px-3 py-2 text-xs font-medium text-ui-ink"
         >
           Try again
         </button>
