@@ -1278,9 +1278,7 @@ export const NO_CASH_ACCOUNT_HINT = "Link a checking account to see your cash ba
  *   balance_unknown    - a balance is missing or has not updated recently
  *   recurring_unknown  - recurring charges could not be read or are unknown
  *   history_incomplete - the transaction history is not complete yet
- *   pay_cycles_short   - the pay stream names fewer than two paydays to count
- *                        full pay cycles on, which the engine now checks
- *                        under thirteen months of history too
+ *   pay_cycles_short   - the pay history does not cover two full pay cycles
  *   payday_unconfirmed - the next payday cannot be confirmed
  *   other              - any other reason
  */
@@ -1339,7 +1337,8 @@ export const HIDDEN_SAFE_TO_SPEND_ANSWER: Readonly<
   balance_unknown: "A balance isn't up to date yet, so there is no spending number.",
   recurring_unknown: "Recurring charges aren't known yet, so there is no spending number.",
   history_incomplete: "The transaction history isn't complete yet, so there is no spending number.",
-  pay_cycles_short: "There isn't enough account history yet, so there is no spending number.",
+  pay_cycles_short:
+    "Your pay history doesn't show two full pay cycles yet, so there is no spending number.",
   payday_unconfirmed: "Your next payday can't be confirmed yet, so there is no spending number.",
   other: "A spending number can't be worked out from these accounts yet.",
 };
