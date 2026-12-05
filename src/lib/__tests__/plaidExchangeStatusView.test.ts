@@ -49,7 +49,7 @@ describe("the exchange status", () => {
     const inCard = tagOf(card(exchanging), EXCHANGE_IN_PROGRESS_LABEL);
     expect(inCard).toContain('role="status"');
     expect(inCard).not.toMatch(/red/);
-    expect(inCard).toContain("text-gray-600");
+    expect(inCard).toContain("text-ui-muted");
 
     // A block that colours its sentence as a failure does not colour progress.
     const alone = tagOf(
