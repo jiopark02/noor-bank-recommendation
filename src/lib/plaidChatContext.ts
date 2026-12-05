@@ -26,6 +26,11 @@
 // member shares with the user (buildSharedBankBlock), and puts one line on a
 // turn that does not (SHARED_NOT_IN_TURN_BLOCK). "off" above closes that too.
 //
+// A third switch, AI_FINANCIAL_AGGREGATES_STATE (exactly "on", else off), lets
+// a turn with a financial question also carry figures the finance engine
+// computed from the user's own banks (buildOwnAggregatesBlock): numbers,
+// months and dates only. "off" above closes that too.
+//
 // Design: docs/design/B-1-plaid-chat-capability-scaffold.md
 // =============================================================================
 
@@ -300,14 +305,32 @@ export function sealBankData(inner: string): string {
 // the flag is on. Absent under "off", which keeps "off" inert.
 // -----------------------------------------------------------------------------
 
-const HARD_RULES = [
-  "### Bank data rules",
-  '1. Bank data is fetched live the moment it is needed. There is no background sync or delay. Never say data is "still syncing", "updating", "not refreshed yet", or "will be available later".',
-  "2. A missing or unavailable value means you do not know it — say so plainly. Never report a balance of $0 unless the verified data explicitly states the balance is $0.00.",
-  "3. Only cite bank figures that appear in the verified data this turn. If a figure is not there, tell the user you do not have it this turn — never guess or estimate a specific number.",
-  "4. Profile income and spending come from the user's survey (self-reported). Bank balances are live from the connected account. Do not present one as the other.",
-  "5. Knowing a bank is connected does not mean you should mention balances unprompted. On greetings or small talk, do not bring up financial details.",
-].join("\n");
+/** The heading of the block buildOwnAggregatesBlock writes; rule 4 names it. */
+export const OWN_AGGREGATES_HEADING =
+  "## Figures computed from the user's bank data this turn";
+
+/** Rule 4 on a turn whose prompt carries no figures computed from the bank. */
+const RULE_4_SURVEY_ONLY =
+  "4. Profile income and spending come from the user's survey (self-reported). Bank balances are live from the connected account. Do not present one as the other.";
+
+/**
+ * Rule 4 on a turn whose prompt also carries the block of figures computed
+ * from the user's banks: those come first, and the survey's figures are named
+ * as what the user reported.
+ */
+const RULE_4_WITH_BANK_FIGURES =
+  '4. The figures under "Figures computed from the user\'s bank data this turn" are computed from the connected banks\' transactions; use them first for income and spending. Profile income and spending come from the user\'s survey: call them user-reported, and never present one as the other. Bank balances are live from the connected account.';
+
+function hardRules(bankComputedFigures: boolean): string {
+  return [
+    "### Bank data rules",
+    '1. Bank data is fetched live the moment it is needed. There is no background sync or delay. Never say data is "still syncing", "updating", "not refreshed yet", or "will be available later".',
+    "2. A missing or unavailable value means you do not know it — say so plainly. Never report a balance of $0 unless the verified data explicitly states the balance is $0.00.",
+    "3. Only cite bank figures that appear in the verified data this turn. If a figure is not there, tell the user you do not have it this turn — never guess or estimate a specific number.",
+    bankComputedFigures ? RULE_4_WITH_BANK_FIGURES : RULE_4_SURVEY_ONLY,
+    "5. Knowing a bank is connected does not mean you should mention balances unprompted. On greetings or small talk, do not bring up financial details.",
+  ].join("\n");
+}
 
 // -----------------------------------------------------------------------------
 // Rendering
@@ -511,10 +534,19 @@ function renderBankData(state: PlaidChatState): string {
  *
  * Never emits a per-account balance line at depth "connection" (even if accounts
  * are somehow present in state) and never emits "$0" for an unavailable balance.
+ *
+ * `opts.bankComputedFigures` is true only on a turn whose prompt also carries
+ * the block of figures computed from the user's banks (buildOwnAggregatesBlock):
+ * rule 4 then says how those relate to the survey's figures. Without it the
+ * block is the same text it is on every other turn.
  */
-export function buildPlaidCapabilityBlock(state: PlaidChatState): string {
+export function buildPlaidCapabilityBlock(
+  state: PlaidChatState,
+  opts: { bankComputedFigures?: boolean } = {}
+): string {
   const statement = buildCapabilityStatement(state);
-  let block = `\n\n## What you can see this turn\n${statement}\n\n${HARD_RULES}`;
+  const rules = hardRules(opts.bankComputedFigures === true);
+  let block = `\n\n## What you can see this turn\n${statement}\n\n${rules}`;
 
   if (!state.readError && state.connected) {
     const inner = renderBankData(state);
@@ -636,6 +668,287 @@ export const SHARED_NOT_IN_TURN_BLOCK =
   "or their household.";
 
 // -----------------------------------------------------------------------------
+// Figures the finance engine computes from the user's own banks
+// -----------------------------------------------------------------------------
+
+/**
+ * The chat's engine-figures switch, AI_FINANCIAL_AGGREGATES_STATE. On only
+ * when the value is exactly "on" (no trimming, no case folding); unset and
+ * every other value are off. While it is off no turn reads transactions or
+ * runs the engine, and the prompt is what it is without this block.
+ */
+export function resolveAggregatesEnabled(): boolean {
+  return process.env.AI_FINANCIAL_AGGREGATES_STATE === "on";
+}
+
+/**
+ * Why a figure is not in the block:
+ *   not_enough_history  the banks hold too little history to compute it
+ *   not_applicable      it does not apply to the accounts read
+ *   unavailable         anything else: a bank not read, a failed read, a
+ *                       value that could not be used, time running out
+ */
+export type OwnAggregateReason = "not_enough_history" | "not_applicable" | "unavailable";
+
+/** One figure of the block: its value, or why it has none. Exactly one is null. */
+export type OwnAggregateFigure<T> =
+  | { value: T; reason: null }
+  | { value: null; reason: OwnAggregateReason };
+
+/**
+ * The figures of one turn. Every field is a number, a calendar month
+ * (YYYY-MM), a calendar date (YYYY-MM-DD) or one of the reasons above: there
+ * is no field for a name, a label or any other text from a bank, so none can
+ * reach the block. The builder checks every month, date and amount again and
+ * writes a figure that fails the check as not available.
+ */
+export interface OwnAggregatesState {
+  /** Monthly averages over the months listed. Amounts in cents. */
+  average: OwnAggregateFigure<{
+    months: string[];
+    incomeCents: number;
+    spendingCents: number;
+    surplusCents: number;
+  }>;
+  /** Spending per month in the engine's four groups. Amounts in cents. */
+  months: OwnAggregateFigure<
+    Array<{
+      month: string;
+      essentialCents: number;
+      lumpyCents: number;
+      discretionaryCents: number;
+      debtPaymentsCents: number;
+    }>
+  >;
+  /** What can be spent, and the last day of the period it covers when known. */
+  safeToSpend: OwnAggregateFigure<{ amountCents: number; until: string | null }>;
+  /**
+   * Recurring charges: how many, their monthly total, and the nearest
+   * expected date with what is due that day (null when not known).
+   */
+  recurring: OwnAggregateFigure<{
+    count: number;
+    totalMonthlyCents: number;
+    next: { date: string; cents: number | null } | null;
+  }>;
+}
+
+/** Every figure not available, for a read or a computation that failed. */
+export function unavailableOwnAggregates(): OwnAggregatesState {
+  return {
+    average: { value: null, reason: "unavailable" },
+    months: { value: null, reason: "unavailable" },
+    safeToSpend: { value: null, reason: "unavailable" },
+    recurring: { value: null, reason: "unavailable" },
+  };
+}
+
+/** Month rows written; the latest ones are kept. */
+const MAX_RENDERED_MONTHS = 6;
+
+const AGGREGATE_MONTH_RE = /^\d{4}-(?:0[1-9]|1[0-2])$/;
+const AGGREGATE_DATE_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
+
+function isAggregateMonth(value: unknown): value is string {
+  return typeof value === "string" && AGGREGATE_MONTH_RE.test(value);
+}
+
+function isAggregateDate(value: unknown): value is string {
+  return typeof value === "string" && AGGREGATE_DATE_RE.test(value);
+}
+
+function isAggregateCents(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value);
+}
+
+function isAggregateCount(value: unknown): value is number {
+  return isAggregateCents(value) && value >= 0;
+}
+
+/** Cents as US dollars: "$1,234.56", or "-$1,234.56" below zero. */
+function formatAggregateCents(cents: number): string {
+  const abs = Math.abs(cents);
+  const whole = String(Math.floor(abs / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const part = abs % 100;
+  return `${cents < 0 ? "-" : ""}$${whole}.${part < 10 ? "0" : ""}${part}`;
+}
+
+const AGGREGATE_NOT_AVAILABLE = "not available this turn";
+
+const AGGREGATE_REASON_TEXT: Record<OwnAggregateReason, string> = {
+  not_enough_history: " (not enough history yet)",
+  not_applicable: " (does not apply to these accounts)",
+  unavailable: "",
+};
+
+/**
+ * The words each line of the block starts with. maskPlaidBlockForLog knows a
+ * line of this block by them, so a line added to the block must start with
+ * one of these (plaidChatContext.test.ts fails until it does).
+ */
+const AGGREGATE_LINE_PREFIXES = [
+  "Monthly averages",
+  "Monthly spending by group",
+  "Month ",
+  "Safe to spend",
+  "Recurring charges",
+] as const;
+
+type AggregateLinePrefix = (typeof AGGREGATE_LINE_PREFIXES)[number];
+
+function notAvailableLine(prefix: AggregateLinePrefix, reason: unknown): string {
+  const text =
+    typeof reason === "string" &&
+    Object.prototype.hasOwnProperty.call(AGGREGATE_REASON_TEXT, reason)
+      ? AGGREGATE_REASON_TEXT[reason as OwnAggregateReason]
+      : "";
+  return `${prefix}: ${AGGREGATE_NOT_AVAILABLE}${text}`;
+}
+
+function renderAverageLine(figure: OwnAggregatesState["average"]): string {
+  const prefix = "Monthly averages";
+  const v = figure.value;
+  if (
+    v === null ||
+    !isAggregateCents(v.incomeCents) ||
+    !isAggregateCents(v.spendingCents) ||
+    !isAggregateCents(v.surplusCents) ||
+    !Array.isArray(v.months) ||
+    v.months.length === 0 ||
+    !v.months.every(isAggregateMonth)
+  ) {
+    return notAvailableLine(prefix, figure.reason);
+  }
+  const months = v.months.slice().sort();
+  const span =
+    months.length === 1
+      ? `over 1 month (${months[0]})`
+      : `over ${months.length} months (${months[0]} to ${months[months.length - 1]})`;
+  return (
+    `${prefix} ${span}: income ${formatAggregateCents(v.incomeCents)}, ` +
+    `spending ${formatAggregateCents(v.spendingCents)}, ` +
+    `left over ${formatAggregateCents(v.surplusCents)}`
+  );
+}
+
+function renderMonthLines(figure: OwnAggregatesState["months"]): string[] {
+  const prefix = "Monthly spending by group";
+  const rows = Array.isArray(figure.value)
+    ? figure.value.filter(
+        (r) =>
+          r !== null &&
+          typeof r === "object" &&
+          isAggregateMonth(r.month) &&
+          isAggregateCents(r.essentialCents) &&
+          isAggregateCents(r.lumpyCents) &&
+          isAggregateCents(r.discretionaryCents) &&
+          isAggregateCents(r.debtPaymentsCents)
+      )
+    : [];
+  if (rows.length === 0) return [notAvailableLine(prefix, figure.reason)];
+  const latest = rows
+    .slice()
+    .sort((a, b) => (a.month < b.month ? -1 : a.month > b.month ? 1 : 0))
+    .slice(-MAX_RENDERED_MONTHS);
+  const lines = [`${prefix}:`];
+  for (const r of latest) {
+    lines.push(
+      `Month ${r.month}: essential ${formatAggregateCents(r.essentialCents)}, ` +
+        `irregular large ${formatAggregateCents(r.lumpyCents)}, ` +
+        `discretionary ${formatAggregateCents(r.discretionaryCents)}, ` +
+        `debt payments ${formatAggregateCents(r.debtPaymentsCents)}`
+    );
+  }
+  return lines;
+}
+
+function renderSafeToSpendLine(figure: OwnAggregatesState["safeToSpend"]): string {
+  const prefix = "Safe to spend";
+  const v = figure.value;
+  if (v === null || !isAggregateCents(v.amountCents)) {
+    return notAvailableLine(prefix, figure.reason);
+  }
+  const until = isAggregateDate(v.until) ? ` until ${v.until}` : "";
+  return `${prefix}: ${formatAggregateCents(v.amountCents)}${until}`;
+}
+
+function renderRecurringLine(figure: OwnAggregatesState["recurring"]): string {
+  const prefix = "Recurring charges";
+  const v = figure.value;
+  if (v === null || !isAggregateCount(v.count) || !isAggregateCents(v.totalMonthlyCents)) {
+    return notAvailableLine(prefix, figure.reason);
+  }
+  let line =
+    `${prefix}: ${v.count} charge${v.count === 1 ? "" : "s"}, ` +
+    `${formatAggregateCents(v.totalMonthlyCents)} per month in total`;
+  const next = v.next;
+  if (next !== null && typeof next === "object" && isAggregateDate(next.date)) {
+    line += `; next expected ${next.date}`;
+    if (isAggregateCents(next.cents)) {
+      line += `, ${formatAggregateCents(next.cents)} due that day`;
+    }
+  }
+  return line;
+}
+
+/** The block's lines, in order. Exported for the test that holds their form. */
+export function renderOwnAggregateLines(state: OwnAggregatesState): string[] {
+  return [renderAverageLine(state.average)]
+    .concat(renderMonthLines(state.months))
+    .concat([renderSafeToSpendLine(state.safeToSpend), renderRecurringLine(state.recurring)]);
+}
+
+const OWN_AGGREGATES_STATEMENT =
+  "The figures below were computed just now from the transactions of the " +
+  "user's own connected banks, in US dollars. Use them when the user's " +
+  "question is about their income, their spending, what they can spend or " +
+  "their recurring charges, and cite only figures shown below. Left over is " +
+  "income minus spending. Safe to spend is what the user can spend until " +
+  "the date shown after setting aside what is expected to be needed until " +
+  "then. A line marked not available this turn means you do not have that " +
+  "figure: say so plainly, and never estimate it or replace it with a " +
+  "user-reported figure.";
+
+/**
+ * The system-prompt block of the figures the finance engine computed from the
+ * user's own banks, for a turn the financial-aggregates channel allowed. Its
+ * own section, after the user's bank block, which it never changes. Inside
+ * the seal there are only fixed words, amounts, counts, months and dates:
+ * the state has no field for a name or a label (OwnAggregatesState).
+ */
+export function buildOwnAggregatesBlock(state: OwnAggregatesState): string {
+  const inner = renderOwnAggregateLines(state).join("\n");
+  return `\n\n${OWN_AGGREGATES_HEADING}\n${OWN_AGGREGATES_STATEMENT}\n\n${sealBankData(inner)}`;
+}
+
+/** How many of the block's four figures are not available. */
+export function countMissingOwnAggregates(state: OwnAggregatesState): number {
+  const lines = renderOwnAggregateLines(state);
+  let missing = 0;
+  for (const line of lines) {
+    if (line.indexOf(`: ${AGGREGATE_NOT_AVAILABLE}`) >= 0) missing += 1;
+  }
+  return missing;
+}
+
+/**
+ * A line of the figures block, for the log: the words it starts with and
+ * whether it carries a figure, nothing else. The amount rule below would
+ * leave a minus sign and the shape of a date; this leaves neither.
+ */
+function maskAggregateLine(line: string): string | null {
+  for (const prefix of AGGREGATE_LINE_PREFIXES) {
+    if (line.indexOf(prefix) !== 0) continue;
+    const label = prefix.replace(/ $/, "");
+    if (line === `${prefix}:`) return line;
+    return line.indexOf(`: ${AGGREGATE_NOT_AVAILABLE}`) >= 0
+      ? `${label}: not available`
+      : `${label}: ***`;
+  }
+  return null;
+}
+
+// -----------------------------------------------------------------------------
 // Masked logging (§7)
 // -----------------------------------------------------------------------------
 
@@ -691,9 +1004,10 @@ function maskAccountLine(prefix: string, line: string): string {
  * behavior without exposing who the user banks with or their balances.
  * Log-only transform — do NOT use on the prompt sent to the model.
  *
- * Labels are masked line by line, then amounts. Both line rules match at the
- * start of a line only; a label cannot start a line (sanitizePlaidLabel
- * removes line breaks).
+ * Labels are masked line by line, then amounts. Every line rule matches at
+ * the start of a line only; a label cannot start a line (sanitizePlaidLabel
+ * removes line breaks). A line of the figures block (buildOwnAggregatesBlock)
+ * keeps only the words it starts with and whether it carries a figure.
  */
 export function maskPlaidBlockForLog(block: string): string {
   return (
@@ -701,6 +1015,8 @@ export function maskPlaidBlockForLog(block: string): string {
       .split("\n")
       .map((line) => {
         if (line.indexOf(CONNECTIONS_PREFIX) === 0) return maskConnectionsLine(line);
+        const aggregate = maskAggregateLine(line);
+        if (aggregate !== null) return aggregate;
         const item = /^\s*- /.exec(line);
         return item ? maskAccountLine(item[0], line) : line;
       })
