@@ -111,6 +111,8 @@ const EXPECTED: Site[] = [
   { file: "lib/plaidApiUtils.ts", fn: "getRevocableConnections", op: "select", filters: ["user_id=userId"] },
   { file: "lib/plaidApiUtils.ts", fn: "storePlaidConnection", op: "insert", filters: ["insert user_id=userId"] },
   { file: "lib/plaidChatState.ts", fn: "getPlaidChatState", op: "select", filters: ["user_id=userId"] },
+  // The same user's connections, for the chat's figures read (getOwnAggregatesForChat).
+  { file: "lib/plaidChatState.ts", fn: "readAndComputeOwnAggregates", op: "select", filters: ["user_id=userId"] },
 ];
 
 describe("plaid_connections queries", () => {

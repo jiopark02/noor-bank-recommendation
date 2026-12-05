@@ -37,18 +37,27 @@ import {
   resolvePlaidStateMode,
   resolvePlaidChatDepth,
   resolveSharedStateEnabled,
+  resolveAggregatesEnabled,
   isHouseholdTurn,
+  isFinancialPlanningQuestion,
   buildPlaidCapabilityBlock,
   buildSharedBankBlock,
+  buildOwnAggregatesBlock,
+  countMissingOwnAggregates,
+  unavailableOwnAggregates,
   SHARED_NOT_IN_TURN_BLOCK,
   maskPlaidBlockForLog,
   plaidBlockCarriesBalances,
+  type OwnAggregatesState,
 } from "@/lib/plaidChatContext";
 import {
   getPlaidChatState,
+  getOwnAggregatesForChat,
   listSharedForChat,
   readSharedForChat,
+  OWN_AGGREGATES_READ_TIMEOUT_MS,
   SharedChatReadError,
+  type OwnAggregatesRead,
   type SharedChatList,
   type SharedChatRead,
 } from "@/lib/plaidChatState";
@@ -302,30 +311,6 @@ function isBalanceQuestion(message: string): boolean {
     "current balance",
     "account balance",
     "checking balance",
-  ];
-
-  return signals.some((signal) => normalized.includes(signal));
-}
-
-function isFinancialPlanningQuestion(message: string): boolean {
-  const normalized = message.toLowerCase();
-
-  const signals = [
-    "can i afford",
-    "should i buy",
-    "on track",
-    "broke",
-    "save more",
-    "what do i do",
-    "spending cap",
-    "budget",
-    "subscription",
-    "recurring",
-    "cash flow",
-    "payday",
-    "rent due",
-    "tax refund",
-    "unexpected expense",
   ];
 
   return signals.some((signal) => normalized.includes(signal));
@@ -1038,7 +1023,51 @@ type ChatStage =
   | "shared_marks_after"
   | "shared_list"
   | "shared_state"
+  | "fin_state"
   | "save";
+
+/**
+ * The read of the figures computed from the user's own banks ends this long
+ * before the pre-loop deadline at the latest, so that it is never the wait
+ * that is still running there; with less than the minimum left it is not
+ * started and the figures are written as not available.
+ */
+const OWN_AGGREGATES_DEADLINE_MARGIN_MS = 1_000;
+const OWN_AGGREGATES_MIN_READ_MS = 2_000;
+
+/**
+ * The one line a turn with the figures channel open writes. Every value is a
+ * fixed word or a whole number: counts and durations, never an amount, a
+ * date, a name or an id (chatRouteAggregates.test.ts holds the line's form).
+ */
+function logOwnAggregates(fields: {
+  mode: string;
+  outcome: string;
+  attached: boolean;
+  connections: number;
+  read: number;
+  months: number;
+  missing: number;
+  recurring: number;
+  readMs: number;
+  engineMs: number;
+  blockMs: number;
+}): void {
+  console.info(
+    "[fin-state] mode=%s outcome=%s attached=%d connections=%d read=%d months=%d missing=%d recurring=%d read_ms=%d engine_ms=%d block_ms=%d",
+    fields.mode,
+    fields.outcome,
+    fields.attached ? 1 : 0,
+    fields.connections,
+    fields.read,
+    fields.months,
+    fields.missing,
+    fields.recurring,
+    fields.readMs,
+    fields.engineMs,
+    fields.blockMs
+  );
+}
 
 export async function POST(request: NextRequest) {
   const requestStartedAtMs = Date.now();
@@ -1063,8 +1092,13 @@ export async function POST(request: NextRequest) {
     shared_marks_after: -1,
     shared_list: -1,
     shared_state: -1,
+    fin_state: -1,
     save: -1,
   };
+  // Cancels the read of the figures computed from the user's own banks when
+  // the request ends, however it ends: that read is started before the other
+  // waits and may still be running when one of them answers or throws.
+  const ownAggregatesAbort = new AbortController();
   const timed = async <T>(
     stage: ChatStage,
     run: () => Promise<T>
@@ -1250,6 +1284,58 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Figures the finance engine computes from the user's own banks, for a
+    // turn with a financial question (financial_aggregates channel): only
+    // while AI_FINANCIAL_AGGREGATES_STATE is exactly "on" and AI_PLAID_STATE
+    // is not "off", never on a greeting and never on a turn with a crisis
+    // signal. The read is started here, after authentication and the usage
+    // reservation and as soon as everything the decision reads is known, so
+    // that it runs beside the waits that follow; its result is taken below,
+    // after the user's bank block. It has its own time limit, which ends
+    // before the pre-loop deadline, and it never fails the turn.
+    const plaidStateMode = resolvePlaidStateMode();
+    const aggregatesEnabled = resolveAggregatesEnabled();
+    const financialAggregatesDecision = evaluatePlaidEgressDecision({
+      channel: "financial_aggregates",
+      plaidStateMode,
+      aggregatesEnabled,
+      wantsFinancialAnalysis:
+        crisis === null &&
+        !isSimpleGreetingOrSmallTalk(lastUserMessageText) &&
+        isFinancialPlanningQuestion(lastUserMessageText),
+    });
+    if (aggregatesEnabled) {
+      logPlaidEgressDecision(financialAggregatesDecision, { mode: plaidStateMode });
+    }
+    let ownAggregatesOutcome: Promise<{
+      read: OwnAggregatesRead | null;
+      error: unknown;
+    }> | null = null;
+    if (financialAggregatesDecision.allowed) {
+      const ownAggregatesTimeoutMs = Math.min(
+        OWN_AGGREGATES_READ_TIMEOUT_MS,
+        preLoopDeadlineAtMs - Date.now() - OWN_AGGREGATES_DEADLINE_MARGIN_MS
+      );
+      if (ownAggregatesTimeoutMs >= OWN_AGGREGATES_MIN_READ_MS) {
+        ownAggregatesOutcome = beforeLoop("fin_state", (signal) => {
+          signal.addEventListener("abort", () => ownAggregatesAbort.abort());
+          return getOwnAggregatesForChat(authUserId, {
+            signal: ownAggregatesAbort.signal,
+            timeoutMs: ownAggregatesTimeoutMs,
+          });
+        }).then(
+          (read): { read: OwnAggregatesRead | null; error: unknown } => ({
+            read,
+            error: null,
+          }),
+          (error: unknown): { read: OwnAggregatesRead | null; error: unknown } => ({
+            read: null,
+            error,
+          })
+        );
+      }
+    }
+
     let activeSession: ChatSession | null = null;
     let memoryBlock = "";
     let storedHistory: DbChatMessage[] = [];
@@ -1420,7 +1506,7 @@ export async function POST(request: NextRequest) {
       !isGreeting && isFinancialPlanningQuestion(lastUserMessageText);
 
     // Bank data for the model. AI_PLAID_STATE = off | connection | balances.
-    // The user's own banks are read in one place, getPlaidChatState, inside
+    // The user's own bank state is read in one place, getPlaidChatState, inside
     // the capability scaffold's branch; "off" denies that channel, so nothing
     // is read. The banks another household member shares are read in one
     // place too, readSharedForChat, inside the same branch and only when the
@@ -1429,12 +1515,16 @@ export async function POST(request: NextRequest) {
     // balance-keyword channel reads nothing itself: when it allows a turn
     // (mode "connection" and a balance question) that read goes to depth
     // "balances". The financial-analysis channel only has its egress decision
-    // evaluated and logged; there is no read behind it. The base prompt's
+    // evaluated and logged; there is no read behind it. The figures the
+    // finance engine computes from the user's own banks have a channel and a
+    // read of their own (financial_aggregates, getOwnAggregatesForChat),
+    // decided and started above, which "off" also denies; they enter the
+    // prompt below, after the user's bank block, and only when that block
+    // says a bank is connected. The base prompt's
     // guideline 2 also tells the model it has no bank data under "off". Bank
     // figures the model was given on earlier turns can still reach it through
     // the stored conversation history and the memory block; "off" does not
     // remove those.
-    const plaidStateMode = resolvePlaidStateMode();
     const plaidStateEnabled = plaidStateMode !== "off";
 
     let systemPrompt = generateSystemPrompt(mergedUserContext, {
@@ -1505,6 +1595,9 @@ export async function POST(request: NextRequest) {
     // Whether this turn's block carries per-account balance lines, for
     // llm_calls: the same predicate the block builder renders them by.
     let plaidBalancesInjected = false;
+    // Whether this turn's prompt carries the block of figures computed from
+    // the user's own banks, for llm_calls.
+    let ownFiguresInjected = false;
     if (capabilityScaffoldDecision.allowed) {
       // Balances are read only on substantive turns: under "balances" on any
       // turn but a greeting, under "connection" on a balance question. A
@@ -1542,7 +1635,13 @@ export async function POST(request: NextRequest) {
               signal,
             })
         );
-        const plaidBlock = buildPlaidCapabilityBlock(plaidState);
+        // The figures block follows only a block that says a bank is
+        // connected; rule 4 of that block then names it.
+        ownFiguresInjected =
+          financialAggregatesDecision.allowed && plaidState.connected;
+        const plaidBlock = ownFiguresInjected
+          ? buildPlaidCapabilityBlock(plaidState, { bankComputedFigures: true })
+          : buildPlaidCapabilityBlock(plaidState);
         systemPrompt += plaidBlock;
         plaidBalancesInjected = plaidBlockCarriesBalances(plaidState);
         const reads = plaidState.connections.map((c) => c.read);
@@ -1578,6 +1677,56 @@ export async function POST(request: NextRequest) {
           connected: false,
           connections: [],
           readError: true,
+        });
+      }
+
+      // The figures computed from the user's own banks, read since the start
+      // of the request. Their own section, after the user's bank block and
+      // before anything a household member shares. A read that failed, ran
+      // out of time or was not started writes each figure as not available;
+      // a read made for a turn whose bank block says no bank is connected,
+      // or could not be built, is not used.
+      if (financialAggregatesDecision.allowed) {
+        let ownRead: OwnAggregatesRead | null = null;
+        let ownOutcome: string = "no_time";
+        if (ownAggregatesOutcome !== null) {
+          const outcome = await ownAggregatesOutcome;
+          if (outcome.error instanceof ChatDeadlineError) throw outcome.error;
+          ownRead = outcome.read;
+          ownOutcome = ownRead !== null ? ownRead.outcome : "read_failed";
+          if (ownRead !== null && ownRead.outcome !== "ok") {
+            // A fixed word and an error code only.
+            console.warn(
+              "[fin-state] outcome=%s code=%s",
+              ownRead.outcome,
+              logSafeCode(ownRead.code)
+            );
+          }
+        }
+        const figures: OwnAggregatesState =
+          ownRead !== null ? ownRead.state : unavailableOwnAggregates();
+        let blockMs = -1;
+        if (ownFiguresInjected) {
+          const blockStartedAtMs = Date.now();
+          const figuresBlock = buildOwnAggregatesBlock(figures);
+          systemPrompt += figuresBlock;
+          blockMs = Date.now() - blockStartedAtMs;
+          // Masked: the first words of each line and whether it carries a
+          // figure. No amount, month or date.
+          console.debug("[fin-block] %s", maskPlaidBlockForLog(figuresBlock));
+        }
+        logOwnAggregates({
+          mode: plaidStateMode,
+          outcome: ownOutcome,
+          attached: ownFiguresInjected,
+          connections: ownRead !== null ? ownRead.connections : 0,
+          read: ownRead !== null ? ownRead.read : 0,
+          months: figures.months.value !== null ? figures.months.value.length : 0,
+          missing: countMissingOwnAggregates(figures),
+          recurring: figures.recurring.value !== null ? figures.recurring.value.count : -1,
+          readMs: ownRead !== null ? ownRead.readMs : -1,
+          engineMs: ownRead !== null ? ownRead.engineMs : -1,
+          blockMs,
         });
       }
 
@@ -1699,7 +1848,7 @@ export async function POST(request: NextRequest) {
         memory: memoryBlock !== "",
         plaidScaffold: capabilityScaffoldDecision.allowed,
         balance: plaidBalancesInjected,
-        financialSnapshot: false,
+        financialSnapshot: ownFiguresInjected,
       };
       let attemptIndex = 0;
 
@@ -1855,10 +2004,12 @@ export async function POST(request: NextRequest) {
       { status: 500 }
     );
   } finally {
+    // The figures read, if it is still running, has nothing left to wait for.
+    ownAggregatesAbort.abort();
     // One line per request. Durations only. No user, session, or content
     // fields.
     console.info(
-      "[chat-stages] auth_ms=%d body_ms=%d profile_ms=%d session_ms=%d shared_marks_ms=%d memory_ms=%d shared_marks_after_ms=%d plaid_state_ms=%d shared_list_ms=%d shared_state_ms=%d save_ms=%d",
+      "[chat-stages] auth_ms=%d body_ms=%d profile_ms=%d session_ms=%d shared_marks_ms=%d memory_ms=%d shared_marks_after_ms=%d plaid_state_ms=%d shared_list_ms=%d shared_state_ms=%d fin_state_ms=%d save_ms=%d",
       stageMs.auth,
       stageMs.body,
       stageMs.profile,
@@ -1869,6 +2020,7 @@ export async function POST(request: NextRequest) {
       stageMs.plaid_state,
       stageMs.shared_list,
       stageMs.shared_state,
+      stageMs.fin_state,
       stageMs.save
     );
     // Awaited: Vercel freezes the function once the response is returned.
