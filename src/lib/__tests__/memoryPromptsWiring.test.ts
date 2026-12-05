@@ -72,15 +72,17 @@ describe("summary prompt", () => {
     );
   });
 
+  // Joined to the rule before it, so the rule stays in the "Your summary
+  // must:" list and not somewhere else in the prompt.
   it("does not preserve an amount Noor states from the connected accounts, whatever its kind", () => {
     expect(SUMMARY_PROMPT).toContain(
-      "- Do NOT preserve any amount Noor states from the user's connected accounts: balances, transaction amounts, monthly average income or spending, spending by group or category, safe to spend, recurring charge amounts or totals, or any other total or average."
+      "a stored copy goes stale.\n- Do NOT preserve any amount Noor states from the user's connected accounts: balances, transaction amounts, monthly average income or spending, spending by group or category, safe to spend, recurring charge amounts or totals, or any other total or average."
     );
   });
 
   it("does not preserve such an amount when the user repeats it", () => {
     expect(SUMMARY_PROMPT).toContain(
-      "or any other total or average. This applies even when the user repeats such an amount back.\n"
+      'or any other total or average. This applies even when the user repeats such an amount back.\n- Be written in third person ("The user...").'
     );
   });
 
@@ -134,9 +136,12 @@ describe("fact-extraction prompt", () => {
     );
   });
 
+  // Joined to the example before it, so the rule stays in the DO NOT EXTRACT
+  // list; the tests below join its remaining lines and its example.
   it("does not extract an amount Noor states from the connected accounts, whatever its kind", () => {
     expect(EXTRACTION_PROMPT).toContain(
-      "- Amounts Noor states from the user's connected accounts: balances, transaction amounts,\n  monthly average income or spending, spending by group or category, safe to spend,\n  recurring charge amounts or totals, and any other total or average."
+      '  NG: "User has $3,000 in checking."\n' +
+        "- Amounts Noor states from the user's connected accounts: balances, transaction amounts,\n  monthly average income or spending, spending by group or category, safe to spend,\n  recurring charge amounts or totals, and any other total or average."
     );
   });
 
@@ -148,7 +153,7 @@ describe("fact-extraction prompt", () => {
 
   it("gives an amount Noor computed as an example of what not to extract", () => {
     expect(EXTRACTION_PROMPT).toContain(
-      '  NG: "User spends about $2,900 a month."   (a figure Noor computed from the bank feed)\n'
+      '  facts, even when the user repeats one back.\n  NG: "User spends about $2,900 a month."   (a figure Noor computed from the bank feed)\n'
     );
   });
 
