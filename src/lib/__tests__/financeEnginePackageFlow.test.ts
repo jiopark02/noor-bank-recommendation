@@ -62,6 +62,8 @@ import {
  *     passed on                                                    -> "totals"
  *   - a short history held back for too few pay cycles explained
  *     with another sentence                                        -> "short history"
+ *   - a pay stream's transaction ids not passed on to the engine   -> "short history,
+ *                                                                      two paydays"
  *
  * With every bank's recurring read empty the engine now holds safe-to-spend
  * back itself, so this file cannot tell the app's own decision for that case
@@ -616,9 +618,9 @@ describe("the next step the engine picked", () => {
     expect(first.suppressed).not.toBeNull();
     // (2) What it picked is not its first candidate.
     expect(picked[0].id).not.toBe(first.id);
-    // (4) The pick carries an amount above zero.
+    // (3) The pick carries an amount above zero.
     expect(picked[0].amountCents).toBeGreaterThan(0);
-    // (3) The next step is the picked candidate's kind and amount.
+    // (4) The next step is the picked candidate's kind and amount.
     expect(runCashFlowEngine(read, DATES).nextAction).toEqual({
       reason: answer.advice.reason,
       pick: { kind: picked[0].kind, amountCents: picked[0].amountCents },
@@ -1013,5 +1015,38 @@ describe("safe-to-spend held back for the pay cycle", () => {
     expect(summary.safeToSpend.horizon).toBeNull();
     expect(hiddenLines).toEqual(["[finance-engine] safe_to_spend=hidden reason=insufficient_buffer_windows"]);
     expect(status).toEqual({ kind: "held_back", line: HIDDEN_SAFE_TO_SPEND_ANSWER.pay_cycles_short });
+  });
+
+  // "short history, two paydays". Red if: the pay stream's transaction ids
+  // do not reach the engine, so a short history whose pay stream names two
+  // paydays is held back instead of computed.
+  it("a short history whose pay stream names two paydays: computed, passed on as the engine gave it, and shown", async () => {
+    // Under thirteen months of history (history() covers 390 days), a next
+    // payday known, two paydays named.
+    const script: Script = {
+      accounts: [account("chk"), card("card", 300, null)],
+      transactions: history("chk", "a"),
+      outflow: [stream("netflix", "chk", 15.49)],
+      inflow: [payrollNamingPaydays()],
+    };
+    const read = await readWith([script]);
+    const engineSafe = (
+      analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as {
+        safeToSpend: { status: string; amountCents: number | null };
+      }
+    ).safeToSpend;
+    expect(engineSafe.status).toBe("computed");
+
+    const { summary, hiddenLines, status } = await throughTheScreens(script);
+    expect(summary.safeToSpend.status).toBe(engineSafe.status);
+    expect(summary.safeToSpend.amountCents).toBe(engineSafe.amountCents);
+    expect(summary.coverage.safeToSpendShowable).toBe(true);
+    expect(hiddenLines).toEqual([]);
+    // The figure for this input is below zero, so the dashboard shows the
+    // shortfall as an amount.
+    const cents = summary.safeToSpend.amountCents as number;
+    expect(cents).toBeLessThan(0);
+    expect(status.kind).toBe("short");
+    expect((status as { line: string }).line).toContain(`$${(-cents / 100).toFixed(2)}`);
   });
 });
