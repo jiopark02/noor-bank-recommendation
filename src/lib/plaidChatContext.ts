@@ -819,7 +819,7 @@ const AGGREGATE_REASON_TEXT: Record<OwnAggregateReason, string> = {
 /**
  * The words each line of the block starts with. maskPlaidBlockForLog knows a
  * line of this block by them, so a line added to the block must start with
- * one of these (plaidChatContext.test.ts fails until it does).
+ * one of these (plaidChatAggregatesBlock.test.ts fails until it does).
  */
 const AGGREGATE_LINE_PREFIXES = [
   "Monthly averages",
