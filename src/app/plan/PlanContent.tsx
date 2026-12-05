@@ -4,12 +4,19 @@ import { usePlanSummary } from "@/hooks/usePlanSummary";
 import {
   CUSHION_BLOCK_TITLE,
   FLOW_BLOCK_TITLE,
+  NOT_ENOUGH_HISTORY,
   PLAN_LOAD_FAILED,
   PLAN_NO_CONNECTION,
   PLAN_TRY_AGAIN,
   planScreen,
 } from "@/lib/planView";
 import { BalanceSide } from "./PlanCharts";
+
+// A sentence saying a figure is not there yet is muted; a figure's sentence
+// keeps ink.
+function lineColour(line: string): string {
+  return line === NOT_ENOUGH_HISTORY ? "text-ui-muted" : "text-ui-ink";
+}
 
 /**
  * The plan screen's figures. Mounted only after the page has confirmed the
@@ -27,7 +34,7 @@ export default function PlanContent() {
   }
 
   if (state.kind === "none") {
-    return <p className="mt-6 font-ui text-[15px] text-ui-ink">{PLAN_NO_CONNECTION}</p>;
+    return <p className="mt-6 font-ui text-[15px] text-ui-muted">{PLAN_NO_CONNECTION}</p>;
   }
 
   if (state.kind === "failed") {
@@ -93,7 +100,7 @@ export default function PlanContent() {
         <section className="mt-10">
           <h2 className="font-display text-[20px] text-ui-ink">{FLOW_BLOCK_TITLE}</h2>
           {indicators.flow.map((line) => (
-            <p key={line} className="mt-2 text-[15px] text-ui-ink">
+            <p key={line} className={`mt-2 text-[15px] ${lineColour(line)}`}>
               {line}
             </p>
           ))}
@@ -104,7 +111,7 @@ export default function PlanContent() {
         <section className="mt-10">
           <h2 className="font-display text-[20px] text-ui-ink">{CUSHION_BLOCK_TITLE}</h2>
           {indicators.cushion.map((line) => (
-            <p key={line} className="mt-2 text-[15px] text-ui-ink">
+            <p key={line} className={`mt-2 text-[15px] ${lineColour(line)}`}>
               {line}
             </p>
           ))}

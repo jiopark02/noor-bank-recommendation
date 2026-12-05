@@ -14,7 +14,8 @@ import { TabState } from "./TabState";
 /**
  * The spend tab: spending by month, then recurring charges, then the display
  * window's transactions. Every string comes from spendTab and spendChart;
- * this file only lays them out.
+ * this file only lays them out. A sentence saying what is not there yet is
+ * muted; one saying something could not be read keeps ink.
  */
 export default function SpendTab({ tab, chart }: { tab: TabView<SpendTabValue>; chart: SpendingChart }) {
   if (tab.kind !== "ready") return <TabState tab={tab} />;
@@ -32,9 +33,9 @@ export default function SpendTab({ tab, chart }: { tab: TabView<SpendTabValue>; 
               <p className="mt-3 text-[13px] text-ui-muted">{SPENDING_CHART_NOTE}</p>
             </>
           )}
-          {chart.kind === "no_spending" && <p className="mt-2 text-[15px] text-ui-ink">{chart.line}</p>}
+          {chart.kind === "no_spending" && <p className="mt-2 text-[15px] text-ui-muted">{chart.line}</p>}
           {chart.kind === "not_enough_history" && (
-            <p className="mt-2 text-[15px] text-ui-ink">{NOT_ENOUGH_HISTORY}</p>
+            <p className="mt-2 text-[15px] text-ui-muted">{NOT_ENOUGH_HISTORY}</p>
           )}
           {chart.kind === "data_problem" && (
             <p className="mt-2 text-[15px] text-ui-ink">{SPENDING_CHART_DATA_PROBLEM}</p>
@@ -56,7 +57,7 @@ export default function SpendTab({ tab, chart }: { tab: TabView<SpendTabValue>; 
             </p>
           ))}
         {recurring.kind === "none" && (
-          <p className="mt-2 text-[15px] text-ui-ink">{recurring.line}</p>
+          <p className="mt-2 text-[15px] text-ui-muted">{recurring.line}</p>
         )}
         {recurring.kind === "items" && (
           <ul className="mt-3 rounded-ui-lg border border-ui-line">
