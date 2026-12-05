@@ -6,7 +6,10 @@ import { describe, it, expect } from "vitest";
  * The memory crons' system prompts decide what is remembered about a user.
  * Both now follow the same rule: do not keep what the bank feed (Plaid) can
  * supply fresh, such as balances and transaction amounts, but do keep amounts
- * and schedules the user states that the bank feed cannot know.
+ * and schedules the user states that the bank feed cannot know. An amount Noor
+ * states from the user's connected accounts is not kept either, whatever its
+ * kind (an average, a total, safe to spend, a recurring charge), and neither
+ * is the same amount when the user repeats it.
  *
  * ⚠️ A SOURCE PROBE, NOT AN EXECUTED TEST. It pins the prompt text; whether the
  * model follows it is checked only against live output.
@@ -128,6 +131,24 @@ describe("fact-extraction prompt", () => {
     expect(EXTRACTION_PROMPT).toContain("Do not remember what Plaid can provide.");
     expect(EXTRACTION_PROMPT).toContain(
       "DO extract amounts and\n  schedules the user states that the bank feed cannot know"
+    );
+  });
+
+  it("does not extract an amount Noor states from the connected accounts, whatever its kind", () => {
+    expect(EXTRACTION_PROMPT).toContain(
+      "- Amounts Noor states from the user's connected accounts: balances, transaction amounts,\n  monthly average income or spending, spending by group or category, safe to spend,\n  recurring charge amounts or totals, and any other total or average."
+    );
+  });
+
+  it("does not extract such an amount when the user repeats it", () => {
+    expect(EXTRACTION_PROMPT).toContain(
+      "Do not make them\n  facts, even when the user repeats one back.\n"
+    );
+  });
+
+  it("gives an amount Noor computed as an example of what not to extract", () => {
+    expect(EXTRACTION_PROMPT).toContain(
+      '  NG: "User spends about $2,900 a month."   (a figure Noor computed from the bank feed)\n'
     );
   });
 
