@@ -15,6 +15,7 @@
  *   a failure rethrown                                            -> "never throws"
  *   the time limit's timer removed                                -> "time limit"
  *   figures of the banks read sent while another was not read     -> "a bank not read"
+ *   the figures' own check that every connection was read removed -> "a bank not read, with every figure computed"
  *   safe-to-spend sent while the summary says not to show it      -> "safe to spend"
  *   a charge with an assumed or passed date taken as the next one -> "nearest recurring charge"
  *   the engine run twice, or called apart from the adapter        -> "one engine run"
@@ -182,6 +183,7 @@ import {
   runCashFlowEngineWithInsights,
   type BankRead,
   type EngineInputDates,
+  type RouteInsights,
   type RouteSummary,
 } from "../plaidEngineAdapter";
 import { buildOwnAggregatesBlock, unavailableOwnAggregates } from "../plaidChatContext";
@@ -672,6 +674,93 @@ describe("safe to spend", () => {
   it("recurring charges are not available while the summary holds their total back", () => {
     const s = ownAggregatesOf(summaryWith({}), null, { date: "2026-12-01", cents: 5, count: 1 }, READ_OK);
     expect(s.recurring).toEqual({ value: null, reason: "unavailable" });
+  });
+});
+
+// The read above ("a bank not read") cannot tell whether ownAggregatesOf
+// holds the figures back itself: with a bank not read the insights are
+// already data problems and the engine computes neither safe-to-spend nor a
+// recurring total, so all four are empty before its own check. Here a summary
+// and insights that hold every figure are given with a connection not read.
+describe("a bank not read, with every figure computed", () => {
+  const fullSummary = (): RouteSummary =>
+    summaryWith({ recurring: { totalMonthlyCents: 5599, items: [{}, {}] } });
+  const fullInsights = (): RouteInsights =>
+    ({
+      monthlyFlow: {
+        average: {
+          value: {
+            months: ["2026-08", "2026-09", "2026-10"],
+            incomeCents: 420000,
+            spendingCents: 194706,
+            surplusCents: 225294,
+          },
+          missing: null,
+        },
+        months: {
+          value: [
+            {
+              month: "2026-10",
+              essentialCents: 193107,
+              lumpyCents: 0,
+              discretionaryCents: 1599,
+              debtPaymentsCents: 0,
+            },
+          ],
+          missing: null,
+        },
+      },
+    }) as unknown as RouteInsights;
+  const NEXT = { date: "2026-12-09", cents: 1599, count: 1 };
+  const readWith = (statuses: Array<BankRead["connections"][number]["status"]>): BankRead => ({
+    ...READ_OK,
+    connections: statuses.map((status, i) => ({
+      itemId: `i${i}`,
+      institutionName: `b${i}`,
+      status,
+    })),
+  });
+
+  it("gives all four figures when every connection was read", () => {
+    const s = ownAggregatesOf(fullSummary(), fullInsights(), NEXT, readWith(["ok", "ok"]));
+    expect(s).toEqual({
+      average: {
+        value: {
+          months: ["2026-08", "2026-09", "2026-10"],
+          incomeCents: 420000,
+          spendingCents: 194706,
+          surplusCents: 225294,
+        },
+        reason: null,
+      },
+      months: {
+        value: [
+          {
+            month: "2026-10",
+            essentialCents: 193107,
+            lumpyCents: 0,
+            discretionaryCents: 1599,
+            debtPaymentsCents: 0,
+          },
+        ],
+        reason: null,
+      },
+      safeToSpend: { value: { amountCents: 41200, until: "2026-11-30" }, reason: null },
+      recurring: {
+        value: { count: 2, totalMonthlyCents: 5599, next: { date: "2026-12-09", cents: 1599 } },
+        reason: null,
+      },
+    });
+  });
+
+  it("makes every figure not available when one connection was not read, whatever its status and place", () => {
+    const notRead = ["failed", "login_required", "syncing"] as const;
+    for (const status of notRead) {
+      for (const statuses of [["ok", status] as const, [status, "ok"] as const, [status] as const]) {
+        const s = ownAggregatesOf(fullSummary(), fullInsights(), NEXT, readWith(statuses.slice()));
+        expect(s, statuses.join(",")).toEqual(unavailableOwnAggregates());
+      }
+    }
   });
 });
 
