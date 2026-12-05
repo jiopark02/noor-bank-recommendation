@@ -800,15 +800,38 @@ function isAggregateCount(value: unknown): value is number {
   return isAggregateCents(value) && value >= 0;
 }
 
-/** Cents as US dollars: "$1,234.56", or "-$1,234.56" below zero. */
-function formatAggregateCents(cents: number): string {
+/**
+ * The size of an amount in cents as US dollars: "$1,234.56". It never writes
+ * a minus sign: a model can drop one and state the opposite. Every caller
+ * decides, before it calls this, which fixed words a value below zero gets,
+ * and passes the size.
+ */
+function formatAggregateSize(cents: number): string {
   const abs = Math.abs(cents);
   const whole = String(Math.floor(abs / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   const part = abs % 100;
-  return `${cents < 0 ? "-" : ""}$${whole}.${part < 10 ? "0" : ""}${part}`;
+  return `$${whole}.${part < 10 ? "0" : ""}${part}`;
 }
 
 const AGGREGATE_NOT_AVAILABLE = "not available this turn";
+
+/**
+ * In place of an amount of spending below zero: refunds were larger than the
+ * spending they came with. The spend tab says the same of such a month
+ * (SPENDING_REFUNDS_EXCEEDED, planView.ts).
+ */
+const AGGREGATE_REFUNDS_EXCEEDED = "refunds were more than spending";
+
+/**
+ * One spending group of a month: "<label> $X", or, below zero, the group's
+ * refunds in words with their size, as the spend tab's detail keeps the size
+ * of such a group ("$X back").
+ */
+function spendingGroupText(label: string, cents: number): string {
+  return cents < 0
+    ? `${label} ${AGGREGATE_REFUNDS_EXCEEDED} by ${formatAggregateSize(cents)}`
+    : `${label} ${formatAggregateSize(cents)}`;
+}
 
 const AGGREGATE_REASON_TEXT: Record<OwnAggregateReason, string> = {
   not_enough_history: " (not enough history yet)",
@@ -859,11 +882,23 @@ function renderAverageLine(figure: OwnAggregatesState["average"]): string {
     months.length === 1
       ? `over 1 month (${months[0]})`
       : `over ${months.length} months (${months[0]} to ${months[months.length - 1]})`;
-  return (
-    `${prefix} ${span}: income ${formatAggregateCents(v.incomeCents)}, ` +
-    `spending ${formatAggregateCents(v.spendingCents)}, ` +
-    `left over ${formatAggregateCents(v.surplusCents)}`
-  );
+  // No amount is written with a minus sign. Income below zero has no meaning
+  // the block can state, so that one figure is not available; spending below
+  // zero is refunds above spending, said without an amount as the cash flow
+  // tab says it; a surplus below zero is said as its size the other way.
+  const income =
+    v.incomeCents < 0
+      ? `income ${AGGREGATE_NOT_AVAILABLE}`
+      : `income ${formatAggregateSize(v.incomeCents)}`;
+  const spending =
+    v.spendingCents < 0
+      ? AGGREGATE_REFUNDS_EXCEEDED
+      : `spending ${formatAggregateSize(v.spendingCents)}`;
+  const surplus =
+    v.surplusCents < 0
+      ? `spending was more than income by ${formatAggregateSize(v.surplusCents)}`
+      : `left over ${formatAggregateSize(v.surplusCents)}`;
+  return `${prefix} ${span}: ${income}, ${spending}, ${surplus}`;
 }
 
 function renderMonthLines(figure: OwnAggregatesState["months"]): string[] {
@@ -887,11 +922,17 @@ function renderMonthLines(figure: OwnAggregatesState["months"]): string[] {
     .slice(-MAX_RENDERED_MONTHS);
   const lines = [`${prefix}:`];
   for (const r of latest) {
+    // The spend tab's rule (planSpendingChart, planView.ts): a month whose
+    // four groups come to less than zero is said in words, with no total.
+    // The four groups follow as in any other month, as that tab's detail
+    // keeps them.
+    const total = r.essentialCents + r.lumpyCents + r.discretionaryCents + r.debtPaymentsCents;
+    const overall = total < 0 ? `${AGGREGATE_REFUNDS_EXCEEDED} overall; ` : "";
     lines.push(
-      `Month ${r.month}: essential ${formatAggregateCents(r.essentialCents)}, ` +
-        `irregular large ${formatAggregateCents(r.lumpyCents)}, ` +
-        `discretionary ${formatAggregateCents(r.discretionaryCents)}, ` +
-        `debt payments ${formatAggregateCents(r.debtPaymentsCents)}`
+      `Month ${r.month}: ${overall}${spendingGroupText("essential", r.essentialCents)}, ` +
+        `${spendingGroupText("irregular large", r.lumpyCents)}, ` +
+        `${spendingGroupText("discretionary", r.discretionaryCents)}, ` +
+        `${spendingGroupText("debt payments", r.debtPaymentsCents)}`
     );
   }
   return lines;
@@ -904,7 +945,12 @@ function renderSafeToSpendLine(figure: OwnAggregatesState["safeToSpend"]): strin
     return notAvailableLine(prefix, figure.reason);
   }
   const until = isAggregateDate(v.until) ? ` until ${v.until}` : "";
-  return `${prefix}: ${formatAggregateCents(v.amountCents)}${until}`;
+  // Below zero the screens say "$X short by <day>" (dashboardStatus,
+  // bankSummaryView.ts); here the size follows the words, with no minus sign.
+  if (v.amountCents < 0) {
+    return `${prefix}: nothing, short by ${formatAggregateSize(v.amountCents)}${until}`;
+  }
+  return `${prefix}: ${formatAggregateSize(v.amountCents)}${until}`;
 }
 
 function renderRecurringLine(figure: OwnAggregatesState["recurring"]): string {
@@ -913,14 +959,19 @@ function renderRecurringLine(figure: OwnAggregatesState["recurring"]): string {
   if (v === null || !isAggregateCount(v.count) || !isAggregateCents(v.totalMonthlyCents)) {
     return notAvailableLine(prefix, figure.reason);
   }
+  // A charge is money out, so a total or an amount due below zero has no
+  // meaning to state: the total is then not available, and the amount due is
+  // left out as one that is not known.
   let line =
     `${prefix}: ${v.count} charge${v.count === 1 ? "" : "s"}, ` +
-    `${formatAggregateCents(v.totalMonthlyCents)} per month in total`;
+    (v.totalMonthlyCents < 0
+      ? `total per month ${AGGREGATE_NOT_AVAILABLE}`
+      : `${formatAggregateSize(v.totalMonthlyCents)} per month in total`);
   const next = v.next;
   if (next !== null && typeof next === "object" && isAggregateDate(next.date)) {
     line += `; next expected ${next.date}`;
-    if (isAggregateCents(next.cents)) {
-      line += `, ${formatAggregateCents(next.cents)} due that day`;
+    if (isAggregateCents(next.cents) && next.cents >= 0) {
+      line += `, ${formatAggregateSize(next.cents)} due that day`;
     }
   }
   return line;
@@ -940,9 +991,16 @@ const OWN_AGGREGATES_STATEMENT =
   "their recurring charges, and cite only figures shown below. Left over is " +
   "income minus spending. Safe to spend is what the user can spend until " +
   "the date shown after setting aside what is expected to be needed until " +
-  "then. A line marked not available this turn means you do not have that " +
-  "figure: say so plainly, and never estimate it or replace it with a " +
-  "user-reported figure.";
+  "then. No amount below is written with a minus sign; words say which way " +
+  "it goes: refunds were more than spending means more money came back " +
+  "than was spent, in that month or group, so it is not an amount the user " +
+  "spent; overall after those words means the refunds of that month's " +
+  "groups together were more than their spending together; spending was more than income by an amount means the user spent " +
+  "that much more than came in; short by an amount means nothing is safe " +
+  "to spend and that much more than the available cash is expected to be " +
+  "needed. A line or a figure marked not available this turn means you do " +
+  "not have that figure: say so plainly, and never estimate it or replace " +
+  "it with a user-reported figure.";
 
 /**
  * The system-prompt block of the figures the finance engine computed from the
@@ -956,7 +1014,11 @@ export function buildOwnAggregatesBlock(state: OwnAggregatesState): string {
   return `\n\n${OWN_AGGREGATES_HEADING}\n${OWN_AGGREGATES_STATEMENT}\n\n${sealBankData(inner)}`;
 }
 
-/** How many of the block's four figures are not available. */
+/**
+ * How many of the block's four figures are not available: the lines that are
+ * not available as a whole. One figure inside a line that is otherwise
+ * written (an income or a recurring total below zero) is not counted.
+ */
 export function countMissingOwnAggregates(state: OwnAggregatesState): number {
   const lines = renderOwnAggregateLines(state);
   let missing = 0;
@@ -969,7 +1031,9 @@ export function countMissingOwnAggregates(state: OwnAggregatesState): number {
 /**
  * A line of the figures block, for the log: the words it starts with and
  * whether it carries a figure, nothing else. The amount rule below would
- * leave a minus sign and the shape of a date; this leaves neither.
+ * leave the shape of a date and the words that say which way an amount goes
+ * (refunds above spending, spending above income, short); this leaves
+ * neither, so a written line reads the same whatever it says.
  */
 function maskAggregateLine(line: string): string | null {
   for (const prefix of AGGREGATE_LINE_PREFIXES) {

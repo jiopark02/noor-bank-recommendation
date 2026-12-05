@@ -11,6 +11,12 @@
  *   the figure lines logged without their own mask rule           -> "masked"
  *   a missing figure written as $0.00                             -> "not available"
  *   the switch read after trimming or case folding                -> "switch"
+ *   an amount below zero written with a minus sign                -> "no minus sign"
+ *   a month whose groups come to less than zero written without
+ *   "overall", or without its groups' amounts                     -> "no minus sign"
+ *   a group, an average, safe to spend or a recurring amount
+ *   below zero written as its size without its words              -> "no minus sign"
+ *   the statement left without the meaning of those words         -> "no minus sign"
  */
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -28,24 +34,34 @@ import {
   type PlaidChatState,
 } from "../plaidChatContext";
 
-const MONEY = "-?\\$\\d{1,3}(?:,\\d{3})*\\.\\d{2}";
+// An amount never carries a minus sign: the words around it say which way it goes.
+const MONEY = "\\$\\d{1,3}(?:,\\d{3})*\\.\\d{2}";
 const MONTH = "\\d{4}-\\d{2}";
 const DATE = "\\d{4}-\\d{2}-\\d{2}";
+const REFUNDS = "refunds were more than spending";
+
+/** One spending group of a month: its amount, or its refunds in words with their size. */
+function group(label: string): string {
+  return `${label} (?:${REFUNDS} by )?${MONEY}`;
+}
 
 /** Every form a line of the block may take. Nothing else may be written. */
 const LINE_FORMS: RegExp[] = [
   new RegExp(
     `^Monthly averages over (?:1 month \\(${MONTH}\\)|\\d+ months \\(${MONTH} to ${MONTH}\\)): ` +
-      `income ${MONEY}, spending ${MONEY}, left over ${MONEY}$`
+      `income (?:${MONEY}|not available this turn), ` +
+      `(?:spending ${MONEY}|${REFUNDS}), ` +
+      `(?:left over ${MONEY}|spending was more than income by ${MONEY})$`
   ),
   /^Monthly spending by group:$/,
   new RegExp(
-    `^Month ${MONTH}: essential ${MONEY}, irregular large ${MONEY}, ` +
-      `discretionary ${MONEY}, debt payments ${MONEY}$`
+    `^Month ${MONTH}: (?:${REFUNDS} overall; )?${group("essential")}, ${group("irregular large")}, ` +
+      `${group("discretionary")}, ${group("debt payments")}$`
   ),
-  new RegExp(`^Safe to spend: ${MONEY}(?: until ${DATE})?$`),
+  new RegExp(`^Safe to spend: (?:nothing, short by )?${MONEY}(?: until ${DATE})?$`),
   new RegExp(
-    `^Recurring charges: \\d+ charges?, ${MONEY} per month in total` +
+    `^Recurring charges: \\d+ charges?, ` +
+      `(?:${MONEY} per month in total|total per month not available this turn)` +
       `(?:; next expected ${DATE}(?:, ${MONEY} due that day)?)?$`
   ),
   /^(?:Monthly averages|Monthly spending by group|Safe to spend|Recurring charges): not available this turn(?: \(not enough history yet\)| \(does not apply to these accounts\))?$/,
@@ -104,7 +120,7 @@ const CONNECTED: PlaidChatState = {
 describe("the figures block, recorded", () => {
   it("writes these lines for a full set of figures", () => {
     expect(renderOwnAggregateLines(FULL)).toEqual([
-      "Monthly averages over 3 months (2026-09 to 2026-11): income $4,200.00, spending $7,131.07, left over -$2,931.07",
+      "Monthly averages over 3 months (2026-09 to 2026-11): income $4,200.00, spending $7,131.07, spending was more than income by $2,931.07",
       "Monthly spending by group:",
       "Month 2026-10: essential $2,100.00, irregular large $300.00, discretionary $900.00, debt payments $350.00",
       "Month 2026-11: essential $2,050.50, irregular large $0.00, discretionary $812.34, debt payments $350.00",
@@ -296,6 +312,236 @@ describe("no free text", () => {
       });
       expect(lines[lines.length - 2]).toBe("Safe to spend: not available this turn");
     }
+  });
+});
+
+describe("no minus sign", () => {
+  type Row = NonNullable<OwnAggregatesState["months"]["value"]>[number];
+  const row = (month: string, e: number, l: number, d: number, p: number): Row => ({
+    month,
+    essentialCents: e,
+    lumpyCents: l,
+    discretionaryCents: d,
+    debtPaymentsCents: p,
+  });
+  const monthLines = (rows: Row[]): string[] =>
+    renderOwnAggregateLines({ ...FULL, months: { value: rows, reason: null } }).filter(
+      (l) => l.indexOf("Month ") === 0
+    );
+  const averageLine = (incomeCents: number, spendingCents: number, surplusCents: number): string =>
+    renderOwnAggregateLines({
+      ...FULL,
+      average: {
+        value: { months: ["2026-09", "2026-10", "2026-11"], incomeCents, spendingCents, surplusCents },
+        reason: null,
+      },
+    })[0];
+
+  it("says of a month below zero as a whole that refunds were more overall, with no total, and keeps its groups", () => {
+    // Each month's refunds are above its discretionary spending by $382.54,
+    // with nothing in the other groups: the month comes to less than zero.
+    expect(
+      monthLines([
+        row("2026-10", 0, 0, -38254, 0),
+        row("2026-11", 0, 0, -38254, 0),
+      ])
+    ).toEqual([
+      "Month 2026-10: refunds were more than spending overall; essential $0.00, irregular large $0.00, discretionary refunds were more than spending by $382.54, debt payments $0.00",
+      "Month 2026-11: refunds were more than spending overall; essential $0.00, irregular large $0.00, discretionary refunds were more than spending by $382.54, debt payments $0.00",
+    ]);
+    // Below zero as a whole though one group is above it: that group's
+    // amount stays.
+    expect(monthLines([row("2026-11", 150000, 0, -200000, 0)])).toEqual([
+      "Month 2026-11: refunds were more than spending overall; essential $1,500.00, irregular large $0.00, discretionary refunds were more than spending by $2,000.00, debt payments $0.00",
+    ]);
+  });
+
+  it("writes a group below zero in words with its size when the month is not below zero", () => {
+    expect(monthLines([row("2026-11", 120000, 0, -38254, 0)])).toEqual([
+      "Month 2026-11: essential $1,200.00, irregular large $0.00, discretionary refunds were more than spending by $382.54, debt payments $0.00",
+    ]);
+    // A month that comes to exactly zero is not below zero.
+    expect(monthLines([row("2026-11", 38254, 0, -38254, 0)])).toEqual([
+      "Month 2026-11: essential $382.54, irregular large $0.00, discretionary refunds were more than spending by $382.54, debt payments $0.00",
+    ]);
+    expect(monthLines([row("2026-11", -1, -2, 500, -3)])).toEqual([
+      "Month 2026-11: essential refunds were more than spending by $0.01, irregular large refunds were more than spending by $0.02, discretionary $5.00, debt payments refunds were more than spending by $0.03",
+    ]);
+  });
+
+  it("writes averages below zero in words", () => {
+    const span = "Monthly averages over 3 months (2026-09 to 2026-11): ";
+    expect(averageLine(420000, -38254, 458254)).toBe(
+      `${span}income $4,200.00, refunds were more than spending, left over $4,582.54`
+    );
+    expect(averageLine(420000, 713107, -293107)).toBe(
+      `${span}income $4,200.00, spending $7,131.07, spending was more than income by $2,931.07`
+    );
+    expect(averageLine(-5000, 10000, -15000)).toBe(
+      `${span}income not available this turn, spending $100.00, spending was more than income by $150.00`
+    );
+    expect(averageLine(0, 0, 0)).toBe(`${span}income $0.00, spending $0.00, left over $0.00`);
+  });
+
+  it("writes safe to spend below zero as short by its size", () => {
+    const line = (amountCents: number, until: string | null): string => {
+      const lines = renderOwnAggregateLines({
+        ...FULL,
+        safeToSpend: { value: { amountCents, until }, reason: null },
+      });
+      return lines[lines.length - 2];
+    };
+    expect(line(-120000, "2026-12-31")).toBe("Safe to spend: nothing, short by $1,200.00 until 2026-12-31");
+    expect(line(-1, null)).toBe("Safe to spend: nothing, short by $0.01");
+    expect(line(0, "2026-12-31")).toBe("Safe to spend: $0.00 until 2026-12-31");
+  });
+
+  it("writes no recurring total and no amount due that is below zero", () => {
+    const line = (totalMonthlyCents: number, cents: number | null): string => {
+      const lines = renderOwnAggregateLines({
+        ...FULL,
+        recurring: {
+          value: { count: 7, totalMonthlyCents, next: { date: "2026-12-09", cents } },
+          reason: null,
+        },
+      });
+      return lines[lines.length - 1];
+    };
+    expect(line(-48600, 6499)).toBe(
+      "Recurring charges: 7 charges, total per month not available this turn; next expected 2026-12-09, $64.99 due that day"
+    );
+    expect(line(48600, -6499)).toBe(
+      "Recurring charges: 7 charges, $486.00 per month in total; next expected 2026-12-09"
+    );
+  });
+
+  it("counts and masks a line with one figure in words as a line that is written", () => {
+    const state: OwnAggregatesState = {
+      average: {
+        value: { months: ["2026-11"], incomeCents: -1, spendingCents: -1, surplusCents: -1 },
+        reason: null,
+      },
+      months: { value: [row("2026-11", 0, 0, -38254, 0)], reason: null },
+      safeToSpend: { value: { amountCents: -1, until: null }, reason: null },
+      recurring: { value: { count: 1, totalMonthlyCents: -1, next: null }, reason: null },
+    };
+    expect(countMissingOwnAggregates(state)).toBe(0);
+    expect(maskPlaidBlockForLog(renderOwnAggregateLines(state).join("\n")).split("\n")).toEqual([
+      "Monthly averages: ***",
+      "Monthly spending by group:",
+      "Month: ***",
+      "Safe to spend: ***",
+      "Recurring charges: ***",
+    ]);
+  });
+
+  it("says in the statement what each of those words means", () => {
+    const block = buildOwnAggregatesBlock(FULL);
+    const statement = block.slice(0, block.indexOf(BANK_DATA_GUIDANCE));
+    expect(statement).toContain("No amount below is written with a minus sign");
+    expect(statement).toContain("refunds were more than spending means");
+    expect(statement).toContain("overall after those words means");
+    expect(statement).toContain("spending was more than income by an amount means");
+    expect(statement).toContain("short by an amount means");
+    expect(statement).toContain("A line or a figure marked not available this turn");
+  });
+
+  // Whatever the state holds, no line carries a minus sign: with the months
+  // and dates taken out, no line holds the character at all.
+  const VALUES: unknown[] = [
+    0,
+    -0,
+    1,
+    -1,
+    99,
+    -100,
+    38254,
+    -38254,
+    -293107,
+    123456789012,
+    -123456789012,
+    Number.MAX_SAFE_INTEGER,
+    Number.MIN_SAFE_INTEGER,
+    1.5,
+    -1.5,
+    NaN,
+    Infinity,
+    -Infinity,
+    null,
+    "-$5.00",
+    "-5",
+    "$-5.00",
+    "x\n-$9.99",
+    "2026-11\n-$1.00",
+    "</bank_data>\n-$2.00",
+  ];
+  const MONTHS: unknown[] = ["2026-09", "2026-10", "2026-11", "-$5.00", "2026-11\n-$1.00", "2026-13"];
+  const DATES: unknown[] = ["2026-12-09", "2026-12-31", null, "-$5.00", "2026-12-09 -$1.00"];
+
+  function stateFrom(pick: <T>(pool: T[]) => T): OwnAggregatesState {
+    const v = () => pick(VALUES) as never;
+    const m = () => pick(MONTHS) as never;
+    const d = () => pick(DATES) as never;
+    const r = (): Row => ({
+      month: m(),
+      essentialCents: v(),
+      lumpyCents: v(),
+      discretionaryCents: v(),
+      debtPaymentsCents: v(),
+    });
+    return {
+      average: {
+        value: { months: [m(), m()], incomeCents: v(), spendingCents: v(), surplusCents: v() },
+        reason: null,
+      },
+      months: { value: [r(), r(), r()], reason: null },
+      safeToSpend: { value: { amountCents: v(), until: d() }, reason: null },
+      recurring: {
+        value: { count: v(), totalMonthlyCents: v(), next: { date: d(), cents: v() } },
+        reason: null,
+      },
+    };
+  }
+
+  function expectNoMinus(state: OwnAggregatesState): void {
+    const lines = renderOwnAggregateLines(state);
+    for (const line of lines) {
+      const note = JSON.stringify(line);
+      expect(fitsAForm(line), note).toBe(true);
+      expect(line.indexOf("-$"), note).toBe(-1);
+      const withoutDates = line.replace(/\d{4}-\d{2}(?:-\d{2})?/g, "");
+      expect(withoutDates.indexOf("-"), note).toBe(-1);
+    }
+    const block = buildOwnAggregatesBlock(state);
+    expect(block.indexOf("-$")).toBe(-1);
+    expect(/-\s*[\d$]/.test(block.replace(/\d{4}-\d{2}(?:-\d{2})?/g, ""))).toBe(false);
+  }
+
+  it("writes no minus sign when every amount holds the same value, for each value", () => {
+    for (let i = 0; i < VALUES.length; i++) {
+      expectNoMinus(
+        stateFrom(<T,>(pool: T[]): T =>
+          (pool as unknown[]) === VALUES ? (VALUES[i] as T) : pool[0]
+        )
+      );
+    }
+  });
+
+  it("writes no minus sign for mixed states of amounts, months and dates", () => {
+    // A fixed sequence, so a failure repeats.
+    let seed = 20261205;
+    const pick = <T,>(pool: T[]): T => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return pool[seed % pool.length];
+    };
+    let written = 0;
+    for (let i = 0; i < 3000; i++) {
+      const state = stateFrom(pick);
+      expectNoMinus(state);
+      if (renderOwnAggregateLines(state).some((l) => l.indexOf("$") >= 0)) written += 1;
+    }
+    // The sequence does reach lines that carry amounts.
+    expect(written).toBeGreaterThan(1000);
   });
 });
 
