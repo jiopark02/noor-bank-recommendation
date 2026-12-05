@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { usePlanSummary } from "@/hooks/usePlanSummary";
 import {
   CUSHION_BLOCK_TITLE,
@@ -10,7 +11,11 @@ import {
   PLAN_TRY_AGAIN,
   planScreen,
 } from "@/lib/planView";
+import { BLOCK_NO_CONNECTION, DASHBOARD_CONNECT_LINK } from "@/app/dashboard/dashboardView";
 import { BalanceSide } from "./PlanCharts";
+
+// The dashboard's status block: the surface background and no border.
+const STATUS_FRAME = "rounded-ui-lg bg-ui-surface px-4 py-4";
 
 // A sentence saying a figure is not there yet is muted; a figure's sentence
 // keeps ink.
@@ -33,8 +38,30 @@ export default function PlanContent() {
     );
   }
 
+  // No bank connected: the same layout as the dashboard's. A status block on
+  // the surface asks for a bank once and links to Money; every block the
+  // screen draws with figures keeps its title and says, in one muted
+  // sentence, that it shows up once a bank is connected.
   if (state.kind === "none") {
-    return <p className="mt-6 font-ui text-[15px] text-ui-muted">{PLAN_NO_CONNECTION}</p>;
+    return (
+      <div className="font-ui">
+        <div className={`mt-6 ${STATUS_FRAME}`}>
+          <p className="text-[15px] text-ui-ink">{PLAN_NO_CONNECTION}</p>
+          <Link
+            href={DASHBOARD_CONNECT_LINK.href}
+            className="mt-1 -mb-3 inline-flex min-h-[44px] items-center text-[15px] text-ui-ink underline underline-offset-2"
+          >
+            {DASHBOARD_CONNECT_LINK.label}
+          </Link>
+        </div>
+        {[FLOW_BLOCK_TITLE, CUSHION_BLOCK_TITLE].map((title) => (
+          <section key={title} className="mt-10">
+            <h2 className="font-display text-[20px] text-ui-ink">{title}</h2>
+            <p className="mt-2 text-[15px] text-ui-muted">{BLOCK_NO_CONNECTION}</p>
+          </section>
+        ))}
+      </div>
+    );
   }
 
   if (state.kind === "failed") {

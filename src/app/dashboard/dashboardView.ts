@@ -67,9 +67,10 @@ export const NET_WORTH_TITLE = NET_WORTH_LABEL;
 /**
  * The Coming up and Net worth blocks with no bank connected. One short
  * sentence for both: the status card above already asks for a bank and links
- * to Money, and each block's title says what will show up.
+ * to Money, and each block's title says what will show up. The plan screen's
+ * blocks say the same with no bank connected.
  */
-const BLOCK_NO_CONNECTION = "Shows up once a bank is connected.";
+export const BLOCK_NO_CONNECTION = "Shows up once a bank is connected.";
 export const COMING_UP_NO_CONNECTION = BLOCK_NO_CONNECTION;
 export const COMING_UP_NOT_READ = "We couldn't read your recurring charges just now.";
 export const COMING_UP_UNKNOWN =
