@@ -27,7 +27,7 @@ export function Header() {
             <Link
               href={settingsHref}
               aria-label="Settings"
-              className="p-3 rounded-xl text-ui-ink transition-all duration-300 hover:bg-black/5"
+              className="p-3 rounded-ui-lg text-ui-ink transition-all duration-300 hover:bg-ui-surface"
             >
               <SettingsIcon />
             </Link>
