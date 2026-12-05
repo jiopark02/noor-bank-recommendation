@@ -684,7 +684,7 @@ export default function SettingsPage() {
 
   return (
     <div className="min-h-screen bg-white font-ui text-ui-ink">
-      <div className="max-w-2xl mx-auto px-6 pt-6 pb-8">
+      <div className="max-w-2xl mx-auto px-[22px] pt-6 pb-8">
         <div className="flex items-center gap-1 -ml-3">
           <button
             onClick={() => router.replace(settingsBackTarget(window.location.search))}
@@ -705,7 +705,7 @@ export default function SettingsPage() {
               initial={{ opacity: 0, y: -16 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -16 }}
-              className="fixed top-4 left-6 right-6 z-50"
+              className="fixed top-4 left-[22px] right-[22px] z-50"
             >
               <div className="max-w-2xl mx-auto px-4 py-3 rounded-ui-lg bg-ui-ink text-white text-[14px]">
                 {successMessage}
@@ -721,7 +721,7 @@ export default function SettingsPage() {
               initial={{ opacity: 0, y: -16 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -16 }}
-              className="fixed top-4 left-6 right-6 z-50"
+              className="fixed top-4 left-[22px] right-[22px] z-50"
             >
               <div className="max-w-2xl mx-auto px-4 py-3 rounded-ui-lg bg-ui-dangerSoft">
                 <ErrorLine>{toastError}</ErrorLine>

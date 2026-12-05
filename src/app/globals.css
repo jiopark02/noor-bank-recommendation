@@ -31,7 +31,8 @@
    Android browsers), with only the file URLs changed: one variable file per
    character subset, each weight declared as its own face on it, with the same
    unicode-range, so a browser downloads a subset only when the page uses it.
-   The family name stays 'Inter', the name every font stack here refers to.
+   The family name stays 'Inter', the name the font stacks that still list it
+   refer to; neither the body nor Tailwind's sans names it.
    Licence: src/fonts/inter/Inter-OFL.txt. */
 /* cyrillic-ext */
 @font-face {
@@ -301,8 +302,16 @@
 }
 
 /* Base Styles */
+/* Room for the scrollbar is kept whether or not a page scrolls, so the
+   content does not move sideways between a short page and a long one. */
+html {
+  scrollbar-gutter: stable;
+}
+
+/* The visible default typeface is the UI face (DESIGN.md, Type); the same
+   stack as Tailwind's sans, which the base layer gives <html>. */
 body {
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: var(--font-ui), 'Helvetica Neue', Helvetica, sans-serif;
   background-color: var(--noor-white);
   color: var(--noor-black);
   -webkit-font-smoothing: antialiased;

@@ -199,7 +199,7 @@ export default function HouseholdPage() {
 
   return (
     <div className="min-h-screen bg-white font-ui text-ui-ink">
-      <div className="max-w-2xl mx-auto px-6 pt-6 pb-8">
+      <div className="max-w-2xl mx-auto px-[22px] pt-6 pb-8">
         <div className="flex items-center gap-1 -ml-3">
           <button
             onClick={() => router.replace('/dashboard')}

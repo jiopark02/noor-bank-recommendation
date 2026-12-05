@@ -11,20 +11,12 @@ export function Header() {
   const settingsHref = settingsEntryHref(usePathname());
 
   return (
-    <header
-      className="sticky top-0 z-40 backdrop-blur-sm border-b"
-      style={{
-        backgroundColor: 'rgba(255, 255, 255, 0.95)',
-        borderColor: 'rgb(243, 244, 246)',
-      }}
-    >
-      <div className="max-w-2xl mx-auto px-6 py-3 flex items-center justify-between">
+    // Token colours only (DESIGN.md): a white bar over one line border.
+    <header className="sticky top-0 z-40 bg-white border-b border-ui-line">
+      <div className="max-w-2xl mx-auto px-[22px] py-3 flex items-center justify-between">
         {/* Logo Section */}
         <Link href="/dashboard" className="flex flex-col items-start">
-          <span
-            className="text-base tracking-[0.25em] font-medium transition-opacity duration-300 hover:opacity-60"
-            style={{ color: '#000000' }}
-          >
+          <span className="font-ui text-base tracking-[0.25em] font-medium text-ui-ink transition-opacity duration-300 hover:opacity-60">
             NOOR
           </span>
         </Link>
@@ -35,8 +27,7 @@ export function Header() {
             <Link
               href={settingsHref}
               aria-label="Settings"
-              className="p-3 rounded-xl transition-all duration-300 hover:bg-black/5"
-              style={{ color: '#000000' }}
+              className="p-3 rounded-ui-lg text-ui-ink transition-all duration-300 hover:bg-ui-surface"
             >
               <SettingsIcon />
             </Link>

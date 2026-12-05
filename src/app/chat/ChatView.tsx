@@ -64,9 +64,9 @@ export const CHAT_MESSAGES_BOTTOM_PADDING = `calc(${
 }rem + ${BOTTOM_NAV_CLEARANCE})`;
 
 // The widest the header, the conversation and the dock grow, one value for
-// all three so their edges line up on a wide window. Below it they take the
-// window's width.
-export const CHAT_COLUMN_WIDTH = "max-w-3xl";
+// all three so their edges line up on a wide window, and the same width the
+// other screens stop at. Below it they take the window's width.
+export const CHAT_COLUMN_WIDTH = "max-w-2xl";
 
 // The user's bubble takes at most 85% of the column, and never more than
 // 32rem, so a long message keeps a readable line in a wide column. On a
