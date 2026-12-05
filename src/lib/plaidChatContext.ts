@@ -240,6 +240,41 @@ export function isHouseholdTurn(
 }
 
 // -----------------------------------------------------------------------------
+// Financial question
+// -----------------------------------------------------------------------------
+
+/**
+ * Words that make a message a question about the user's own money, matched
+ * as whole words in any case (the message is lowercased first):
+ *   afford (affords, afforded, affordable), spend (spends, spending, spent),
+ *   income, save (saves, saved, saving), "safe to spend", "left over"
+ *   (leftover), "how much", "should i buy", "on track", "my budget" or "our
+ *   budget" with at most one word between (my monthly budget), subscription,
+ *   recurring, "cash flow" (cashflow), payday, "rent due", "tax refund",
+ *   "unexpected expense".
+ * "budget" alone is left out: it matches questions about a government's or a
+ * company's budget. "savings" is left out for the same reason (a savings
+ * account in general). Whole words only, so "suspended" does not match
+ * "spend".
+ *
+ * A regex literal, never a pattern built from a string, for the reason given
+ * at HOUSEHOLD_WORDS_RE.
+ */
+const FINANCIAL_QUESTION_RE =
+  /\b(?:afford(?:s|ed|able)?|spend(?:s|ing)?|spent|income|sav(?:e|es|ed|ing)|safe to spend|left ?over|how much|should i buy|on track|(?:my|our)(?: [a-z]+)? budget(?:s|ing)?|subscriptions?|recurring|cash ?flow|payday|rent due|tax refund|unexpected expenses?)\b/;
+
+/**
+ * Whether the user's latest message is a question about their own money, by
+ * the words FINANCIAL_QUESTION_RE matches. The caller decides the rest: a
+ * greeting is never one. It only says a turn may be given figures; it
+ * reads nothing and allows nothing by itself (plaidEgressPolicy.ts).
+ */
+export function isFinancialPlanningQuestion(message: string): boolean {
+  if (typeof message !== "string" || message === "") return false;
+  return FINANCIAL_QUESTION_RE.test(message.toLowerCase().replace(/\s+/g, " "));
+}
+
+// -----------------------------------------------------------------------------
 // Local toggles (NOT env flags — YAGNI, see §9.2)
 // -----------------------------------------------------------------------------
 

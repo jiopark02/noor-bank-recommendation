@@ -465,7 +465,7 @@ describe("another turn", () => {
   });
 
   it("a greeting that holds a financial word makes no read", async () => {
-    expect(await post("hi budget")).toBe(200);
+    expect(await post("hi my budget")).toBe(200);
     expect(seen.figures).toHaveLength(0);
     expect(system()).not.toContain(OWN_AGGREGATES_HEADING);
     expect(system()).toContain("## Current Turn: Simple Greeting or Small Talk");

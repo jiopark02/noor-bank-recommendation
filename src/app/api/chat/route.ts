@@ -39,6 +39,7 @@ import {
   resolveSharedStateEnabled,
   resolveAggregatesEnabled,
   isHouseholdTurn,
+  isFinancialPlanningQuestion,
   buildPlaidCapabilityBlock,
   buildSharedBankBlock,
   buildOwnAggregatesBlock,
@@ -310,30 +311,6 @@ function isBalanceQuestion(message: string): boolean {
     "current balance",
     "account balance",
     "checking balance",
-  ];
-
-  return signals.some((signal) => normalized.includes(signal));
-}
-
-function isFinancialPlanningQuestion(message: string): boolean {
-  const normalized = message.toLowerCase();
-
-  const signals = [
-    "can i afford",
-    "should i buy",
-    "on track",
-    "broke",
-    "save more",
-    "what do i do",
-    "spending cap",
-    "budget",
-    "subscription",
-    "recurring",
-    "cash flow",
-    "payday",
-    "rent due",
-    "tax refund",
-    "unexpected expense",
   ];
 
   return signals.some((signal) => normalized.includes(signal));
