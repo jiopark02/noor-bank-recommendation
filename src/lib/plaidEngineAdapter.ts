@@ -5,7 +5,9 @@
 // responses are read and turned into the engine's input. The summary route,
 // which serves the dashboard and the money screen, calls this for every read.
 // The chat's bank-state read (plaidChatState.ts) calls it for accounts only,
-// with no Item read and its own log origin (BankReadOptions).
+// with no Item read and its own log origin (BankReadOptions). The household
+// shared-accounts route calls it the same way, once per owner, with that
+// owner's id and only that owner's rows.
 //
 // Server only: it decrypts stored access tokens and calls Plaid. Client code may
 // import its TYPES (`import type`), never its values; a source probe in the test
@@ -62,16 +64,26 @@ import { getPlaidErrorCode } from "@/lib/plaidErrorRedaction";
 import {
   analyzeCashFlow,
   EngineInputError,
+  pfcPrimaryOf,
+  type CardInterest,
   type CfInput,
   type CfResult,
+  type ReasonCode,
   type UserProfile,
 } from "@sungwon0162/cf-engine";
 import {
   ENGINE_SUMMARY_FIELDS,
+  NEXT_ACTION_KINDS,
   SCREEN_SUMMARY_FIELDS,
+  SUMMARY_INSIGHTS_FIELDS,
+  SUMMARY_NEXT_ACTION_FIELDS,
   banksNotRead,
   pickFields,
   type FieldsOf,
+  type InsightMissing,
+  type IsAny,
+  type NoAnyDeep,
+  type ScreenNextAction,
   type ScreenSummary,
 } from "@/lib/bankSummaryView";
 import {
@@ -118,6 +130,18 @@ export interface BankConnectionStatus {
   status: BankConnectionState;
 }
 
+/**
+ * A connection as the finance summary sends it: its status, plus when the
+ * bank last sent its transactions. `lastSuccessfulUpdate` is the value as the
+ * bank wrote it, once it has passed the engine contract (an instant with
+ * seconds and a zone of "Z" or ±hh:mm), and null when the bank sent none, the
+ * Item read failed, the value did not pass the contract, or the connection
+ * was not read. The engine may be given the same instant written in the
+ * user's zone (toPackageInput); that form is not sent. Only the summary route
+ * builds this; every other reader of a bank read gets the status alone.
+ */
+export type SummaryConnection = BankConnectionStatus & { lastSuccessfulUpdate: string | null };
+
 export interface DisplayAccount {
   accountId: string;
   itemId: string;
@@ -157,10 +181,89 @@ export interface BankWindow {
 
 export type BankCompleteness = Completeness;
 
+/**
+ * A summary as the route sends it: the screen fields, plus the one next step
+ * the engine picked. `nextAction` is null when the engine's answer about it
+ * could not be read; the figures are sent either way.
+ */
+export type RouteSummary = ScreenSummary & { nextAction: ScreenNextAction | null };
+
+/** One section of the insights: its value, or why it has none. Exactly one is null. */
+export type InsightSection<T> = { value: T; missing: null } | { value: null; missing: InsightMissing };
+
+export interface InsightMonthRow {
+  month: string;
+  essentialCents: number;
+  lumpyCents: number;
+  discretionaryCents: number;
+  debtPaymentsCents: number;
+}
+
+export interface InsightAverage {
+  incomeCents: number;
+  spendingCents: number;
+  surplusCents: number;
+  savingsRateBp: number;
+  housingRatioBp: number;
+  debtPaymentRatioBp: number;
+  fixedCostRatioBp: number | null;
+  months: string[];
+}
+
+export interface InsightIrregularIncome {
+  lowCents: number;
+  midCents: number;
+  highCents: number;
+  months: string[];
+}
+
+export interface InsightEmergencyFund {
+  currentCents: number;
+  /** Exactly one of these two is null. */
+  monthsCoveredTimes100: number | null;
+  monthsMissing: InsightMissing | null;
+}
+
+export interface InsightCardInterest {
+  accountId: string;
+  /** Exactly one of these two is null. */
+  interestCents: number | null;
+  missing: InsightMissing | null;
+  months: string[];
+}
+
+export interface InsightRecurringDeposit {
+  /** null when Plaid gave the deposit neither a merchant name nor a description. */
+  name: string | null;
+  frequency: RecurringFrequency;
+  /** Positive; null when the amount is not known in US dollars. */
+  amountCents: number | null;
+}
+
+export interface InsightLeftOut {
+  transfers: { count: number; cents: number };
+  cardPayments: { count: number; cents: number };
+  refundsCents: number;
+}
+
+/** The insights a summary carries (SUMMARY_INSIGHTS_FIELDS). */
+export interface RouteInsights {
+  monthlyFlow: {
+    months: InsightSection<InsightMonthRow[]>;
+    average: InsightSection<InsightAverage>;
+    regularIncome: InsightSection<{ monthlyCents: number }>;
+    irregularIncome: InsightSection<InsightIrregularIncome>;
+  };
+  emergencyFund: InsightSection<InsightEmergencyFund>;
+  cardInterest: InsightSection<InsightCardInterest[]>;
+  recurringDeposits: InsightSection<InsightRecurringDeposit[]>;
+  leftOut: InsightSection<InsightLeftOut>;
+}
+
 /** Body of a successful POST /api/finance/summary. */
 export interface FinanceSummaryResponse {
   success: true;
-  connections: BankConnectionStatus[];
+  connections: SummaryConnection[];
   accounts: DisplayAccount[];
   /**
    * The transactions dated inside the cash-flow period (the screens'
@@ -170,11 +273,19 @@ export interface FinanceSummaryResponse {
    */
   transactions?: DisplayTransaction[];
   /**
-   * null when no connection could be read. Exactly the fields the screens
-   * read (SCREEN_SUMMARY_FIELDS), picked from the engine's answer plus the
-   * app's credit utilization; nothing else the engine returns is sent.
+   * null when no connection could be read. Exactly the fields
+   * SCREEN_SUMMARY_FIELDS lists, picked from the engine's answer plus the
+   * app's credit utilization, and the next step the engine picked
+   * (SUMMARY_NEXT_ACTION_FIELDS); nothing else the engine returns is sent.
+   * Some listed fields are sent before any screen reads them.
    */
-  summary: ScreenSummary | null;
+  summary: RouteSummary | null;
+  /**
+   * null when `summary` is null, or when the insights could not be built at
+   * all. Otherwise exactly the fields of SUMMARY_INSIGHTS_FIELDS, read from
+   * the same engine answer as the summary.
+   */
+  insights: RouteInsights | null;
 }
 
 // ---- dependencies -------------------------------------------------------------
@@ -249,7 +360,7 @@ export interface BankReadRequest {
 export interface BankReadOptions {
   itemStatus?: boolean;
   signal?: AbortSignal;
-  logOrigin?: "chat";
+  logOrigin?: "chat" | "chat-shared" | "household-shared";
 }
 
 function originSuffix(opts: BankReadOptions): string {
@@ -258,11 +369,16 @@ function originSuffix(opts: BankReadOptions): string {
 
 // ---- dates --------------------------------------------------------------------
 
+/**
+ * The time zone "today" was taken in: none when it is the UTC date, else the
+ * zone's name as the platform resolved it (never the value the client sent).
+ */
+export type TodayBasis =
+  | { dateBasis: Extract<DateBasis, "utc">; timeZone: null }
+  | { dateBasis: Extract<DateBasis, "user_time_zone">; timeZone: string };
+
 /** What the request said about the user's calendar, as far as it could be used. */
-export interface UserToday {
-  today: string;
-  dateBasis: DateBasis;
-}
+export type UserToday = { today: string } & TodayBasis;
 
 // Characters an IANA zone name (or Etc/GMT±n) can contain. Anything else is
 // refused before the platform sees it.
@@ -270,7 +386,7 @@ const TIME_ZONE_PATTERN = /^[A-Za-z0-9_+\-/]+$/;
 const TIME_ZONE_MAX_LENGTH = 64;
 
 function utcToday(now: Date): UserToday {
-  return { today: now.toISOString().slice(0, 10), dateBasis: "utc" };
+  return { today: now.toISOString().slice(0, 10), dateBasis: "utc", timeZone: null };
 }
 
 /**
@@ -283,8 +399,10 @@ function utcToday(now: Date): UserToday {
  * valid aliases would be refused. An accepted value is normalized through
  * resolvedOptions(), and the date is taken in the normalized zone.
  *
- * Anything else falls back to the UTC date with dateBasis "utc". The value is
- * never returned, logged or stored.
+ * Anything else falls back to the UTC date with dateBasis "utc". The value the
+ * client sent is never returned, logged or stored. The normalized zone is
+ * returned for one use only: writing the instants of the engine's input in
+ * that zone (toPackageInput). It is not logged, sent or stored either.
  */
 export function resolveToday(raw: unknown, now: Date): UserToday {
   if (
@@ -313,7 +431,7 @@ export function resolveToday(raw: unknown, now: Date): UserToday {
     }
     const today = `${year}-${month}-${day}`;
     if (!isIsoDate(today)) return utcToday(now);
-    return { today, dateBasis: "user_time_zone" };
+    return { today, dateBasis: "user_time_zone", timeZone: zone };
   } catch {
     return utcToday(now);
   }
@@ -569,6 +687,9 @@ function stringsOnly(value: unknown): string[] {
   return out;
 }
 
+/** The label a stream gets when Plaid sends neither a merchant name nor a description. */
+export const UNNAMED_STREAM_LABEL = "Recurring charge";
+
 /**
  * A stream (outflow or inflow) as Plaid reported it. One gap is filled: when neither
  * amount names a currency of any kind, the stream takes the currency of its
@@ -588,7 +709,7 @@ export function mapStream(
   return {
     // Checked, not repaired, by the engine contract below (streamFieldFault).
     streamId: stream.stream_id,
-    label: textOrNull(stream.merchant_name) ?? textOrNull(stream.description) ?? "Recurring charge",
+    label: textOrNull(stream.merchant_name) ?? textOrNull(stream.description) ?? UNNAMED_STREAM_LABEL,
     frequency: oneOf(stream.frequency, FREQUENCIES) ?? "UNKNOWN",
     averageAmountCents: centsOrNull(avg.amount),
     lastAmountCents: centsOrNull(last.amount),
@@ -1051,6 +1172,83 @@ export function isEngineInstant(value: unknown): value is string {
   return true;
 }
 
+/** Reads the calendar date and clock time of an instant in one time zone. */
+type ZoneClock = (epochMs: number) => Record<string, string>;
+
+function zoneClock(timeZone: string): ZoneClock {
+  const format = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  return (epochMs) => {
+    const out: Record<string, string> = {};
+    const parts = format.formatToParts(new Date(epochMs));
+    for (let i = 0; i < parts.length; i++) out[parts[i].type] = parts[i].value;
+    return out;
+  };
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function instantWithClock(value: string, clock: ZoneClock): string | null {
+  if (!isEngineInstant(value)) return null;
+  const m = ENGINE_INSTANT.exec(value) as RegExpExecArray;
+  const [year, month, day] = m[1].split("-").map(Number);
+  const zone = m[6];
+  const offsetMinutes =
+    zone === "Z"
+      ? 0
+      : (zone[0] === "-" ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4, 6)));
+  // Whole seconds of the instant; the fraction is carried over as written.
+  const epochMs =
+    Date.UTC(year, month - 1, day, Number(m[2]), Number(m[3]), Number(m[4])) - offsetMinutes * 60000;
+  const p = clock(epochMs);
+  const localMs = Date.UTC(
+    Number(p.year),
+    Number(p.month) - 1,
+    Number(p.day),
+    Number(p.hour),
+    Number(p.minute),
+    Number(p.second)
+  );
+  const shift = (localMs - epochMs) / 60000;
+  if (!Number.isInteger(shift) || Math.abs(shift) >= 24 * 60) return null;
+  const abs = Math.abs(shift);
+  const written =
+    `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}${m[5] ?? ""}` +
+    `${shift < 0 ? "-" : "+"}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+  return isEngineInstant(written) ? written : null;
+}
+
+/**
+ * The same instant written in `timeZone`: that zone's calendar date and clock
+ * time at the instant, the fraction of a second exactly as written, and the
+ * zone's offset at that instant (not today's, so a value from the other side
+ * of a daylight saving change keeps its own date). The engine reads the date
+ * of an instant from its text, so this makes that date the user's.
+ *
+ * Null when the value is not an instant the engine accepts, when the zone is
+ * one the platform refuses, or when the result would not be one the engine
+ * accepts (a date past the last it takes, say).
+ */
+export function instantInZone(value: string, timeZone: string): string | null {
+  let clock: ZoneClock;
+  try {
+    clock = zoneClock(timeZone);
+  } catch {
+    return null;
+  }
+  return instantWithClock(value, clock);
+}
+
 function nullableCents(value: number | null): number | null {
   return value === null || isCents(value) ? value : null;
 }
@@ -1254,7 +1452,10 @@ export function applyEngineContract(connections: ContractConnection[]): {
 export interface BankRead {
   /** Per connection, for the screens: which bank, and whether it was read. */
   connections: BankConnectionStatus[];
-  /** Per connection, for the engine, in the same order. */
+  /**
+   * Per connection, for the engine, in the same order; the one built from the
+   * i-th row is keyed connectionKeyOf(i), which summaryConnections pairs by.
+   */
   engineConnections: EngineConnection[];
   accounts: ReadAccount[];
   transactions: ReadTransaction[];
@@ -1265,9 +1466,12 @@ export interface BankRead {
 /**
  * Reads every given connection and merges the results.
  *
- * `rows` are the caller's own active connections, read with the verified
- * token's user id; `userId` is that same id, used unmodified as the decrypt
- * AAD. All tokens are decrypted before the first Plaid call.
+ * `rows` are active connections of one person, every one of them a row
+ * stored under `userId`; `userId` is that person's id exactly as stored on
+ * the rows, used unmodified as the decrypt AAD. A caller reading its own
+ * connections passes the verified token's user id. Rows of two people are
+ * never passed in one call. All tokens are decrypted before the first Plaid
+ * call.
  *
  * When every row fails to decrypt, this throws the first row's error with
  * nothing sent: a fault shared by every row is the key's, and must not be
@@ -1396,6 +1600,45 @@ export async function readBankData(
 
 // ---- engine input and display -------------------------------------------------
 
+/**
+ * The read's connections as the finance summary sends them, in the same
+ * order: each status with the last update the engine was given for that
+ * connection. A connection that was not read carries null.
+ *
+ * The status at position i and the engine connection keyed
+ * connectionKeyOf(i) come from the same stored row (readBankData builds both
+ * from that row's read). The engine connection is found by that key, never by
+ * its own position, and a status with no engine connection of its key, or a
+ * read whose two lists differ in length, carries null: a value is never taken
+ * from another connection. Such a read is logged once, with counts only.
+ */
+export function summaryConnections(read: BankRead): SummaryConnection[] {
+  const byKey = new Map<string, EngineConnection>();
+  for (let i = 0; i < read.engineConnections.length; i++) {
+    byKey.set(read.engineConnections[i].connectionKey, read.engineConnections[i]);
+  }
+  const sameLength = read.connections.length === read.engineConnections.length;
+  let unpaired = 0;
+  const out = read.connections.map((status, i): SummaryConnection => {
+    const engine = sameLength ? byKey.get(connectionKeyOf(i)) : undefined;
+    if (engine === undefined) unpaired += 1;
+    return {
+      itemId: status.itemId,
+      institutionName: status.institutionName,
+      status: status.status,
+      lastSuccessfulUpdate:
+        status.status === "ok" && engine !== undefined ? engine.lastSuccessfulUpdate : null,
+    };
+  });
+  if (unpaired > 0) {
+    console.error(
+      `[finance-summary] last_update_unpaired=${unpaired} connections=${read.connections.length} ` +
+        `engine_connections=${read.engineConnections.length}`
+    );
+  }
+  return out;
+}
+
 export function toDisplayAccount(a: ReadAccount): DisplayAccount {
   return {
     accountId: a.accountId,
@@ -1450,15 +1693,52 @@ export function displayTransactions(read: BankRead, window: BankWindow): Display
   return out;
 }
 
-/** The request-wide dates an engine input is built from, all from one `today`. */
-export interface EngineInputDates {
+/**
+ * The request-wide dates an engine input is built from, all from one `today`,
+ * and the zone it was taken in (TodayBasis), which the instants of the input
+ * are written in.
+ */
+export type EngineInputDates = {
   nowIso: string;
   today: string;
-  dateBasis: DateBasis;
   /** The window the transactions were read over. */
   readWindow: BankWindow;
   /** The cash-flow period, inside readWindow. */
   period: BankWindow;
+} & TodayBasis;
+
+/**
+ * Writes each instant of the engine input in the zone `today` was taken in
+ * (instantInZone), so the date the engine reads from an instant is on the
+ * same calendar as `today`. With today taken in UTC the instants are given as
+ * the bank wrote them. A value that cannot be written in the zone is given as
+ * null, and the number of them is logged as one line with no value in it.
+ */
+function engineInstantWriter(dates: EngineInputDates): {
+  write: (value: string | null) => string | null;
+  finish: () => void;
+} {
+  if (dates.dateBasis !== "user_time_zone" || typeof dates.timeZone !== "string") {
+    return { write: (value) => value, finish: () => {} };
+  }
+  let clock: ZoneClock | null;
+  try {
+    clock = zoneClock(dates.timeZone);
+  } catch {
+    clock = null;
+  }
+  let nulled = 0;
+  return {
+    write: (value) => {
+      if (value === null) return null;
+      const written = clock === null ? null : instantWithClock(value, clock);
+      if (written === null) nulled += 1;
+      return written;
+    },
+    finish: () => {
+      if (nulled > 0) console.warn(`[finance-engine] instant_rewrite_nulled=${nulled}`);
+    },
+  };
 }
 
 // ---- the cash-flow engine package ---------------------------------------------
@@ -1479,8 +1759,14 @@ export const ENGINE_PROFILE: UserProfile = {};
  */
 export const SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY: "hide" | "show" = "hide";
 
-/** The read as the engine package takes it: only the fields its contract names. */
+/**
+ * The read as the engine package takes it: only the fields its contract
+ * names, with each account's balanceAsOf and each connection's
+ * lastSuccessfulUpdate written in the zone today was taken in
+ * (engineInstantWriter). The read itself is not changed.
+ */
 export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput {
+  const instants = engineInstantWriter(dates);
   const stream = (s: EngineRecurringStream) => ({
     streamId: s.streamId,
     label: s.label,
@@ -1497,7 +1783,7 @@ export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput
     pfcDetailed: s.pfcDetailed,
     transactionIds: s.transactionIds.slice(),
   });
-  return {
+  const input: CfInput = {
     schemaVersion: ENGINE_INPUT_SCHEMA_VERSION,
     now: dates.nowIso,
     today: dates.today,
@@ -1513,14 +1799,14 @@ export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput
       availableCents: a.availableCents,
       limitCents: a.limitCents,
       currency: a.currency,
-      balanceAsOf: a.balanceAsOf,
+      balanceAsOf: instants.write(a.balanceAsOf),
       duplicateKey: a.duplicateKey,
       connectionKey: a.connectionKey,
     })),
     connections: read.engineConnections.map((c) => ({
       connectionKey: c.connectionKey,
       state: c.state,
-      lastSuccessfulUpdate: c.lastSuccessfulUpdate,
+      lastSuccessfulUpdate: instants.write(c.lastSuccessfulUpdate),
       recurringRead: c.recurringRead,
       transactionsTruncated: c.transactionsTruncated,
       earliestTransactionDate: c.earliestTransactionDate,
@@ -1550,6 +1836,8 @@ export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput
       incomeStreams: read.incomeStreams.map(stream),
     },
   };
+  instants.finish();
+  return input;
 }
 
 // Messages the engine refuses an input with, as fixed codes. Some messages
@@ -1621,7 +1909,10 @@ export class EngineContractBreach extends Error {
   }
 }
 
-/** The engine's answer lacked a field the screens read, or had it with the wrong type. */
+/**
+ * The engine's answer lacked a field ENGINE_SUMMARY_FIELDS lists, or had it
+ * with the wrong type, whether or not a screen reads that field yet.
+ */
 export class EngineOutputUnexpected extends Error {
   constructor(what: string) {
     super("engine output unexpected: " + what);
@@ -1631,13 +1922,64 @@ export class EngineOutputUnexpected extends Error {
 
 type Holds<T extends true> = T;
 /**
- * Compile-time only: every field the screens read from the engine is in the
- * package's declared result, with a type the field list accepts. A field the
- * package renames or retypes fails here. The runtime check (pickFields) still
+ * Compile-time only: every field ENGINE_SUMMARY_FIELDS lists, read by a screen
+ * or not, is in the package's declared result, with a type the field list
+ * accepts. A field the package renames or retypes fails here. The runtime check (pickFields) still
  * runs: the declaration is not a guarantee about what the code returns.
  */
 export type EngineResultSatisfiesScreenFields = Holds<
   [CfResult] extends [FieldsOf<typeof ENGINE_SUMMARY_FIELDS>] ? true : false
+>;
+
+/**
+ * Compile-time only: the parts of the engine's advice nextActionOf reads are
+ * in the package's declared result, and every kind and reason it declares is
+ * one the screens have a field value for. A kind or reason the package adds
+ * fails here.
+ */
+export type EngineAdviceSatisfiesNextAction = Holds<
+  [CfResult["advice"]] extends [
+    {
+      pick: string | null;
+      reason: ScreenNextAction["reason"];
+      candidates: {
+        id: string;
+        kind: (typeof NEXT_ACTION_KINDS)[number];
+        amountCents: number | null;
+        suppressed: string | null;
+      }[];
+    },
+  ]
+    ? true
+    : false
+>;
+
+/**
+ * Compile-time only: the package's declared result is not `any`. Every check
+ * above holds trivially against `any`, so a result type that degrades to it
+ * (a broken declaration file, say) would pass them all; it fails here.
+ */
+export type EngineResultIsNotAny = Holds<IsAny<CfResult> extends true ? false : true>;
+
+/**
+ * Compile-time only: no part of the result fields the insights are read from
+ * is `any`, at any depth. The insights are read from the answer as unknown
+ * and checked at run time either way; this keeps the declared shapes they are
+ * written against meaningful.
+ */
+export type EngineInsightSourcesHaveNoAny = Holds<
+  NoAnyDeep<
+    Pick<
+      CfResult,
+      | "spendingMonthly"
+      | "monthlyFinances"
+      | "incomeMonthlyRegular"
+      | "incomeIrregular"
+      | "emergencyFund"
+      | "adviceInputs"
+      | "cashFlow"
+    >
+  >
 >;
 
 /** The one place the engine is called. Its answer is unknown until checked. */
@@ -1693,10 +2035,494 @@ export function cashBalanceCentsOf(answer: unknown): number | null {
 }
 
 /**
+ * The next step the engine picked, from its answer's `advice`: the reason,
+ * and the picked candidate's kind and amount. Nothing else about the
+ * candidates is read, and their ids, which can carry an account id, stay on
+ * the server.
+ *
+ * null when that cannot be read as one consistent pick:
+ *   - the advice is not an object, or its reason is not a known one;
+ *   - nothing is picked under a reason that says something was;
+ *   - the picked id names no candidate, or more than one;
+ *   - the picked candidate's kind is not a known one, its amount is neither
+ *     null nor a safe integer of cents, or it is marked as held back.
+ */
+export function nextActionOf(answer: unknown): ScreenNextAction | null {
+  if (answer === null || typeof answer !== "object") return null;
+  const advice = (answer as Record<string, unknown>).advice;
+  if (advice === null || typeof advice !== "object") return null;
+  const record = advice as Record<string, unknown>;
+  const reason = oneOf(record.reason, SUMMARY_NEXT_ACTION_FIELDS.reason.oneOf);
+  if (reason === null) return null;
+  if (record.pick === null) {
+    return reason === "nothing_to_do" || reason === "data_incomplete"
+      ? { reason, pick: null }
+      : null;
+  }
+  if (typeof record.pick !== "string" || !Array.isArray(record.candidates)) return null;
+  let picked: Record<string, unknown> | null = null;
+  for (let i = 0; i < record.candidates.length; i++) {
+    const candidate: unknown = record.candidates[i];
+    if (candidate === null || typeof candidate !== "object") return null;
+    if ((candidate as Record<string, unknown>).id !== record.pick) continue;
+    if (picked !== null) return null;
+    picked = candidate as Record<string, unknown>;
+  }
+  if (picked === null) return null;
+  const kind = oneOf(picked.kind, NEXT_ACTION_KINDS);
+  if (kind === null) return null;
+  if (picked.suppressed !== null) return null;
+  const amountCents = picked.amountCents;
+  if (!(amountCents === null || isCents(amountCents))) return null;
+  return { reason, pick: { kind, amountCents } };
+}
+
+// ---- insights -----------------------------------------------------------------
+
+/**
+ * Every reason the engine can give for leaving a value out: the reason codes
+ * the package declares, the reason its card interest entries carry, and
+ * "no_income", which the engine gives for its monthly averages. A package
+ * may declare one of the last two among its reason codes or not; the union
+ * is the same either way.
+ */
+type EngineReason = ReasonCode | NonNullable<CardInterest["reason"]> | "no_income";
+
+/**
+ * The engine's reasons for leaving a value out, folded into the app's three
+ * (InsightMissing). Keyed by every EngineReason, so a reason the package
+ * adds or drops fails to compile here. Reasons the insights never meet are
+ * folded into data_problem like any other. Read through foldEngineReason
+ * only.
+ */
+export const ENGINE_REASON_FOLD: Readonly<Record<EngineReason, InsightMissing>> = {
+  insufficient_history: "not_enough_history",
+  card_interest_history_short: "not_enough_history",
+  history_incomplete: "data_problem",
+  income_streams_unavailable: "data_problem",
+  income_amount_unknown: "data_problem",
+  null_balance: "data_problem",
+  non_usd_account: "data_problem",
+  no_regular_income_stream: "not_applicable",
+  no_income: "not_applicable",
+  no_essential_spending: "not_applicable",
+  no_savings_account: "not_applicable",
+  // Not read: the target is not part of the insights.
+  no_target: "data_problem",
+  connection_not_ok: "data_problem",
+  duplicate_account_collapsed: "data_problem",
+  insufficient_buffer_windows: "data_problem",
+  invalid_transactions: "data_problem",
+  no_cash_account: "data_problem",
+  no_income_cycle: "data_problem",
+  non_usd_present: "data_problem",
+  non_usd_transaction: "data_problem",
+  read_window_under_13_months: "data_problem",
+  recurring_amount_unknown: "data_problem",
+  recurring_empty_unknown: "data_problem",
+  recurring_frequency_unknown: "data_problem",
+  recurring_unavailable: "data_problem",
+  stale_balance: "data_problem",
+  transaction_outside_read_window: "data_problem",
+  transactions_truncated: "data_problem",
+  unclassified_category: "data_problem",
+  unknown_account_transaction: "data_problem",
+  unknown_connection: "data_problem",
+};
+
+/** An engine reason is written to the log only in this shape. */
+const LOGGED_REASON = /^[a-z_]{1,64}$/;
+
+/**
+ * The app's reason for an engine reason. Anything the table does not hold as
+ * its own key (an unknown string, a key every object inherits such as
+ * "constructor", or a value that is not a string) is data_problem, and is
+ * logged as one fixed line, `[finance-engine] reason=<code> unfolded`, where
+ * <code> is the reason when it is 1 to 64 lowercase letters or underscores,
+ * and `other` when it is anything else. The engine's reason is never passed
+ * on, and a reason the table holds is not logged.
+ */
+export function foldEngineReason(reason: unknown): InsightMissing {
+  if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(ENGINE_REASON_FOLD, reason)) {
+    return ENGINE_REASON_FOLD[reason as EngineReason];
+  }
+  const code = typeof reason === "string" && LOGGED_REASON.test(reason) ? reason : "other";
+  console.warn(`[finance-engine] reason=${code} unfolded`);
+  return "data_problem";
+}
+
+/**
+ * Whether the engine would count a deposit stream as income, by the same
+ * rule it applies to regular income: the stream is left out only when both
+ * of its categories are given and the detailed one sits under a primary
+ * category other than INCOME in the engine's own category table (read
+ * through the package's pfcPrimaryOf), or when it names an account the
+ * engine kept whose type is not depository. A detailed category the table
+ * does not hold, or an account the engine was not given, does not leave it
+ * out. `keptAccountTypes` is the read's accounts less those the engine left
+ * out as copies.
+ */
+export function isIncomeLikeStream(
+  stream: EngineRecurringStream,
+  keptAccountTypes: ReadonlyMap<string, EngineAccount["type"]>
+): boolean {
+  if (stream.pfcPrimary !== null && stream.pfcDetailed !== null) {
+    const primary = pfcPrimaryOf(stream.pfcDetailed);
+    if (primary !== null && primary !== "INCOME") return false;
+  }
+  const type = stream.accountId === null ? undefined : keptAccountTypes.get(stream.accountId);
+  return !(type !== undefined && type !== "depository");
+}
+
+/** What reading one section of the engine's answer gave. */
+type SectionRead<T> = { ok: true; section: InsightSection<T> } | { ok: false };
+
+function present<T>(value: T): SectionRead<T> {
+  return { ok: true, section: { value, missing: null } };
+}
+
+function absent<T>(missing: InsightMissing): SectionRead<T> {
+  return { ok: true, section: { value: null, missing } };
+}
+
+const UNREADABLE: { ok: false } = { ok: false };
+
+function recordOf(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function centsOf(value: unknown): number | null {
+  return isCents(value) ? (value as number) : null;
+}
+
+function monthsOf(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: string[] = [];
+  for (let i = 0; i < value.length; i++) {
+    if (typeof value[i] !== "string") return null;
+    out.push(value[i]);
+  }
+  return out;
+}
+
+/**
+ * One of the engine's indicators: its value when available, its folded
+ * reason when not, or unreadable when it is neither.
+ */
+function indicator<T>(raw: unknown, read: (value: unknown) => T | null): SectionRead<T> {
+  const record = recordOf(raw);
+  if (record === null) return UNREADABLE;
+  if (record.status === "unavailable") return absent(foldEngineReason(record.reason));
+  if (record.status !== "available") return UNREADABLE;
+  const value = read(record.value);
+  return value === null ? UNREADABLE : present(value);
+}
+
+function monthRowsOf(value: unknown): InsightMonthRow[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: InsightMonthRow[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const r = recordOf(value[i]);
+    if (r === null || typeof r.month !== "string") return null;
+    const essentialCents = centsOf(r.essential);
+    const lumpyCents = centsOf(r.lumpy);
+    const discretionaryCents = centsOf(r.discretionary);
+    const debtPaymentsCents = centsOf(r.debtPayments);
+    if (
+      essentialCents === null ||
+      lumpyCents === null ||
+      discretionaryCents === null ||
+      debtPaymentsCents === null
+    ) {
+      return null;
+    }
+    rows.push({ month: r.month, essentialCents, lumpyCents, discretionaryCents, debtPaymentsCents });
+  }
+  return rows;
+}
+
+function averageOf(value: unknown): InsightAverage | null {
+  const r = recordOf(value);
+  if (r === null) return null;
+  const incomeCents = centsOf(r.incomeCents);
+  const spendingCents = centsOf(r.spendingCents);
+  const surplusCents = centsOf(r.surplusCents);
+  const savingsRateBp = centsOf(r.savingsRateBp);
+  const housingRatioBp = centsOf(r.housingRatioBp);
+  const debtPaymentRatioBp = centsOf(r.debtPaymentRatioBp);
+  const months = monthsOf(r.months);
+  if (
+    incomeCents === null ||
+    spendingCents === null ||
+    surplusCents === null ||
+    savingsRateBp === null ||
+    housingRatioBp === null ||
+    debtPaymentRatioBp === null ||
+    months === null
+  ) {
+    return null;
+  }
+  if (!(r.fixedCostRatioBp === null || isCents(r.fixedCostRatioBp))) return null;
+  return {
+    incomeCents,
+    spendingCents,
+    surplusCents,
+    savingsRateBp,
+    housingRatioBp,
+    debtPaymentRatioBp,
+    fixedCostRatioBp: r.fixedCostRatioBp as number | null,
+    months,
+  };
+}
+
+function regularIncomeOf(value: unknown): { monthlyCents: number } | null {
+  const monthlyCents = centsOf(value);
+  return monthlyCents === null ? null : { monthlyCents };
+}
+
+function irregularIncomeOf(value: unknown): InsightIrregularIncome | null {
+  const r = recordOf(value);
+  if (r === null) return null;
+  const lowCents = centsOf(r.p25);
+  const midCents = centsOf(r.median);
+  const highCents = centsOf(r.p75);
+  const months = monthsOf(r.months);
+  if (lowCents === null || midCents === null || highCents === null || months === null) return null;
+  return { lowCents, midCents, highCents, months };
+}
+
+/** Reasons the engine gives for a savings balance it could not express in months. */
+const MONTHS_COVERED_REASONS: ReadonlyArray<string> = [
+  "history_incomplete",
+  "insufficient_history",
+  "no_essential_spending",
+];
+
+/** The engine's reason for finding no savings account among the accounts it was given. */
+const NO_SAVINGS_ACCOUNT = "no_savings_account";
+
+/**
+ * The emergency fund. With no savings account among the banks read it is not
+ * applicable rather than a balance of 0; insightsOf makes it a data problem
+ * when a bank was not read. When the balance is known but the months it
+ * covers are not, the reason is read from the indicator's own issues.
+ */
+function emergencyFundOf(raw: unknown): SectionRead<InsightEmergencyFund> {
+  const record = recordOf(raw);
+  if (record === null) return UNREADABLE;
+  if (record.status === "unavailable") return absent(foldEngineReason(record.reason));
+  if (record.status !== "available") return UNREADABLE;
+  const issues = record.dataIssues;
+  if (!Array.isArray(issues)) return UNREADABLE;
+  const reasons: string[] = [];
+  for (let i = 0; i < issues.length; i++) {
+    const issue = recordOf(issues[i]);
+    if (issue === null || typeof issue.reason !== "string") return UNREADABLE;
+    reasons.push(issue.reason);
+  }
+  if (reasons.indexOf(NO_SAVINGS_ACCOUNT) >= 0) return absent("not_applicable");
+  const value = recordOf(record.value);
+  if (value === null) return UNREADABLE;
+  const currentCents = centsOf(value.currentCents);
+  if (currentCents === null) return UNREADABLE;
+  if (value.monthsTimes100 !== null) {
+    const monthsCoveredTimes100 = centsOf(value.monthsTimes100);
+    if (monthsCoveredTimes100 === null) return UNREADABLE;
+    return present({ currentCents, monthsCoveredTimes100, monthsMissing: null });
+  }
+  let monthsMissing: InsightMissing = "data_problem";
+  for (let i = 0; i < reasons.length; i++) {
+    if (MONTHS_COVERED_REASONS.indexOf(reasons[i]) >= 0) {
+      monthsMissing = foldEngineReason(reasons[i]);
+      break;
+    }
+  }
+  return present({ currentCents, monthsCoveredTimes100: null, monthsMissing });
+}
+
+/**
+ * The interest on each card the engine was given. With no card at all it is
+ * not applicable, rather than an empty list; insightsOf makes it a data
+ * problem when a bank was not read, since a card may sit on that bank.
+ */
+function cardInterestOf(raw: unknown): SectionRead<InsightCardInterest[]> {
+  const inputs = recordOf(raw);
+  if (inputs === null || !Array.isArray(inputs.cardInterest)) return UNREADABLE;
+  if (inputs.cardInterest.length === 0) return absent("not_applicable");
+  const cards: InsightCardInterest[] = [];
+  for (let i = 0; i < inputs.cardInterest.length; i++) {
+    const c = recordOf(inputs.cardInterest[i]);
+    if (c === null || typeof c.accountId !== "string") return UNREADABLE;
+    const months = monthsOf(c.months);
+    if (months === null) return UNREADABLE;
+    if (c.interestCents === null) {
+      cards.push({ accountId: c.accountId, interestCents: null, missing: foldEngineReason(c.reason), months });
+      continue;
+    }
+    const interestCents = centsOf(c.interestCents);
+    if (interestCents === null) return UNREADABLE;
+    cards.push({ accountId: c.accountId, interestCents, missing: null, months });
+  }
+  return present(cards);
+}
+
+/** The deposit's amount as the engine reads it: average, else last, in US dollars only. */
+function depositAmountCents(s: EngineRecurringStream): number | null {
+  if (s.currency !== ENGINE_CURRENCY) return null;
+  if (s.averageAmountCents !== null) return Math.abs(s.averageAmountCents);
+  if (s.lastAmountCents !== null) return Math.abs(s.lastAmountCents);
+  return null;
+}
+
+/**
+ * The read's recurring deposits the engine counts toward regular income:
+ * those not on an account the engine left out as a copy that are mature,
+ * active, of a known frequency, and counted as income by the engine's rule
+ * (isIncomeLikeStream). Data problem when any connection's recurring read was
+ * not answered; not applicable when none is left. No stream or account id is
+ * sent.
+ */
+function recurringDepositsOf(
+  read: BankRead,
+  collapsed: Set<string> | null
+): SectionRead<InsightRecurringDeposit[]> {
+  if (collapsed === null) return UNREADABLE;
+  if (!read.engineConnections.every(recurringWasAnswered)) return absent("data_problem");
+  const keptAccountTypes = new Map<string, EngineAccount["type"]>();
+  for (let i = 0; i < read.accounts.length; i++) {
+    const a = read.accounts[i];
+    if (!collapsed.has(a.accountId)) keptAccountTypes.set(a.accountId, a.type);
+  }
+  const deposits: InsightRecurringDeposit[] = [];
+  for (let i = 0; i < read.incomeStreams.length; i++) {
+    const s = read.incomeStreams[i];
+    if (s.accountId !== null && collapsed.has(s.accountId)) continue;
+    if (s.status !== "MATURE" || !s.isActive || s.frequency === "UNKNOWN") continue;
+    if (!isIncomeLikeStream(s, keptAccountTypes)) continue;
+    deposits.push({
+      name: s.label === UNNAMED_STREAM_LABEL ? null : s.label,
+      frequency: s.frequency,
+      amountCents: depositAmountCents(s),
+    });
+  }
+  return deposits.length === 0 ? absent("not_applicable") : present(deposits);
+}
+
+function countCentsOf(value: unknown): { count: number; cents: number } | null {
+  const r = recordOf(value);
+  if (r === null) return null;
+  const count = centsOf(r.count);
+  const cents = centsOf(r.cents);
+  return count === null || cents === null ? null : { count, cents };
+}
+
+/** What the display window's cash flow leaves out, from the engine's own counts. */
+function leftOutOf(raw: unknown): SectionRead<InsightLeftOut> {
+  const flow = recordOf(raw);
+  if (flow === null) return UNREADABLE;
+  const excluded = recordOf(flow.excluded);
+  if (excluded === null) return UNREADABLE;
+  const transfers = countCentsOf(excluded.betweenAccounts);
+  const cardPayments = countCentsOf(excluded.cardPayments);
+  const refundsCents = centsOf(flow.refundsCents);
+  if (transfers === null || cardPayments === null || refundsCents === null) return UNREADABLE;
+  return present({ transfers, cardPayments, refundsCents });
+}
+
+/**
+ * The insights of one engine answer over `read`, read from the answer as
+ * unknown. A section that cannot be read is sent as a data problem and logged
+ * as one fixed line naming the section, with no value, reason or id in it;
+ * the other sections, and the figures, are not affected. When a connection
+ * of the read was not read (everyConnectionRead, the test the summary's cash
+ * total is held back on), every section is sent as a data problem, value or
+ * reason alike: that connection adds nothing to the engine's input, so a
+ * value would be that of the remaining banks only, and a reason such as no
+ * savings account may not hold for the bank not read. null only when the
+ * whole does not fit its field list, logged as the fixed line
+ * `[finance-engine] insights=unreadable cause=shape`.
+ */
+export function insightsOf(answer: unknown, read: BankRead): RouteInsights | null {
+  const root = recordOf(answer) ?? {};
+  const everyRead = everyConnectionRead(read.connections);
+  const sectionOf = <T>(name: string, got: SectionRead<T>): InsightSection<T> => {
+    if (!got.ok) {
+      console.warn(`[finance-engine] insight=${name} unreadable`);
+      return { value: null, missing: "data_problem" };
+    }
+    return everyRead ? got.section : { value: null, missing: "data_problem" };
+  };
+  const insights: RouteInsights = {
+    monthlyFlow: {
+      months: sectionOf("monthlyFlow.months", indicator(root.spendingMonthly, monthRowsOf)),
+      average: sectionOf("monthlyFlow.average", indicator(root.monthlyFinances, averageOf)),
+      regularIncome: sectionOf(
+        "monthlyFlow.regularIncome",
+        indicator(root.incomeMonthlyRegular, regularIncomeOf)
+      ),
+      irregularIncome: sectionOf(
+        "monthlyFlow.irregularIncome",
+        indicator(root.incomeIrregular, irregularIncomeOf)
+      ),
+    },
+    emergencyFund: sectionOf("emergencyFund", emergencyFundOf(root.emergencyFund)),
+    cardInterest: sectionOf("cardInterest", cardInterestOf(root.adviceInputs)),
+    recurringDeposits: sectionOf(
+      "recurringDeposits",
+      recurringDepositsOf(read, collapsedAccountIds(answer))
+    ),
+    leftOut: sectionOf("leftOut", leftOutOf(root.cashFlow)),
+  };
+  // Picked once more, as a whole, so nothing beyond the listed fields is sent.
+  const checked = pickFields(SUMMARY_INSIGHTS_FIELDS, insights);
+  if (!checked.ok) {
+    console.warn("[finance-engine] insights=unreadable cause=shape");
+    return null;
+  }
+  return checked.value as RouteInsights;
+}
+
+/**
  * The engine's reason for holding safe-to-spend back when it was given no
  * outflow stream at all.
  */
 export const RECURRING_EMPTY_REASON = "recurring_empty_unknown";
+
+/** Characters a held-back reason may carry into the log; anything else is removed. */
+const HIDDEN_REASON_STRIP = /[^a-z0-9_]/g;
+const HIDDEN_REASON_MAX_LENGTH = 64;
+
+function hiddenReasonCode(reason: unknown): string {
+  if (typeof reason !== "string") return "other";
+  const code = reason.replace(HIDDEN_REASON_STRIP, "").slice(0, HIDDEN_REASON_MAX_LENGTH);
+  return code === "" ? "other" : code;
+}
+
+/**
+ * The log line for a safe-to-spend figure held back from the screens, or null
+ * when it is not held back. The first that applies names the reason:
+ *   - the engine did not compute the figure: the engine's reason, with every
+ *     character outside [a-z0-9_] removed and cut to 64 characters ("other"
+ *     when it is not a string or nothing is left);
+ *   - the engine computed it but says it may not be shown: engine_not_showable;
+ *   - the app holds it back itself (`appHidden`): app_recurring_all_empty.
+ * A bank that was not read is not a reason here: the screens say so from the
+ * connection statuses. No amount, id or other value of the user is written.
+ */
+export function safeToSpendHiddenLogLine(
+  safeToSpend: { status: unknown; reason: unknown },
+  engineShowable: boolean,
+  appHidden: boolean
+): string | null {
+  let code: string;
+  if (safeToSpend.status !== "computed") code = hiddenReasonCode(safeToSpend.reason);
+  else if (!engineShowable) code = "engine_not_showable";
+  else if (appHidden) code = "app_recurring_all_empty";
+  else return null;
+  return `[finance-engine] safe_to_spend=hidden reason=${code}`;
+}
 
 /** Every connection answered its recurring read, and none returned a stream. */
 export function recurringAllEmpty(connections: EngineConnection[]): boolean {
@@ -1705,8 +2531,8 @@ export function recurringAllEmpty(connections: EngineConnection[]): boolean {
 
 /**
  * Every connection of the read was read. The same test the screens use to
- * name the banks their figures leave out (banksNotRead), so a total passed on
- * under it is never one the screens also call incomplete.
+ * name the banks their figures leave out (banksNotRead), so a total or an
+ * insight passed on under it is never one the screens also call incomplete.
  */
 export function everyConnectionRead(connections: BankConnectionStatus[]): boolean {
   return banksNotRead(connections).length === 0;
@@ -1714,8 +2540,9 @@ export function everyConnectionRead(connections: BankConnectionStatus[]): boolea
 
 /**
  * Runs the engine package over a read and returns the summary the screens
- * receive: the fields they read, picked from the engine's answer, with three
- * decisions of the app's own on top:
+ * receive: the fields SCREEN_SUMMARY_FIELDS lists (some of which no screen
+ * reads yet), picked from the engine's answer, with three decisions of the
+ * app's own on top:
  *   - recurring charges are unknown (null, no items) when every connection's
  *     recurring read was empty, and safe-to-spend follows
  *     SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY;
@@ -1729,11 +2556,63 @@ export function everyConnectionRead(connections: BankConnectionStatus[]): boolea
  *     the total would be the cash of the remaining banks only. The engine's
  *     reason alone does not rule that out: it follows the recurring reads it
  *     is given, not whether each connection was read.
+ * The next step the engine picked (nextActionOf) is added beside them. One
+ * that cannot be read is sent as null and logged as a fixed line with no
+ * value in it; it never fails the figures.
  * Throws EngineContractBreach when the engine refuses the input, and
- * EngineOutputUnexpected when its answer lacks a field the screens read.
+ * EngineOutputUnexpected when its answer lacks a field ENGINE_SUMMARY_FIELDS
+ * lists.
  */
-export function runCashFlowEngine(read: BankRead, dates: EngineInputDates): ScreenSummary {
+export function runCashFlowEngine(read: BankRead, dates: EngineInputDates): RouteSummary {
+  return runCashFlowEngineWithInsights(read, dates).summary;
+}
+
+/**
+ * Runs the engine package once over a read and returns both the summary
+ * (exactly as runCashFlowEngine returns it) and the insights of the same
+ * answer (insightsOf). The insights never fail the summary: when building
+ * them throws they are null, logged as the fixed line
+ * `[finance-engine] insights=unreadable cause=threw error=<name>`
+ * (loggedErrorName); no message, stack or value of the error is logged.
+ * Throws as runCashFlowEngine does.
+ */
+export function runCashFlowEngineWithInsights(
+  read: BankRead,
+  dates: EngineInputDates
+): { summary: RouteSummary; insights: RouteInsights | null } {
   const answer = callEngine(toPackageInput(read, dates));
+  const summary = summaryOf(answer, read);
+  let insights: RouteInsights | null;
+  try {
+    insights = insightsOf(answer, read);
+  } catch (error: unknown) {
+    console.warn(`[finance-engine] insights=unreadable cause=threw error=${loggedErrorName(error)}`);
+    insights = null;
+  }
+  return { summary, insights };
+}
+
+/** An error's name is written to the log only in this shape. */
+const LOGGED_ERROR_NAME = /^[A-Za-z]{1,40}$/;
+
+/**
+ * The `name` of a thrown object when it is 1 to 40 ASCII letters, else
+ * "other". Nothing else of the error is read, and a name that cannot be read
+ * is "other".
+ */
+export function loggedErrorName(error: unknown): string {
+  if (error === null || typeof error !== "object") return "other";
+  let name: unknown;
+  try {
+    name = (error as { name?: unknown }).name;
+  } catch {
+    return "other";
+  }
+  return typeof name === "string" && LOGGED_ERROR_NAME.test(name) ? name : "other";
+}
+
+/** The summary of one engine answer over `read` (see runCashFlowEngine). */
+function summaryOf(answer: unknown, read: BankRead): RouteSummary {
   const picked = pickFields(ENGINE_SUMMARY_FIELDS, answer);
   if (!picked.ok) throw new EngineOutputUnexpected("summary fields");
   const collapsed = collapsedAccountIds(answer);
@@ -1760,11 +2639,16 @@ export function runCashFlowEngine(read: BankRead, dates: EngineInputDates): Scre
     });
   }
 
+  const appHidden = allEmpty && SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY === "hide";
+  const hiddenLine = safeToSpendHiddenLogLine(
+    engine.safeToSpend,
+    engine.coverage.safeToSpendShowable,
+    appHidden
+  );
+
   const summary = {
     coverage: {
-      safeToSpendShowable:
-        engine.coverage.safeToSpendShowable &&
-        !(allEmpty && SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY === "hide"),
+      safeToSpendShowable: engine.coverage.safeToSpendShowable && !appHidden,
     },
     cashFlow: engine.cashFlow,
     safeToSpend: engine.safeToSpend,
@@ -1775,9 +2659,16 @@ export function runCashFlowEngine(read: BankRead, dates: EngineInputDates): Scre
         ? cashBalanceCentsOf(answer)
         : null,
   };
-  // Picked once more, as a whole, so the app's own parts carry nothing the
-  // screens do not read either.
+  // Picked once more, as a whole, so the app's own parts carry nothing
+  // SCREEN_SUMMARY_FIELDS does not list either. The list sends some fields no
+  // screen reads yet.
   const checked = pickFields(SCREEN_SUMMARY_FIELDS, summary);
   if (!checked.ok) throw new EngineOutputUnexpected("screen summary");
-  return checked.value as ScreenSummary;
+  // Written only for a summary that is sent.
+  if (hiddenLine !== null) console.info(hiddenLine);
+  // Picked by its own list, so only the listed fields of it are sent.
+  const next = pickFields({ orNull: SUMMARY_NEXT_ACTION_FIELDS }, nextActionOf(answer));
+  const nextAction = next.ok ? (next.value as ScreenNextAction | null) : null;
+  if (nextAction === null) console.warn("[finance-engine] next_action=unreadable");
+  return { ...(checked.value as ScreenSummary), nextAction };
 }

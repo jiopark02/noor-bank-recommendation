@@ -220,7 +220,7 @@ describe("the cash-flow engine package stays on the server", () => {
  * bundle. Display-only data it used to hold lives in client-safe modules.
  *
  * Mutation that turns this block red: a `"use client"` file imports a value
- * from "@/lib/plaid" again (for example `import { CATEGORY_ICONS } from
+ * from "@/lib/plaid" again (for example `import { plaidClient } from
  * "@/lib/plaid"`).
  *
  * Limits: the same as above — one import statement at a time, no re-exports.

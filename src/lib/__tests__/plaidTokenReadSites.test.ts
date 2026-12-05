@@ -92,6 +92,11 @@ const NON_CONSUMING_SITES: Record<string, string> = {
   // decrypts each one through liveAdapterDeps before any Plaid call.
   "lib/plaidChatState.ts":
     "selects the column; readBankData decrypts it through liveAdapterDeps",
+  // Takes the column off the shared-connections function's rows and passes it
+  // on unchanged; the route's readBankData decrypts it through liveAdapterDeps,
+  // with the row owner's id.
+  "lib/householdSharedAccountsStore.ts":
+    "reads the column off the shared-connections function's rows; readBankData decrypts it through liveAdapterDeps in the shared-accounts route and in the chat's shared state",
   // Holds a Plaid response field, never a stored value.
   "app/api/plaid/exchange-token/route.ts":
     "reads the token off the Plaid exchange response, before storage",
@@ -105,7 +110,10 @@ const NON_CONSUMING_SITES: Record<string, string> = {
   "lib/supabase-browser.ts": "Supabase session access_token, not Plaid",
   "app/auth/callback/page.tsx": "Supabase session access_token, not Plaid",
   "app/survey/page.tsx": "Supabase session access_token, not Plaid",
+  "app/forgot-password/page.tsx":
+    "Supabase recovery session access_token from verifyOtp, not Plaid",
   "lib/plaidConnectFlow.ts": "Supabase session access_token, not Plaid",
+  "lib/householdClient.ts": "Supabase session access_token, not Plaid",
 };
 
 function walk(dir: string, out: string[] = []): string[] {

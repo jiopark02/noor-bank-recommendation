@@ -1,70 +1,51 @@
 import { describe, it, expect, vi } from "vitest";
 import {
-  AuthApiError,
-  AuthRetryableFetchError,
-  AuthWeakPasswordError,
-} from "@supabase/supabase-js";
-import {
-  classifyCreateUserError,
-  createEmailAccount,
-  CONFIRMATION_REQUIRED_MESSAGE,
-  type EmailSignupDeps,
-  type EmailSignupInput,
-  type ProfileRow,
+  checkSignupRequest,
+  mailLogLevel,
+  runSignupStepOne,
+  SIGNUP_ACCEPTED_MESSAGE,
+  SIGNUP_PAUSED_MESSAGE,
+  type SignupMailDeps,
 } from "../emailSignup";
-import { DEFAULT_FIRST_NAME } from "../defaultFirstName";
-import { ACCOUNT_INCOMPLETE, INVALID_MONTHLY_AMOUNT } from "../signupCodes";
-import {
-  INVALID_MONTHLY_INCOME_MESSAGE,
-  INVALID_MONTHLY_SPENDING_MESSAGE,
-} from "../surveyMoney";
+import { validatePassword } from "../validation";
 
 /**
- * The email/password signup decision, executed with injected fakes. Auth
- * errors are real auth-js error instances, so the retryable check sees what
- * the admin API would return.
+ * The first step of an email signup, executed with injected fakes.
  *
- * Plan mutations (Gate 1) and the tests each one turns red:
- *   M1  createUser with email_confirm restored               -> C1
- *   M2  the confirmation email skipped after a failed survey -> F2
- *   M3  a rollback on the resignup path                      -> RS1
- *   M4  a rollback on a 23505                                -> RS5
- *   M5  the request's names on the resignup path             -> RS1
- *   M6  sending without a claim                              -> RS2
- *   M7  a failed lookup read as "no row"                     -> RS4
- *   M20 sending on an id mismatch                            -> RS7, RS8
- *   M21 sending when the 23505 re-read fails                 -> RS9
- *   M26 resignup: generateLink before the claim              -> RS2, RS3, RS1
- *   M27 new signup: the pre-claim (first) token sent         -> S1
- *   M28 new signup: the post-claim generateLink dropped      -> S1, G2, C1
- *   M29 race: the first token sent                           -> RS5
- *   M30 race: the request's names on the second call         -> RS5
- *   M31 resignup: the confirmed check removed                -> RS11
- *   M32 resignup: an Auth read error read as "no user"       -> RS13
- *   M46 resignup: a refusal after the claim answered as
- *       the full-success body                                -> RS16, RS6
- *   M47 race re-read log lines back to the old prefix        -> RS9, RS10
- *   M51 resignup: the Auth email's trim / lower-casing
- *       removed (either one alone)                           -> RS17
- *   M52 resignup: only a refusal that carries an error read
- *       as one (`if (outcome.kind === "link-refused" &&
- *       outcome.error)`), so an empty answer is the full-
- *       success body                                         -> RS18
+ * checkSignupRequest decides the answer before any lookup. runSignupStepOne
+ * is what the route runs after the answer has gone.
  *
  * The generateLink fake rotates its token on every call (rotatingLinks), as
  * the server does, so "the token sent" can be checked against the only token
  * that would still work.
  *
- * Earlier mutations kept from the createUser version:
- *   the rollback's returned error not read                   -> R1, R3, R5
- *   the retry removed / unbounded / every error retried      -> R2, R3, R4
- *   user_not_found / 404 not treated as already gone         -> R6, R7
- *   email lower-casing or trimming removed                   -> C1, S1
- *   the pause gate ignored / password check after it         -> G1, G2
- *   an email address or raw error object in a log line       -> L1, L2
- *   classification by message ahead of code, etc.            -> D1-D8
- *   input checks reordered or removed                        -> V1-V9
- *   the money check moved or its code lost                   -> M1-M5
+ * Mutations and the tests each one turns red:
+ *   the pause gate after the address check, or removed       -> G2, V1
+ *   the answer depending on anything but the format          -> A1
+ *   the request's password or names passed to the creation
+ *   or to generateLink                                        -> C1
+ *   a profile or survey row written                           -> S1 (no such dependency exists)
+ *   a token made before the claim                             -> S1, S3
+ *   (the mark travels in the creation call itself; its key and value are
+ *   the route adapter's: surveyRouteResignup RR4)
+ *   a refused creation still claimed, linked or mailed        -> CE1, CE2
+ *   "email_exists" retried through another lookup             -> CE1
+ *   a creation answer without an id carried on                -> CE3
+ *   a throwing creation escaping the run                      -> CE4
+ *   the id check on the token removed                         -> T2, RS7
+ *   a held or failed claim still making a token               -> S3, RS2, RS3
+ *   a failed lookup read as "none"                            -> RS4
+ *   the confirmed check removed (confirmed account re-linked) -> RS11
+ *   the account-exists email sent without a claim             -> RS11b
+ *   a user without the mark mailed                            -> LG1
+ *   an Auth read error read as "no user"                      -> RS13
+ *   the Auth email's trim / lower-casing removed              -> RS17
+ *   an address or name in a log line                         -> L1
+ *   an outcome moved to another log level                    -> LV1
+ *   an outcome missing from the level lists read as info     -> LV2
+ *   the default logger ignoring the level                    -> LV3
+ *   the level written into the line's text                   -> LV4
+ *   a throw escaping after the answer                         -> TH1
  */
 
 const EMAIL = "Person.Name@Example.com";
@@ -72,20 +53,7 @@ const NORMALIZED = "person.name@example.com";
 const USER_ID = "4f1c2a9e-0000-4000-8000-000000000001";
 const OTHER_ID = "4f1c2a9e-0000-4000-8000-0000000000ff";
 const APP = "https://noor.example";
-const NOW = "2026-10-05T00:00:00.000Z";
-
-const STORED_ROW: ProfileRow = { id: USER_ID, first_name: "Stored", last_name: "Row" };
-
-function input(overrides: Partial<EmailSignupInput> = {}): EmailSignupInput {
-  return {
-    email: ` ${EMAIL} `,
-    password: "correct horse battery",
-    firstName: "Ann",
-    lastName: "Lee",
-    surveyBody: { monthly_income: 2000, monthly_budget: 1500 },
-    ...overrides,
-  };
-}
+const STORED_METADATA = { first_name: "Stored", last_name: "Row" };
 
 /** The confirmation link for a token. */
 function linkFor(token: string): string {
@@ -105,44 +73,68 @@ function rotatingLinks(userId: string = USER_ID) {
   });
 }
 
-type Spied = EmailSignupDeps & {
-  isSignupDisabled: ReturnType<typeof vi.fn>;
-  generateSignupLink: ReturnType<typeof vi.fn>;
+function authUser(overrides: Record<string, unknown> = {}) {
+  return {
+    user: {
+      email: NORMALIZED,
+      emailConfirmed: false,
+      appMetadata: { provider: "email", password_unset: true },
+      userMetadata: STORED_METADATA,
+      ...overrides,
+    },
+    error: null,
+  };
+}
+
+type Spied = SignupMailDeps & {
+  lookup: ReturnType<typeof vi.fn>;
   getAuthUser: ReturnType<typeof vi.fn>;
-  findProfileByEmail: ReturnType<typeof vi.fn>;
-  insertProfile: ReturnType<typeof vi.fn>;
-  deleteAuthUser: ReturnType<typeof vi.fn>;
-  insertSurveyResponse: ReturnType<typeof vi.fn>;
+  generateSignupLink: ReturnType<typeof vi.fn>;
+  createMarkedUser: ReturnType<typeof vi.fn>;
   claimConfirmationSend: ReturnType<typeof vi.fn>;
   sendConfirmationEmail: ReturnType<typeof vi.fn>;
+  sendAccountExistsEmail: ReturnType<typeof vi.fn>;
+  randomPassword: ReturnType<typeof vi.fn>;
   log: ReturnType<typeof vi.fn>;
 };
 
-function deps(overrides: Partial<EmailSignupDeps> = {}): Spied {
+let passwordCounter = 0;
+
+/** Defaults: the address is new. */
+function deps(overrides: Partial<SignupMailDeps> = {}): Spied {
   return {
-    isSignupDisabled: vi.fn(() => false),
+    lookup: vi.fn(async () => ({ kind: "none" })),
+    getAuthUser: vi.fn(async () => authUser()),
     generateSignupLink: rotatingLinks(),
-    getAuthUser: vi.fn(async () => ({
-      user: { email: NORMALIZED, emailConfirmed: false },
-      error: null,
-    })),
-    findProfileByEmail: vi.fn(async () => ({ row: null, error: null })),
-    insertProfile: vi.fn(async () => ({ error: null })),
-    deleteAuthUser: vi.fn(async () => ({ error: null })),
-    insertSurveyResponse: vi.fn(async () => ({ error: null })),
+    createMarkedUser: vi.fn(async () => ({ userId: USER_ID, error: null })),
     claimConfirmationSend: vi.fn(async () => "claimed" as const),
     sendConfirmationEmail: vi.fn(async () => true),
+    sendAccountExistsEmail: vi.fn(async () => true),
+    randomPassword: vi.fn(() => "Rand#0m" + ++passwordCounter),
     appUrl: APP,
-    now: () => NOW,
     log: vi.fn(),
     ...overrides,
   } as Spied;
 }
 
-/** findProfileByEmail answering each call in turn, the last one repeating. */
-function lookups(...answers: Array<{ row: ProfileRow | null; error: unknown }>) {
-  let i = 0;
-  return vi.fn(async () => answers[Math.min(i++, answers.length - 1)]);
+/** Deps for an address that belongs to an unconfirmed, marked user. */
+function unconfirmedDeps(overrides: Partial<SignupMailDeps> = {}): Spied {
+  return deps({
+    lookup: vi.fn(async () => ({ kind: "found", userId: USER_ID, confirmed: false })),
+    ...overrides,
+  });
+}
+
+/** Deps for an address that belongs to a confirmed user. */
+function confirmedDeps(overrides: Partial<SignupMailDeps> = {}): Spied {
+  return deps({
+    lookup: vi.fn(async () => ({ kind: "found", userId: USER_ID, confirmed: true })),
+    ...overrides,
+  });
+}
+
+function logLines(d: Spied): string[] {
+  return d.log.mock.calls.map((call) => String(call[0]));
 }
 
 /**
@@ -160,1030 +152,474 @@ function expectSentLatestAfterClaim(d: Spied): void {
   expect(lastLinkOrder).toBeGreaterThan(claimOrder);
 }
 
-/** A row exists for the email, so the request takes the resignup branch. */
-function resignupDeps(overrides: Partial<EmailSignupDeps> = {}): Spied {
-  return deps({
-    findProfileByEmail: vi.fn(async () => ({ row: STORED_ROW, error: null })),
-    ...overrides,
-  });
-}
+const ACCEPTED = { status: 200, body: { success: true, message: SIGNUP_ACCEPTED_MESSAGE } };
 
-function logLines(d: Spied): string[] {
-  return d.log.mock.calls.map((call) => String(call[0]));
-}
-
-function rollbackLines(d: Spied): string[] {
-  return logLines(d).filter((line) => line.includes("rollback"));
-}
-
-/** Deps whose users insert fails with a code other than 23505, so the rollback runs. */
-function failingProfileDeps(
-  deleteAuthUser: EmailSignupDeps["deleteAuthUser"]
-): Spied {
-  return deps({
-    insertProfile: vi.fn(async () => ({
-      error: { code: "23503", message: "insert or update violates foreign key" },
-    })),
-    deleteAuthUser: vi.fn(deleteAuthUser),
-  });
-}
-
-/** The body of a signup that fully succeeded. */
-const ACCEPTED_BODY = {
-  success: true,
-  confirmationRequired: true,
-  confirmationEmailSent: true,
-  surveySaved: true,
-  message: CONFIRMATION_REQUIRED_MESSAGE,
-};
-
-describe("gates before account creation", () => {
-  it("G1 a request without a password is AUTH_REQUIRED, checked before the pause gate", async () => {
-    const d = deps({ isSignupDisabled: vi.fn(() => true) });
-    const result = await createEmailAccount(input({ password: "" }), d);
-    expect(result.status).toBe(401);
-    expect(result.body).toMatchObject({ success: false, code: "AUTH_REQUIRED" });
-    expect(d.isSignupDisabled).not.toHaveBeenCalled();
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-  });
-
-  it("G2 the pause gate blocks creation when on and lets it through when off", async () => {
-    const paused = deps({ isSignupDisabled: vi.fn(() => true) });
-    const blocked = await createEmailAccount(input(), paused);
-    expect(blocked.status).toBe(403);
-    expect(paused.generateSignupLink).not.toHaveBeenCalled();
-    expect(paused.findProfileByEmail).not.toHaveBeenCalled();
-
-    const open = deps({ isSignupDisabled: vi.fn(() => false) });
-    const allowed = await createEmailAccount(input(), open);
-    expect(allowed.status).toBe(200);
-    // Once to create the user, once after the claim for the token that is sent.
-    expect(open.generateSignupLink).toHaveBeenCalledTimes(2);
-  });
-
-  it("G3 a request without an email is 400 and creates nothing", async () => {
-    const d = deps();
-    const result = await createEmailAccount(input({ email: "" }), d);
-    expect(result.status).toBe(400);
-    expect(result.body).toEqual({ success: false, message: "Email is required" });
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-  });
-});
-
-describe("generateLink arguments", () => {
-  it("C1 are built here: normalized email, password, the request's names, and no email_confirm", async () => {
-    const d = deps();
-    await createEmailAccount(input(), d);
-    expect(d.generateSignupLink).toHaveBeenCalledTimes(2);
-    const expected = {
+describe("the answer, before any lookup", () => {
+  it("G2 the pause gate answers 403 when on and lets a valid address through when off", () => {
+    const paused = checkSignupRequest({ email: EMAIL }, () => true);
+    expect(paused).toEqual({
+      kind: "respond",
+      result: { status: 403, body: { success: false, message: SIGNUP_PAUSED_MESSAGE } },
+    });
+    expect(checkSignupRequest({ email: EMAIL }, () => false)).toEqual({
+      kind: "proceed",
       email: NORMALIZED,
-      password: "correct horse battery",
-      data: { first_name: "Ann", last_name: "Lee" },
-    };
-    expect(d.generateSignupLink.mock.calls[0][0]).toEqual(expected);
-    expect(d.generateSignupLink.mock.calls[1][0]).toEqual(expected);
-    expect(JSON.stringify(d.generateSignupLink.mock.calls)).not.toContain("email_confirm");
-  });
-
-  it("C2 an empty last name stays null", async () => {
-    const d = deps();
-    await createEmailAccount(input({ firstName: "Ann", lastName: null }), d);
-    expect(d.generateSignupLink.mock.calls[0][0].data).toEqual({
-      first_name: "Ann",
-      last_name: null,
-    });
-    expect(d.insertProfile.mock.calls[0][0]).toMatchObject({
-      first_name: "Ann",
-      last_name: null,
+      result: ACCEPTED,
     });
   });
-});
 
-describe("input checks after the gates", () => {
-  it("V1 a paused signup answers 403 whatever the email and name are", async () => {
-    const invalid: Array<Partial<EmailSignupInput>> = [
-      { email: "   " },
-      { email: 42 },
-      { email: "a@b" },
-      { firstName: null },
+  it("V1 a paused signup answers 403 whatever the address is", () => {
+    for (const email of [undefined, "", "a@b", 42, EMAIL]) {
+      expect(checkSignupRequest({ email }, () => true).result.status).toBe(403);
+    }
+  });
+
+  it.each([
+    [undefined],
+    [""],
+    ["   "],
+    [42],
+    [{}],
+    [["a@b.co"]],
+    ["a@b"],
+    ["a b@c.co"],
+    ["@example.com"],
+    ["ann@"],
+  ])("V2 an address that is missing or malformed (%j) is 400", (email) => {
+    const check = checkSignupRequest({ email }, () => false);
+    expect(check.result).toEqual({
+      status: 400,
+      body: { success: false, message: "Please enter a valid email address" },
+    });
+  });
+
+  it("V4b an address over 320 characters is 400", () => {
+    const long = "a".repeat(309) + "@example.com";
+    expect(long.length).toBe(321);
+    expect(checkSignupRequest({ email: long }, () => false).result.status).toBe(400);
+  });
+
+  it("A1 every well-formed address gets the same 200 body, whatever else the body holds", () => {
+    const bodies = [
+      { email: EMAIL },
+      { email: "someone@else.example" },
+      { email: EMAIL, password: "x", first_name: "Ann", monthly_income: "bad" },
     ];
-    for (const overrides of invalid) {
-      const d = deps({ isSignupDisabled: vi.fn(() => true) });
-      const result = await createEmailAccount(input(overrides), d);
-      expect(result.status).toBe(403);
-      expect(d.generateSignupLink).not.toHaveBeenCalled();
+    for (const body of bodies) {
+      expect(checkSignupRequest(body, () => false).result).toEqual(ACCEPTED);
     }
-  });
-
-  it("V2 an email of only whitespace is 400 Email is required and reads nothing", async () => {
-    const d = deps();
-    const result = await createEmailAccount(input({ email: "   " }), d);
-    expect(result.status).toBe(400);
-    expect(result.body).toEqual({ success: false, message: "Email is required" });
-    expect(d.findProfileByEmail).not.toHaveBeenCalled();
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-    expect(d.insertProfile).not.toHaveBeenCalled();
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-  });
-
-  it.each([42, {}, ["a@b.co"]])(
-    "V3 a non-string email (%j) is 400 Email is required, not a throw",
-    async (email) => {
-      const d = deps();
-      const result = await createEmailAccount(input({ email }), d);
-      expect(result.status).toBe(400);
-      expect(result.body).toEqual({ success: false, message: "Email is required" });
-      expect(d.generateSignupLink).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each(["a@b", "a b@c.co", "@x.co", "x@.co"])(
-    "V4 a malformed email (%j) is 400 with fixed text and creates nothing",
-    async (email) => {
-      const d = deps();
-      const result = await createEmailAccount(input({ email }), d);
-      expect(result.status).toBe(400);
-      expect(result.body).toEqual({
-        success: false,
-        message: "Please enter a valid email address",
-      });
-      expect(d.generateSignupLink).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([null, "", "   ", "\u0001"])(
-    "V5 an empty first name (%j) is 400 with fixed text and writes nothing",
-    async (firstName) => {
-      const d = deps();
-      const result = await createEmailAccount(input({ firstName }), d);
-      expect(result.status).toBe(400);
-      expect(result.body).toEqual({ success: false, message: "First name is required" });
-      expect(d.generateSignupLink).not.toHaveBeenCalled();
-      expect(d.insertProfile).not.toHaveBeenCalled();
-    }
-  );
-
-  it("V6 the email is checked before the first name", async () => {
-    const d = deps();
-    const result = await createEmailAccount(input({ email: "a@b", firstName: null }), d);
-    expect(result.body).toEqual({
-      success: false,
-      message: "Please enter a valid email address",
-    });
-  });
-
-  it("V8 the sanitized first name is the one stored and put in the metadata", async () => {
-    const d = deps();
-    await createEmailAccount(input({ firstName: "  Ann   Lee " }), d);
-    expect(d.insertProfile.mock.calls[0][0].first_name).toBe("Ann Lee");
-    expect(d.generateSignupLink.mock.calls[0][0].data.first_name).toBe("Ann Lee");
-  });
-
-  it("V9 the last name is sanitized here, and one that sanitizes to nothing is null", async () => {
-    const d = deps();
-    await createEmailAccount(input({ lastName: "  Lee \u0001 " }), d);
-    expect(d.generateSignupLink.mock.calls[0][0].data.last_name).toBe("Lee");
-    expect(d.insertProfile.mock.calls[0][0].last_name).toBe("Lee");
-
-    const blank = deps();
-    await createEmailAccount(input({ lastName: "   " }), blank);
-    expect(blank.generateSignupLink.mock.calls[0][0].data.last_name).toBeNull();
-    expect(blank.insertProfile.mock.calls[0][0].last_name).toBeNull();
   });
 });
 
-describe("success path", () => {
-  it("S1 writes the profile and survey rows, claims, then makes the token it sends; the link only", async () => {
+describe("a new address", () => {
+  it("S1 creates the marked user once, then claims, makes one token and sends it", async () => {
     const d = deps();
-    const result = await createEmailAccount(input(), d);
+    await runSignupStepOne(NORMALIZED, d);
 
-    expect(d.findProfileByEmail).toHaveBeenCalledWith(NORMALIZED);
-    expect(d.insertProfile.mock.calls[0][0]).toEqual({
-      id: USER_ID,
-      email: NORMALIZED,
-      first_name: "Ann",
-      last_name: "Lee",
-      raw_user_meta_data: { source: "survey_signup", destination_country: null },
-      created_at: NOW,
-      updated_at: NOW,
-    });
-    expect(d.insertSurveyResponse).toHaveBeenCalledWith(USER_ID);
-    expect(d.claimConfirmationSend).toHaveBeenCalledWith(USER_ID);
-    // Two generateLink calls; the second comes after the claim, carries the
-    // inserted names, and its token is the one sent. The recipient and the
-    // link, nothing else: no name reaches the email.
-    expect(d.generateSignupLink).toHaveBeenCalledTimes(2);
-    expect(d.generateSignupLink.mock.calls[1][0].data).toEqual({
-      first_name: "Ann",
-      last_name: "Lee",
-    });
+    expect(d.lookup).toHaveBeenCalledWith(NORMALIZED);
+    expect(d.createMarkedUser).toHaveBeenCalledTimes(1);
+    expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
+    expect(d.claimConfirmationSend.mock.calls).toEqual([[USER_ID]]);
+    expect(d.claimConfirmationSend.mock.invocationCallOrder[0]).toBeGreaterThan(
+      d.createMarkedUser.mock.invocationCallOrder[0]
+    );
     expectSentLatestAfterClaim(d);
-    expect(d.sendConfirmationEmail.mock.calls[0]).toEqual([NORMALIZED, linkFor("tok_2")]);
-
-    expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-    expect(result.body).not.toHaveProperty("userId");
-    expect(result.body).not.toHaveProperty("profile");
-    expect(result.body).not.toHaveProperty("email");
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
-    expect(d.log).not.toHaveBeenCalled();
+    expect(d.getAuthUser).not.toHaveBeenCalled();
+    expect(d.sendAccountExistsEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=sent"]);
   });
 
-  it("S2 a confirmation email that is not sent is logged and answered 200, confirmationEmailSent false", async () => {
-    const notSent = deps({ sendConfirmationEmail: vi.fn(async () => false) });
-    const r1 = await createEmailAccount(input(), notSent);
-    expect(r1).toEqual({ status: 200, body: { ...ACCEPTED_BODY, confirmationEmailSent: false } });
-    expect(logLines(notSent)).toEqual([
-      "[signup] signup confirmation not sent (returned false) user_id=" + USER_ID,
-    ]);
+  it("C1 the creation gets the address and a random password only; the token gets empty metadata", async () => {
+    const d = deps();
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.createMarkedUser.mock.calls).toHaveLength(1);
+    const [created] = d.createMarkedUser.mock.calls[0];
+    expect(Object.keys(created).sort()).toEqual(["email", "password"]);
+    expect(created.email).toBe(NORMALIZED);
+    expect(created.password).toMatch(/^Rand#0m\d+$/);
+    for (const [args] of d.generateSignupLink.mock.calls) {
+      expect(Object.keys(args).sort()).toEqual(["data", "email", "password"]);
+      expect(args.email).toBe(NORMALIZED);
+      expect(args.data).toEqual({});
+      expect(args.password).toMatch(/^Rand#0m\d+$/);
+    }
+    expect(d.randomPassword).toHaveBeenCalledTimes(2);
+  });
 
-    const threw = deps({
-      sendConfirmationEmail: vi.fn(async () => {
-        throw new Error("send failed for " + NORMALIZED);
+  it("CE1 a creation refused with email_exists ends the run: one lookup, nothing read, claimed, linked or sent", async () => {
+    const d = deps({
+      createMarkedUser: vi.fn(async () => ({ userId: null, error: { code: "email_exists" } })),
+    });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.lookup).toHaveBeenCalledTimes(1);
+    expect(d.getAuthUser).not.toHaveBeenCalled();
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+    expect(d.sendAccountExistsEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=exists_on_create"]);
+  });
+
+  it("CE2 any other refused creation is create_error with its code; nothing is claimed or sent", async () => {
+    const d = deps({
+      createMarkedUser: vi.fn(async () => ({ userId: null, error: { code: "unexpected_failure" } })),
+    });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual([
+      "[signup-step1] branch=none outcome=create_error code=unexpected_failure",
+    ]);
+  });
+
+  it("CE3 a creation answer without an id is create_error without a code", async () => {
+    const d = deps({ createMarkedUser: vi.fn(async () => ({ userId: null, error: null })) });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=create_error"]);
+  });
+
+  it("CE4 a creation that throws ends the run without escaping; nothing is sent", async () => {
+    const d = deps({
+      createMarkedUser: vi.fn(async () => {
+        throw new Error("network " + NORMALIZED);
       }),
     });
-    const r2 = await createEmailAccount(input(), threw);
-    expect(r2.status).toBe(200);
-    expect(r2.body.confirmationEmailSent).toBe(false);
-    expect(logLines(threw)).toHaveLength(1);
-    expect(logLines(threw)[0]).toContain("(threw) user_id=" + USER_ID);
+    await expect(runSignupStepOne(NORMALIZED, d)).resolves.toBeUndefined();
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=threw code=none"]);
   });
 
   it.each(["held", "error"] as const)(
-    "S3 a claim that answers %s sends nothing and says so",
+    "S3 a claim that is %s makes no token and sends nothing",
     async (claim) => {
       const d = deps({ claimConfirmationSend: vi.fn(async () => claim) });
-      const result = await createEmailAccount(input(), d);
-      expect(result).toEqual({
-        status: 200,
-        body: { ...ACCEPTED_BODY, confirmationEmailSent: false },
-      });
+      await runSignupStepOne(NORMALIZED, d);
+      expect(d.generateSignupLink).not.toHaveBeenCalled();
       expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-      // Only the call that created the user: no token is made without a claim.
-      expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
       expect(logLines(d)).toEqual([
-        "[signup] signup confirmation not sent (claim=" + claim + ") user_id=" + USER_ID,
+        "[signup-step1] branch=none outcome=" + (claim === "held" ? "held" : "claim_error"),
       ]);
     }
   );
 
-  it("T1 the post-claim generateLink refusing sends nothing, answers confirmationEmailSent false, rolls nothing back", async () => {
-    const generateSignupLink = vi
-      .fn()
-      .mockResolvedValueOnce({ userId: USER_ID, hashedToken: "tok_1", error: null })
-      .mockResolvedValueOnce({
+  it("T1 the token refused after the claim: no send", async () => {
+    const d = deps({
+      generateSignupLink: vi.fn(async () => ({
         userId: null,
         hashedToken: null,
-        error: new AuthApiError("server error", 500, "unexpected_failure"),
-      });
-    const d = deps({ generateSignupLink });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({
-      status: 200,
-      body: { ...ACCEPTED_BODY, confirmationEmailSent: false },
+        error: { code: "unexpected_failure" },
+      })),
     });
+    await runSignupStepOne(NORMALIZED, d);
     expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
     expect(logLines(d)).toEqual([
-      "[signup] signup confirmation not sent (link=refused) user_id=" + USER_ID,
+      "[signup-step1] branch=none outcome=link_error code=unexpected_failure",
     ]);
   });
 
-  it("T2 the post-claim generateLink returning another user sends nothing and logs both ids", async () => {
-    const generateSignupLink = vi
-      .fn()
-      .mockResolvedValueOnce({ userId: USER_ID, hashedToken: "tok_1", error: null })
-      .mockResolvedValueOnce({ userId: OTHER_ID, hashedToken: "tok_2", error: null });
-    const d = deps({ generateSignupLink });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({
-      status: 200,
-      body: { ...ACCEPTED_BODY, confirmationEmailSent: false },
-    });
+  it("T2 the token belongs to a user other than the one created: no send", async () => {
+    const d = deps({ generateSignupLink: rotatingLinks(OTHER_ID) });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
     expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=none outcome=link_id_mismatch"]);
+  });
+
+  it("S2 a send that returns false or throws is logged as send_failed", async () => {
+    const returned = deps({ sendConfirmationEmail: vi.fn(async () => false) });
+    await runSignupStepOne(NORMALIZED, returned);
+    expect(logLines(returned)).toEqual(["[signup-step1] branch=none outcome=send_failed"]);
+
+    const thrown = deps({
+      sendConfirmationEmail: vi.fn(async () => {
+        throw new Error("smtp " + NORMALIZED);
+      }),
+    });
+    await runSignupStepOne(NORMALIZED, thrown);
+    expect(logLines(thrown)).toEqual(["[signup-step1] branch=none outcome=send_failed code=none"]);
+  });
+});
+
+describe("an unconfirmed address", () => {
+  it("RS1 a marked user: Auth read, claim, one token with the user's own metadata, send", async () => {
+    const d = unconfirmedDeps();
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.getAuthUser.mock.calls).toEqual([[USER_ID]]);
+    expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
+    expect(d.generateSignupLink.mock.calls[0][0].data).toBe(STORED_METADATA);
+    expectSentLatestAfterClaim(d);
+    expect(d.getAuthUser.mock.invocationCallOrder[0]).toBeLessThan(
+      d.claimConfirmationSend.mock.invocationCallOrder[0]
+    );
+    expect(d.createMarkedUser).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=unconfirmed outcome=sent"]);
+  });
+
+  it("RS2 a held claim makes no token and sends nothing", async () => {
+    const d = unconfirmedDeps({ claimConfirmationSend: vi.fn(async () => "held" as const) });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=unconfirmed outcome=held"]);
+  });
+
+  it("RS3 a claim error makes no token", async () => {
+    const d = unconfirmedDeps({ claimConfirmationSend: vi.fn(async () => "error" as const) });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=unconfirmed outcome=claim_error"]);
+  });
+
+  it("LG1 a user without the mark (made by an earlier signup flow) is never mailed", async () => {
+    for (const appMetadata of [{ provider: "email" }, {}, { password_unset: "true" }, { password_unset: 1 }]) {
+      const d = unconfirmedDeps({ getAuthUser: vi.fn(async () => authUser({ appMetadata })) });
+      await runSignupStepOne(NORMALIZED, d);
+      expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+      expect(d.generateSignupLink).not.toHaveBeenCalled();
+      expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+      expect(logLines(d)).toEqual(["[signup-step1] branch=unconfirmed outcome=legacy_unmarked"]);
+    }
+  });
+
+  it("RS12 no Auth user behind the lookup: nothing is sent", async () => {
+    const d = unconfirmedDeps({ getAuthUser: vi.fn(async () => ({ user: null, error: null })) });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=unconfirmed outcome=no_auth_user"]);
+  });
+
+  it("RS13 a failed Auth read sends nothing and is not read as 'no user'", async () => {
+    const d = unconfirmedDeps({
+      getAuthUser: vi.fn(async () => ({ user: null, error: { code: "unexpected_failure" } })),
+    });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
     expect(logLines(d)).toEqual([
-      "[signup] id mismatch branch=signup row_id=" + USER_ID + " auth_id=" + OTHER_ID,
+      "[signup-step1] branch=unconfirmed outcome=auth_read_error code=unexpected_failure",
     ]);
   });
-});
 
-describe("a real first name equal to the placeholder", () => {
-  // Records current behavior; it is not the intended one. The placeholder and
-  // a real first name that happens to equal it cannot be told apart. A change
-  // that resolves the collision turns this test red and should update it.
-  it("V7 records current behavior, a known collision: a real first name \"User\" is stored and sent as metadata as is", async () => {
-    const d = deps();
-    const result = await createEmailAccount(input({ firstName: DEFAULT_FIRST_NAME }), d);
-    expect(result.status).toBe(200);
-    expect(d.insertProfile.mock.calls[0][0].first_name).toBe(DEFAULT_FIRST_NAME);
-    expect(d.generateSignupLink.mock.calls[0][0].data.first_name).toBe(DEFAULT_FIRST_NAME);
+  it("RS14 an Auth user under another address sends nothing", async () => {
+    const d = unconfirmedDeps({ getAuthUser: vi.fn(async () => authUser({ email: "other@example.com" })) });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=unconfirmed outcome=email_mismatch"]);
   });
-});
 
-describe("failures after the Auth user exists", () => {
-  it("F1 a users insert failing with a code other than 23505 answers 500 and deletes the Auth user", async () => {
-    const d = failingProfileDeps(async () => ({ error: null }));
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({
-      status: 500,
-      body: { success: false, message: "Failed to create user profile record" },
-    });
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(1);
-    expect(d.deleteAuthUser).toHaveBeenCalledWith(USER_ID);
-    expect(d.insertSurveyResponse).not.toHaveBeenCalled();
+  it("RS15 a user confirmed between the lookup and the read is not re-linked", async () => {
+    const d = unconfirmedDeps({ getAuthUser: vi.fn(async () => authUser({ emailConfirmed: true })) });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=unconfirmed outcome=auth_confirmed"]);
+  });
+
+  it.each([[" Person.Name@Example.com "], ["PERSON.NAME@EXAMPLE.COM"]])(
+    "RS17 an Auth address that differs only in spacing or case (%j) is the same user",
+    async (stored) => {
+      const d = unconfirmedDeps({ getAuthUser: vi.fn(async () => authUser({ email: stored })) });
+      await runSignupStepOne(NORMALIZED, d);
+      expectSentLatestAfterClaim(d);
+    }
+  );
+
+  it("RS7 a token for another user is not sent", async () => {
+    const d = unconfirmedDeps({ generateSignupLink: rotatingLinks(OTHER_ID) });
+    await runSignupStepOne(NORMALIZED, d);
     expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(rollbackLines(d)).toEqual([]);
+    expect(logLines(d)).toEqual(["[signup-step1] branch=unconfirmed outcome=link_id_mismatch"]);
   });
 
-  it("F2 a failed survey insert answers 200 surveySaved false, and the email is still sent", async () => {
+  it("RS16 a refused token after the claim sends nothing", async () => {
+    const d = unconfirmedDeps({
+      generateSignupLink: vi.fn(async () => ({
+        userId: null,
+        hashedToken: null,
+        error: { code: "weak_password" },
+      })),
+    });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual([
+      "[signup-step1] branch=unconfirmed outcome=link_error code=weak_password",
+    ]);
+  });
+
+  it("RS18 an empty token answer after the claim sends nothing", async () => {
+    const d = unconfirmedDeps({
+      generateSignupLink: vi.fn(async () => ({ userId: USER_ID, hashedToken: null, error: null })),
+    });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=unconfirmed outcome=link_error"]);
+  });
+});
+
+describe("a confirmed address", () => {
+  it("RS11 claims, then sends the account-exists email; no token, no Auth write", async () => {
+    const d = confirmedDeps();
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.claimConfirmationSend.mock.calls).toEqual([[USER_ID]]);
+    expect(d.sendAccountExistsEmail.mock.calls).toEqual([[NORMALIZED]]);
+    expect(d.sendAccountExistsEmail.mock.invocationCallOrder[0]).toBeGreaterThan(
+      d.claimConfirmationSend.mock.invocationCallOrder[0]
+    );
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(d.createMarkedUser).not.toHaveBeenCalled();
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=confirmed outcome=sent"]);
+  });
+
+  it.each(["held", "error"] as const)("RS11b a claim that is %s sends nothing", async (claim) => {
+    const d = confirmedDeps({ claimConfirmationSend: vi.fn(async () => claim) });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.sendAccountExistsEmail).not.toHaveBeenCalled();
+  });
+
+  it("RS11c a failed account-exists send is logged", async () => {
+    const d = confirmedDeps({ sendAccountExistsEmail: vi.fn(async () => false) });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(logLines(d)).toEqual(["[signup-step1] branch=confirmed outcome=send_failed"]);
+  });
+});
+
+describe("a failed lookup and a throw", () => {
+  it("RS4 a failed lookup sends nothing and is not read as 'none'", async () => {
+    const d = deps({ lookup: vi.fn(async () => ({ kind: "error" })) });
+    await runSignupStepOne(NORMALIZED, d);
+    expect(d.createMarkedUser).not.toHaveBeenCalled();
+    expect(d.generateSignupLink).not.toHaveBeenCalled();
+    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
+    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
+    expect(d.sendAccountExistsEmail).not.toHaveBeenCalled();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=unknown outcome=lookup_error"]);
+  });
+
+  it("TH1 nothing thrown escapes, a throwing logger included", async () => {
     const d = deps({
-      insertSurveyResponse: vi.fn(async () => ({ error: { code: "22P02" } })),
+      lookup: vi.fn(async () => {
+        throw new Error("boom " + NORMALIZED);
+      }),
     });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({
-      status: 200,
-      body: { ...ACCEPTED_BODY, surveySaved: false },
+    await expect(runSignupStepOne(NORMALIZED, d)).resolves.toBeUndefined();
+    expect(logLines(d)).toEqual(["[signup-step1] branch=unknown outcome=threw code=none"]);
+
+    const loud = deps({
+      log: vi.fn(() => {
+        throw new Error("logger down");
+      }),
     });
-    expect(d.sendConfirmationEmail).toHaveBeenCalledTimes(1);
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
-  });
-});
-
-/** A failed rollback must not change what the client is told. */
-const PROFILE_FAILURE_BODY = {
-  success: false,
-  message: "Failed to create user profile record",
-};
-
-describe("rollback of the Auth user", () => {
-  it("R1 a returned error is read and logged once with its code and the user id", async () => {
-    const d = failingProfileDeps(async () => ({
-      error: new AuthApiError("server error", 500, "unexpected_failure"),
-    }));
-    const result = await createEmailAccount(input(), d);
-    expect(result.status).toBe(500);
-    expect(result.body).toEqual(PROFILE_FAILURE_BODY);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(1);
-    expect(rollbackLines(d)).toEqual([
-      "[signup] rollback of auth user failed: code=unexpected_failure user_id=" +
-        USER_ID,
-    ]);
-  });
-
-  it("R2 a retryable error is retried once, and a successful retry logs nothing", async () => {
-    const results = [
-      { error: new AuthRetryableFetchError("network down", 0) },
-      { error: null },
-    ];
-    const d = failingProfileDeps(async () => results.shift()!);
-    await createEmailAccount(input(), d);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(2);
-    expect(rollbackLines(d)).toEqual([]);
-  });
-
-  it("R3 a second retryable error is not retried again and is logged", async () => {
-    const d = failingProfileDeps(async () => ({
-      error: new AuthRetryableFetchError("bad gateway", 502),
-    }));
-    const result = await createEmailAccount(input(), d);
-    expect(result.body).toEqual(PROFILE_FAILURE_BODY);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(2);
-    expect(rollbackLines(d)).toEqual([
-      "[signup] rollback of auth user failed: code=none user_id=" + USER_ID,
-    ]);
-  });
-
-  it("R4 a non-retryable error is not retried", async () => {
-    const d = failingProfileDeps(async () => ({
-      error: new AuthApiError("server error", 500, "unexpected_failure"),
-    }));
-    await createEmailAccount(input(), d);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(1);
-  });
-
-  it("R5 a thrown error is handled like a returned one", async () => {
-    const d = failingProfileDeps(async () => {
-      throw new Error("@supabase/auth-js: Expected parameter to be UUID but is not");
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(result.status).toBe(500);
-    expect(result.body).toEqual(PROFILE_FAILURE_BODY);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(1);
-    expect(rollbackLines(d)).toEqual([
-      "[signup] rollback of auth user failed: code=none user_id=" + USER_ID,
-    ]);
-  });
-
-  it("R6 user_not_found means the user is already gone: no log", async () => {
-    const d = failingProfileDeps(async () => ({
-      error: new AuthApiError("User not found", 404, "user_not_found"),
-    }));
-    await createEmailAccount(input(), d);
-    expect(d.deleteAuthUser).toHaveBeenCalledTimes(1);
-    expect(rollbackLines(d)).toEqual([]);
-  });
-
-  it("R7 a 404 without a code is also treated as already gone", async () => {
-    const d = failingProfileDeps(async () => ({
-      error: new AuthApiError("Not found", 404, undefined),
-    }));
-    await createEmailAccount(input(), d);
-    expect(rollbackLines(d)).toEqual([]);
+    await expect(runSignupStepOne(NORMALIZED, loud)).resolves.toBeUndefined();
   });
 });
 
 describe("log lines", () => {
-  it("L1 carry no email address, even when the error message quotes it", async () => {
-    const scenarios: Spied[] = [
-      deps({
-        generateSignupLink: vi.fn(async () => ({
-          userId: null,
-          hashedToken: null,
-          error: new AuthApiError("rejected " + NORMALIZED, 500, "unexpected_failure"),
-        })),
-      }),
-      failingProfileDeps(async () => ({
-        error: new AuthApiError("cannot delete " + NORMALIZED, 500, "unexpected_failure"),
-      })),
-      deps({
-        insertSurveyResponse: vi.fn(async () => ({
-          error: { code: "23505", message: "Key (email)=(" + NORMALIZED + ") exists" },
-        })),
-      }),
-      deps({
-        insertProfile: vi.fn(async () => ({
-          error: {
-            code: "23505",
-            message:
-              'duplicate key value violates unique constraint "users_email_key" for ' +
-              NORMALIZED,
-            details: "Key (email)=(" + NORMALIZED + ") already exists.",
-          },
-        })),
-      }),
-      deps({
-        findProfileByEmail: vi.fn(async () => ({
-          row: null,
-          error: { code: "PGRST000", message: "lookup " + NORMALIZED },
-        })),
-      }),
-      deps({
-        findProfileByEmail: vi.fn(async () => ({ row: { ...STORED_ROW, id: OTHER_ID }, error: null })),
-      }),
+  it("L1 one line per run, and none carries the address or a name", async () => {
+    const runs: Spied[] = [
+      deps(),
+      deps({ createMarkedUser: vi.fn(async () => ({ userId: null, error: { code: "email_exists" } })) }),
+      deps({ createMarkedUser: vi.fn(async () => ({ userId: null, error: { code: "x" } })) }),
+      unconfirmedDeps(),
+      unconfirmedDeps({ getAuthUser: vi.fn(async () => authUser({ appMetadata: {} })) }),
+      confirmedDeps(),
+      deps({ lookup: vi.fn(async () => ({ kind: "error" })) }),
     ];
-    for (const d of scenarios) {
-      await createEmailAccount(input(), d);
-      expect(logLines(d).length).toBeGreaterThan(0);
+    for (const d of runs) {
+      await runSignupStepOne(NORMALIZED, d);
+      expect(logLines(d)).toHaveLength(1);
       for (const line of logLines(d)) {
         expect(line.toLowerCase()).not.toContain(NORMALIZED);
+        expect(line).not.toContain("@");
+        expect(line).not.toContain("Stored");
       }
     }
   });
 
-  it("L2 the profile insert failure is logged with the user id and the safe error", async () => {
-    const d = failingProfileDeps(async () => ({ error: null }));
-    await createEmailAccount(input(), d);
-    const lines = logLines(d);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain("[signup] profile insert failed: user_id=" + USER_ID);
-    expect(lines[0]).toContain('"code":"23503"');
-  });
-});
-
-const SENTINEL = "SENTINEL_auth_text_never_in_a_body_51c3";
-
-/**
- * Deps where no row exists before the signup, generateLink refuses with
- * `error`, and answerDuplicate's lookup answers `duplicateLookup`.
- */
-function refusingDeps(
-  error: unknown,
-  duplicateLookup: { row: ProfileRow | null; error: unknown } = { row: STORED_ROW, error: null }
-): Spied {
-  return deps({
-    generateSignupLink: vi.fn(async () => ({ userId: null, hashedToken: null, error })),
-    findProfileByEmail: lookups({ row: null, error: null }, duplicateLookup),
-  });
-}
-
-const DUPLICATE_BODY = {
-  success: false,
-  message: "An account with this email already exists",
-};
-
-describe("generateLink refusals are classified by code first", () => {
-  it("D1 email_exists is a duplicate even when the message says nothing about it", async () => {
-    const d = refusingDeps(new AuthApiError("Conflict", 422, "email_exists"));
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({ status: 409, body: DUPLICATE_BODY });
-    expect(d.findProfileByEmail).toHaveBeenCalledTimes(2);
-    expect(d.findProfileByEmail).toHaveBeenLastCalledWith(NORMALIZED);
-  });
-
-  it("D2 user_already_exists is a duplicate too", async () => {
-    const d = refusingDeps(new AuthApiError("Conflict", 422, "user_already_exists"));
-    expect((await createEmailAccount(input(), d)).status).toBe(409);
-    expect(d.findProfileByEmail).toHaveBeenCalledTimes(2);
-  });
-
-  it("D3 weak_password is a 400 with fixed text", async () => {
-    const d = refusingDeps(
-      new AuthWeakPasswordError("Password should be at least 6 characters", 422, ["length"])
-    );
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({
-      status: 400,
-      body: { success: false, message: "Please choose a stronger password." },
-    });
-    expect(d.findProfileByEmail).toHaveBeenCalledTimes(1);
-  });
-
-  it("D4 without a code, the message text still identifies a duplicate", async () => {
-    const d = refusingDeps({
-      message: "A user with this email address has already been registered",
-    });
-    expect((await createEmailAccount(input(), d)).status).toBe(409);
-    expect(d.findProfileByEmail).toHaveBeenCalledTimes(2);
-  });
-
-  it("D5 without a code and without duplicate wording, it is a 500 with fixed text", async () => {
-    const d = refusingDeps({ message: "Database error creating new user" });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({
-      status: 500,
-      body: { success: false, message: "Failed to create account. Please try again." },
-    });
-    expect(d.findProfileByEmail).toHaveBeenCalledTimes(1);
-  });
-
-  it("D6 a different code wins over duplicate wording in the message", async () => {
-    const d = refusingDeps(
-      new AuthApiError("user already exists in another region", 500, "unexpected_failure")
-    );
-    expect((await createEmailAccount(input(), d)).status).toBe(500);
-    expect(d.findProfileByEmail).toHaveBeenCalledTimes(1);
-    expect(
-      classifyCreateUserError(new AuthApiError("already exists", 500, "unexpected_failure"))
-    ).toBe("failed");
-  });
-
-  it("D7 no response body carries Auth error text", async () => {
-    const errors: unknown[] = [
-      new AuthApiError(SENTINEL, 422, "email_exists"),
-      new AuthWeakPasswordError(SENTINEL, 422, []),
-      new AuthApiError(SENTINEL, 500, "unexpected_failure"),
-      { message: SENTINEL },
-      new AuthRetryableFetchError(SENTINEL, 503),
+  it("LV1 each outcome has its level: info when done or nothing was owed, warn when the address got nothing, error otherwise", () => {
+    const expected: Array<[string, string]> = [
+      ["sent", "info"],
+      ["held", "info"],
+      ["nothing_to_send", "info"],
+      ["auth_confirmed", "info"],
+      ["no_auth_user", "info"],
+      ["exists_on_create", "warn"],
+      ["legacy_unmarked", "warn"],
+      ["lookup_error", "error"],
+      ["claim_error", "error"],
+      ["auth_read_error", "error"],
+      ["create_error", "error"],
+      ["link_error", "error"],
+      ["link_id_mismatch", "error"],
+      ["email_mismatch", "error"],
+      ["send_failed", "error"],
+      ["threw", "error"],
     ];
-    for (const error of errors) {
-      for (const lookup of [
-        { row: STORED_ROW, error: null },
-        { row: null, error: null },
-        { row: null, error: { code: "PGRST000", message: SENTINEL } },
-      ]) {
-        const result = await createEmailAccount(input(), refusingDeps(error, lookup));
-        expect(JSON.stringify(result.body)).not.toContain(SENTINEL);
+    expect(expected.map(([outcome]) => [outcome, mailLogLevel(outcome)])).toEqual(expected);
+  });
+
+  it("LV2 an outcome in neither list is an error", () => {
+    for (const outcome of ["", "something_new", "SENT", "sent "]) {
+      expect(mailLogLevel(outcome)).toBe("error");
+    }
+  });
+
+  it("LV3 without an injected logger, each line goes to the console method of its level only", async () => {
+    const methods = ["info", "warn", "error", "log"] as const;
+    const cases: Array<[Partial<SignupMailDeps>, "info" | "warn" | "error", string]> = [
+      [{}, "info", "[signup-step1] branch=none outcome=sent"],
+      [
+        { createMarkedUser: vi.fn(async () => ({ userId: null, error: { code: "email_exists" } })) },
+        "warn",
+        "[signup-step1] branch=none outcome=exists_on_create",
+      ],
+      [
+        { lookup: vi.fn(async () => ({ kind: "error" as const })) },
+        "error",
+        "[signup-step1] branch=unknown outcome=lookup_error",
+      ],
+    ];
+    for (const [overrides, level, line] of cases) {
+      const spies = methods.map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+      try {
+        const d = deps(overrides);
+        delete (d as Partial<SignupMailDeps>).log;
+        await runSignupStepOne(NORMALIZED, d);
+        methods.forEach((m, i) => {
+          expect(spies[i].mock.calls, m).toEqual(m === level ? [[line]] : []);
+        });
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
       }
     }
   });
 
-  it("D8 every refusal is logged once, with its code", async () => {
-    const d = refusingDeps(new AuthApiError("Conflict", 422, "email_exists"));
-    await createEmailAccount(input(), d);
-    const refused = logLines(d).filter((line) => line.includes("generateLink refused"));
-    expect(refused).toHaveLength(1);
-    expect(refused[0]).toContain('"code":"email_exists"');
+  it("LV4 an injected logger gets the unchanged line and the level as a separate argument", async () => {
+    const sent = deps();
+    await runSignupStepOne(NORMALIZED, sent);
+    expect(sent.log.mock.calls).toEqual([["[signup-step1] branch=none outcome=sent", "info"]]);
 
-    const noUser = deps({
-      generateSignupLink: vi.fn(async () => ({ userId: null, hashedToken: null, error: null })),
-    });
-    const result = await createEmailAccount(input(), noUser);
-    expect(result.status).toBe(500);
-    expect(logLines(noUser).filter((l) => l.includes("generateLink refused"))).toHaveLength(1);
-  });
-});
-
-describe("duplicate refusal with no row before the signup: answerDuplicate", () => {
-  it("B1 still no row: 409 ACCOUNT_INCOMPLETE with fixed text and one log line, nothing written or deleted", async () => {
-    const d = refusingDeps(new AuthApiError("Conflict", 422, "email_exists"), {
-      row: null,
-      error: null,
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({
-      status: 409,
-      body: {
-        success: false,
-        message:
-          "An account with this email already exists, but its setup was not completed. Please contact support.",
-        code: ACCOUNT_INCOMPLETE,
-      },
-    });
-    expect(
-      logLines(d).filter((line) => line.includes("no profile row"))
-    ).toEqual(["[signup] duplicate email has an Auth account but no profile row"]);
-    expect(d.insertProfile).not.toHaveBeenCalled();
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
-    expect(d.insertSurveyResponse).not.toHaveBeenCalled();
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-  });
-
-  it("B2 a row appeared since: the ordinary duplicate answer, no extra log line", async () => {
-    const d = refusingDeps(new AuthApiError("Conflict", 422, "email_exists"), {
-      row: STORED_ROW,
-      error: null,
-    });
-    expect(await createEmailAccount(input(), d)).toEqual({ status: 409, body: DUPLICATE_BODY });
-    expect(logLines(d)).toHaveLength(1);
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
-  });
-
-  it("B3 a failed duplicate lookup is not read as 'no row': ordinary duplicate answer, logged with its code", async () => {
-    const d = refusingDeps(new AuthApiError("Conflict", 422, "email_exists"), {
-      row: null,
-      error: { code: "PGRST000", message: "connection reset" },
-    });
-    expect(await createEmailAccount(input(), d)).toEqual({ status: 409, body: DUPLICATE_BODY });
-    expect(logLines(d)).toContain(
-      "[signup] profile lookup for a duplicate email failed: code=PGRST000"
-    );
-    expect(d.insertProfile).not.toHaveBeenCalled();
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
-  });
-});
-
-describe("resignup and the 23505 race (STOP-1)", () => {
-  it("RS1 a row exists: Auth read, claim, then generateLink with the row's names; nothing inserted or deleted; full-success body", async () => {
-    const d = resignupDeps();
-    const result = await createEmailAccount(input(), d);
-    expect(d.getAuthUser).toHaveBeenCalledWith(USER_ID);
-    expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
-    const args = d.generateSignupLink.mock.calls[0][0];
-    expect(args.data).toEqual({ first_name: "Stored", last_name: "Row" });
-    expect(args.data).not.toEqual({ first_name: "Ann", last_name: "Lee" });
-    expect(d.insertProfile).not.toHaveBeenCalled();
-    expect(d.insertSurveyResponse).not.toHaveBeenCalled();
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
-    expect(d.claimConfirmationSend).toHaveBeenCalledWith(USER_ID);
-    expect(d.getAuthUser.mock.invocationCallOrder[0]).toBeLessThan(
-      d.claimConfirmationSend.mock.invocationCallOrder[0]
-    );
-    expectSentLatestAfterClaim(d);
-    expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-  });
-
-  it("RS2 a held claim on resignup makes no token, so the link the user has stays valid; nothing sent, same body", async () => {
-    const d = resignupDeps({ claimConfirmationSend: vi.fn(async () => "held" as const) });
-    const result = await createEmailAccount(input(), d);
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-  });
-
-  it("RS3 a claim error on resignup makes no token, sends nothing, answers the same body, and is logged", async () => {
-    const d = resignupDeps({ claimConfirmationSend: vi.fn(async () => "error" as const) });
-    const result = await createEmailAccount(input(), d);
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-    expect(logLines(d)).toEqual([
-      "[signup] resignup confirmation not sent (claim=error) user_id=" + USER_ID,
+    const failed = deps({ lookup: vi.fn(async () => ({ kind: "error" as const })) });
+    await runSignupStepOne(NORMALIZED, failed);
+    expect(failed.log.mock.calls).toEqual([
+      ["[signup-step1] branch=unknown outcome=lookup_error", "error"],
     ]);
   });
 
-  it("RS4 a failed lookup before the signup is 500 and calls nothing else", async () => {
-    const d = deps({
-      findProfileByEmail: vi.fn(async () => ({ row: null, error: { code: "PGRST000" } })),
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({
-      status: 500,
-      body: { success: false, message: "Failed to create account. Please try again." },
-    });
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-    expect(d.getAuthUser).not.toHaveBeenCalled();
-    expect(d.insertProfile).not.toHaveBeenCalled();
-    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
-    expect(logLines(d)).toEqual([
-      "[signup] profile lookup before signup failed: code=PGRST000",
-    ]);
-  });
-
-  it("RS5 no row, then a 23505 whose re-read finds the same id: no rollback, no survey, claim, then a token with the row's names; same body", async () => {
-    const d = deps({
-      findProfileByEmail: lookups({ row: null, error: null }, { row: STORED_ROW, error: null }),
-      insertProfile: vi.fn(async () => ({ error: { code: "23505", message: "duplicate" } })),
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
-    expect(d.insertSurveyResponse).not.toHaveBeenCalled();
-    expect(d.findProfileByEmail).toHaveBeenCalledTimes(2);
-    expect(d.claimConfirmationSend).toHaveBeenCalledWith(USER_ID);
-    expect(d.generateSignupLink).toHaveBeenCalledTimes(2);
-    expect(d.generateSignupLink.mock.calls[0][0].data).toEqual({ first_name: "Ann", last_name: "Lee" });
-    expect(d.generateSignupLink.mock.calls[1][0].data).toEqual({
-      first_name: "Stored",
-      last_name: "Row",
-    });
-    expectSentLatestAfterClaim(d);
-    expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-  });
-
-  it("RS6 the claim passes and generateLink then says email_exists (confirmed meanwhile): the ordinary 409, not ACCOUNT_INCOMPLETE", async () => {
-    const d = resignupDeps({
-      generateSignupLink: vi.fn(async () => ({
-        userId: null,
-        hashedToken: null,
-        error: new AuthApiError("Conflict", 422, "email_exists"),
-      })),
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({ status: 409, body: DUPLICATE_BODY });
-    expect(result.body).not.toHaveProperty("code");
-    expect(d.claimConfirmationSend).toHaveBeenCalledTimes(1);
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-  });
-
-  it("RS7 resignup where generateLink returns another id than the row's: claim already taken, no send, same body, both ids logged", async () => {
-    const d = resignupDeps({
-      findProfileByEmail: vi.fn(async () => ({ row: { ...STORED_ROW, id: OTHER_ID }, error: null })),
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(d.claimConfirmationSend).toHaveBeenCalledTimes(1);
-    expect(d.claimConfirmationSend).toHaveBeenCalledWith(OTHER_ID);
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-    expect(logLines(d)).toEqual([
-      "[signup] id mismatch branch=resignup row_id=" + OTHER_ID + " auth_id=" + USER_ID,
-    ]);
-  });
-
-  it("RS8 a 23505 whose re-read finds another id: no claim, no second token, no send, same body, both ids logged", async () => {
-    const d = deps({
-      findProfileByEmail: lookups(
-        { row: null, error: null },
-        { row: { ...STORED_ROW, id: OTHER_ID }, error: null }
-      ),
-      insertProfile: vi.fn(async () => ({ error: { code: "23505" } })),
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
-    expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
-    expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-    expect(logLines(d)).toEqual([
-      "[signup] id mismatch branch=race-23505 row_id=" + OTHER_ID + " auth_id=" + USER_ID,
-    ]);
-  });
-
-  it("RS9 a 23505 whose re-read fails: no claim, no second token, no send, same body, logged", async () => {
-    const d = deps({
-      findProfileByEmail: lookups({ row: null, error: null }, { row: null, error: { code: "PGRST000" } }),
-      insertProfile: vi.fn(async () => ({ error: { code: "23505" } })),
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
-    expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
-    expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-    expect(logLines(d)).toEqual([
-      "[signup] race-23505 lookup=error code=PGRST000 auth_id=" + USER_ID,
-    ]);
-  });
-
-  it("RS10 a 23505 whose re-read finds no row: no claim, no second token, no send, same body, logged", async () => {
-    const d = deps({
-      insertProfile: vi.fn(async () => ({ error: { code: "23505" } })),
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
-    expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
-    expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-    expect(logLines(d)).toEqual([
-      "[signup] race-23505 lookup=none auth_id=" + USER_ID,
-    ]);
-  });
-
-  it("RS11 resignup for a confirmed Auth user: the ordinary 409 with no claim and no token", async () => {
-    const d = resignupDeps({
-      getAuthUser: vi.fn(async () => ({
-        user: { email: NORMALIZED, emailConfirmed: true },
-        error: null,
-      })),
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({ status: 409, body: DUPLICATE_BODY });
-    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-  });
-
-  it("RS12 resignup whose row has no Auth user: no claim, no token (none created), same body, logged", async () => {
-    const d = resignupDeps({ getAuthUser: vi.fn(async () => ({ user: null, error: null })) });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-    expect(logLines(d)).toEqual(["[signup] resignup auth=none user_id=" + USER_ID]);
-  });
-
-  it("RS13 resignup whose Auth read fails: 500 with fixed text, no claim, no token", async () => {
-    const d = resignupDeps({
-      getAuthUser: vi.fn(async () => ({
-        user: null,
-        error: new AuthApiError("server error " + NORMALIZED, 500, "unexpected_failure"),
-      })),
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({
-      status: 500,
-      body: { success: false, message: "Failed to create account. Please try again." },
-    });
-    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-    expect(logLines(d)).toEqual([
-      "[signup] resignup auth read failed: code=unexpected_failure user_id=" + USER_ID,
-    ]);
-  });
-
-  it("RS14 resignup whose Auth user carries another email: no claim, no token, same body, logged without either email", async () => {
-    const d = resignupDeps({
-      getAuthUser: vi.fn(async () => ({
-        user: { email: "someone.else@example.com", emailConfirmed: false },
-        error: null,
-      })),
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-    expect(d.claimConfirmationSend).not.toHaveBeenCalled();
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-    expect(logLines(d)).toEqual(["[signup] resignup auth=email-mismatch user_id=" + USER_ID]);
-  });
-
-  it.each(["held", "error"] as const)(
-    "RS15 a 23505 whose claim answers %s makes no second token and sends nothing; same body",
-    async (claim) => {
-      const d = deps({
-        findProfileByEmail: lookups({ row: null, error: null }, { row: STORED_ROW, error: null }),
-        insertProfile: vi.fn(async () => ({ error: { code: "23505" } })),
-        claimConfirmationSend: vi.fn(async () => claim),
-      });
-      const result = await createEmailAccount(input(), d);
-      expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
-      expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-      expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-    }
-  );
-
-  it.each([
-    {
-      name: "an unexpected refusal is 500",
-      error: new AuthApiError("server error", 500, "unexpected_failure"),
-      status: 500,
-      message: "Failed to create account. Please try again.",
-    },
-    {
-      name: "a weak password is 400",
-      error: new AuthWeakPasswordError("Password should be at least 6 characters", 422, ["length"]),
-      status: 400,
-      message: "Please choose a stronger password.",
-    },
-  ])(
-    "RS16 resignup where generateLink refuses after the claim: $name, nothing sent, nothing inserted or deleted",
-    async ({ error, status, message }) => {
-      const d = resignupDeps({
-        generateSignupLink: vi.fn(async () => ({ userId: null, hashedToken: null, error })),
-      });
-      const result = await createEmailAccount(input(), d);
-      expect(result).toEqual({ status, body: { success: false, message } });
-      expect(d.claimConfirmationSend).toHaveBeenCalledTimes(1);
-      expect(d.claimConfirmationSend).toHaveBeenCalledWith(USER_ID);
-      expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
-      expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-      expect(d.insertProfile).not.toHaveBeenCalled();
-      expect(d.insertSurveyResponse).not.toHaveBeenCalled();
-      expect(d.deleteAuthUser).not.toHaveBeenCalled();
-      expect(logLines(d)).toContain(
-        "[signup] resignup confirmation not sent (link=refused) user_id=" + USER_ID
-      );
-      for (const line of logLines(d)) {
-        expect(line.toLowerCase()).not.toContain(NORMALIZED);
-      }
-    }
-  );
-
-  it("RS18 resignup where generateLink answers empty after the claim: 500, nothing sent, nothing inserted or deleted", async () => {
-    const d = resignupDeps({
-      generateSignupLink: vi.fn(async () => ({ userId: null, hashedToken: null, error: null })),
-    });
-    const result = await createEmailAccount(input(), d);
-    expect(result).toEqual({
-      status: 500,
-      body: { success: false, message: "Failed to create account. Please try again." },
-    });
-    expect(d.claimConfirmationSend).toHaveBeenCalledTimes(1);
-    expect(d.claimConfirmationSend).toHaveBeenCalledWith(USER_ID);
-    expect(d.generateSignupLink).toHaveBeenCalledTimes(1);
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-    expect(d.insertProfile).not.toHaveBeenCalled();
-    expect(d.insertSurveyResponse).not.toHaveBeenCalled();
-    expect(d.deleteAuthUser).not.toHaveBeenCalled();
-    expect(logLines(d)).toContain(
-      "[signup] resignup confirmation not sent (link=empty) user_id=" + USER_ID
-    );
-  });
-
-  it.each([
-    { name: "surrounding whitespace", authEmail: " " + NORMALIZED + " " },
-    { name: "letter case", authEmail: "Person.Name@EXAMPLE.com" },
-  ])(
-    "RS17 resignup whose Auth email differs from the request's only in $name: the same user, so claim, token and send",
-    async ({ authEmail }) => {
-      const d = resignupDeps({
-        getAuthUser: vi.fn(async () => ({
-          user: { email: authEmail, emailConfirmed: false },
-          error: null,
-        })),
-      });
-      const result = await createEmailAccount(input(), d);
-      expect(logLines(d).some((line) => line.includes("auth=email-mismatch"))).toBe(false);
-      expect(d.claimConfirmationSend).toHaveBeenCalledWith(USER_ID);
-      expectSentLatestAfterClaim(d);
-      expect(result).toEqual({ status: 200, body: ACCEPTED_BODY });
-    }
-  );
-});
-
-describe("monthly money answers, checked before anything is read or created", () => {
-  it("M1 an income sent as a string is 400 INVALID_MONTHLY_AMOUNT and nothing is read or created", async () => {
-    const d = deps();
-    const result = await createEmailAccount(
-      input({ surveyBody: { monthly_income: "2000", monthly_budget: 1500 } }),
-      d
-    );
-    expect(result.status).toBe(400);
-    expect(result.body).toEqual({
-      success: false,
-      message: INVALID_MONTHLY_INCOME_MESSAGE,
-      code: INVALID_MONTHLY_AMOUNT,
-    });
-    expect(d.findProfileByEmail).not.toHaveBeenCalled();
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-    expect(d.insertProfile).not.toHaveBeenCalled();
-    expect(d.insertSurveyResponse).not.toHaveBeenCalled();
-    expect(d.sendConfirmationEmail).not.toHaveBeenCalled();
-  });
-
-  it("M2 a missing monthly_budget is refused the same way", async () => {
-    const d = deps();
-    const result = await createEmailAccount(
-      input({ surveyBody: { monthly_income: 2000 } }),
-      d
-    );
-    expect(result.status).toBe(400);
-    expect(result.body).toEqual({
-      success: false,
-      message: INVALID_MONTHLY_SPENDING_MESSAGE,
-      code: INVALID_MONTHLY_AMOUNT,
-    });
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-    expect(d.insertProfile).not.toHaveBeenCalled();
-    expect(d.insertSurveyResponse).not.toHaveBeenCalled();
-  });
-
-  it("M3 a paused signup answers 403 whatever the amounts are", async () => {
-    const d = deps({ isSignupDisabled: vi.fn(() => true) });
-    const result = await createEmailAccount(
-      input({ surveyBody: { monthly_income: 0 } }),
-      d
-    );
-    expect(result.status).toBe(403);
-    expect(d.generateSignupLink).not.toHaveBeenCalled();
-  });
-
-  it("M4 the first name is checked before the amounts", async () => {
-    const d = deps();
-    const result = await createEmailAccount(
-      input({ firstName: null, surveyBody: { monthly_income: -5 } }),
-      d
-    );
-    expect(result.body).toEqual({ success: false, message: "First name is required" });
-  });
-
-  it("M5 the refused value appears in no log line and not in the body", async () => {
-    const d = deps();
-    const result = await createEmailAccount(
-      input({ surveyBody: { monthly_income: 7654321, monthly_budget: 1500 } }),
-      d
-    );
-    expect(result.status).toBe(400);
-    expect(JSON.stringify(result.body)).not.toContain("7654321");
-    for (const line of logLines(d)) {
-      expect(line).not.toContain("7654321");
+  it("MK1 the placeholder password the route passes meets the policy (generatePlaceholderPassword)", async () => {
+    const { generatePlaceholderPassword } = await import("../resendConfirmation");
+    const d = deps({ randomPassword: generatePlaceholderPassword });
+    await runSignupStepOne(NORMALIZED, d);
+    const passwords = [
+      ...d.createMarkedUser.mock.calls.map(([args]) => args.password),
+      ...d.generateSignupLink.mock.calls.map(([args]) => args.password),
+    ];
+    expect(passwords).toHaveLength(2);
+    for (const password of passwords) {
+      expect(validatePassword(password).isValid).toBe(true);
     }
   });
 });

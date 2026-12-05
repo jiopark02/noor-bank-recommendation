@@ -17,7 +17,8 @@ import {
   liveAdapterDeps,
   readBankData,
   resolveToday,
-  runCashFlowEngine,
+  runCashFlowEngineWithInsights,
+  summaryConnections,
   toDisplayAccount,
   type FinanceSummaryResponse,
 } from "@/lib/plaidEngineAdapter";
@@ -29,8 +30,10 @@ const SUMMARY_NOT_COMPUTED = "We couldn't compute your summary right now.";
  * POST /api/finance/summary
  *
  * The money figures the dashboard and the money screen show: the signed-in
- * user's accounts, the finance engine's summary over them, the transactions
- * of the display window, and each bank connection's status. Every amount on
+ * user's accounts, the finance engine's summary over them, the insights read
+ * from the same engine answer, the transactions of the display window, and
+ * each bank connection's status with when that bank last sent its
+ * transactions. Every amount on
  * those screens comes from here; the screens only format it.
  *
  * The user is the verified token's user. Two body fields are read:
@@ -90,9 +93,10 @@ export async function POST(request: NextRequest) {
     // Read the clock and decide "today" once: the read window, the cash-flow
     // period and every date the engine works out come from this one date.
     const now = new Date();
-    const { today, dateBasis } = resolveToday(auth.body.timeZone, now);
+    const userToday = resolveToday(auth.body.timeZone, now);
+    const { today } = userToday;
     console.log(
-      `[finance-summary] date_basis=${dateBasis === "user_time_zone" ? "user" : "utc_fallback"} ` +
+      `[finance-summary] date_basis=${userToday.dateBasis === "user_time_zone" ? "user" : "utc_fallback"} ` +
         `engine_pkg=${ENGINE_VERSION}`
     );
     const readWindow = bankWindow(today, READ_WINDOW_DAYS);
@@ -109,19 +113,21 @@ export async function POST(request: NextRequest) {
     // input would show real-looking zeros. The statuses still go back, so the
     // screens can say which bank needs attention.
     const anyRead = read.connections.some((c) => c.status === "ok");
+    // One engine run gives both the figures and the insights.
+    const computed = anyRead
+      ? runCashFlowEngineWithInsights(read, {
+          ...userToday,
+          nowIso: now.toISOString(),
+          readWindow,
+          period,
+        })
+      : null;
     const body: FinanceSummaryResponse = {
       success: true,
-      connections: read.connections,
+      connections: summaryConnections(read),
       accounts: anyRead ? read.accounts.map(toDisplayAccount) : [],
-      summary: anyRead
-        ? runCashFlowEngine(read, {
-            nowIso: now.toISOString(),
-            today,
-            dateBasis,
-            readWindow,
-            period,
-          })
-        : null,
+      summary: computed ? computed.summary : null,
+      insights: computed ? computed.insights : null,
     };
     // The list the money screen shows, from this same read and window: the
     // screen makes no second read of the transactions. Only a request that
@@ -132,7 +138,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(body);
   } catch (error: unknown) {
     // The engine refusing the adapter's input is the adapter's bug; its
-    // answer lacking a field the screens read is a contract change. Either
+    // answer lacking a field the summary's field list names, whether or not a
+    // screen reads it yet, is a contract change. Either
     // way only a fixed code is logged: no input value, amount or id.
     if (error instanceof EngineContractBreach) {
       console.error(`[finance-summary] engine_input_error code=${error.code}`);

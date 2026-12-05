@@ -1,7 +1,10 @@
 // =============================================================================
 // What the dashboard and the money screen may show from a finance summary.
 //
-// Pure and client-safe: it imports types only. Both screens decide through
+// Pure and client-safe: besides types it imports only the sentence for a
+// failed re-link, from relinkNotice.ts, which itself imports nothing. This
+// file is loaded on the server too, so it must not import, directly or through
+// another file, anything that reads the session. Both screens decide through
 // here, so the rules below are executed by tests rather than read from page
 // source:
 //   - A figure is shown only for a summary that arrived in this load; while
@@ -14,10 +17,20 @@
 //   - Unknown recurring charges render as "Unknown", never as $0.00.
 //   - Figures or a transaction list over a period that may be incomplete
 //     carry one line saying so.
-//   - A response body missing a field the screens read is a failed read.
+//   - A response body missing a field its field list names is a failed read,
+//     whether or not a screen reads that field yet.
 //   - The transaction list is checked apart from the figures: a missing or
 //     wrong-shaped list fails the list only, never the figures, and is never
 //     drawn as an empty list.
+//   - The next step the engine picked is checked apart from the figures too:
+//     a missing or wrong-shaped one means no next step is shown, and the
+//     figures stay.
+//   - A linked bank's status label on the money screen says what the summary
+//     of this load read from that bank; with no summary, or no match for the
+//     bank in it, no label is drawn.
+//   - The date a screen gives its figures is the oldest last update among
+//     the banks read, on the calendar of the time zone the request carried;
+//     a bank read with no last update says so instead of a date.
 // Data issues in the summary (for example, transactions in Plaid's catch-all
 // category) are information about the figures, not a connection problem: they
 // create no action and do not hide safe-to-spend.
@@ -28,11 +41,13 @@ import type {
   BankConnectionStatus,
   DisplayTransaction,
   FinanceSummaryResponse,
+  RouteInsights,
 } from "./plaidEngineAdapter";
+import { relinkNoticeMessage, type RelinkNotice } from "./relinkNotice";
 
 /**
  *   ready       - a summary for a connected bank arrived; show its numbers.
- *   none        - no active connection; zeros are true.
+ *   none        - no active connection; no figure is drawn.
  *   unavailable - the load failed, or no bank could be read; numbers unknown.
  *   loading     - connected, no answer yet.
  */
@@ -82,6 +97,125 @@ export function formatCalendarDay(isoDate: string): string {
   const date = new Date(isoDate + "T00:00:00Z");
   if (isNaN(date.getTime())) return isoDate;
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+// An instant as the summary sends one: seconds required, a fraction of any
+// length, and a zone of "Z" or ±hh:mm.
+const INSTANT =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+/**
+ * An instant's milliseconds since the epoch, or null for anything else. Read
+ * here rather than by Date.parse, whose handling of a fraction that is not
+ * three digits long differs between browsers. "Z" and an offset that name
+ * the same moment give the same number.
+ */
+export function instantMillis(value: string): number | null {
+  const m = INSTANT.exec(value);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (year < 1000 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  const midnight = new Date(Date.UTC(year, month - 1, day));
+  if (midnight.getUTCMonth() !== month - 1 || midnight.getUTCDate() !== day) return null;
+  const millis = m[7] === undefined ? 0 : Number((m[7] + "00").slice(0, 3));
+  let at = Date.UTC(year, month - 1, day, hour, minute, second, millis);
+  if (m[8] !== undefined) {
+    const offsetHours = Number(m[9]);
+    const offsetMinutes = Number(m[10]);
+    if (offsetHours > 23 || offsetMinutes > 59) return null;
+    const sign = m[8] === "+" ? 1 : -1;
+    at -= sign * (offsetHours * 60 + offsetMinutes) * 60_000;
+  }
+  return at;
+}
+
+/** A calendar day in a time zone: a key to compare days by, and the day as "Nov 27". */
+function dayIn(at: number, timeZone: string | null): { key: string; label: string } {
+  const read = (zone: string) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    }).formatToParts(new Date(at));
+    const part = (type: string) => {
+      for (let i = 0; i < parts.length; i++) if (parts[i].type === type) return parts[i].value;
+      return "";
+    };
+    return {
+      key: `${part("year")}-${part("month")}-${part("day")}`,
+      label: `${part("month")} ${part("day")}`,
+    };
+  };
+  if (timeZone !== null) {
+    try {
+      return read(timeZone);
+    } catch {
+      // A zone this browser does not know: the UTC calendar instead.
+    }
+  }
+  return read("UTC");
+}
+
+/**
+ * An instant as the calendar day it falls on in `timeZone` ("Nov 27"), or
+ * null when it is not an instant. A zone that is null, or that the browser
+ * does not know, reads the day on the UTC calendar.
+ */
+export function formatInstantDay(value: string, timeZone: string | null): string | null {
+  const at = instantMillis(value);
+  return at === null ? null : dayIn(at, timeZone).label;
+}
+
+/**
+ * Said when a bank that was read has no last update time. The cause is not
+ * known here (the bank sent none, our read of it failed, or the value was
+ * dropped on the way), so the sentence names none. It is said whether one
+ * bank or several were read, so it does not count banks. Money and Plan both
+ * show it.
+ */
+export const UPDATE_TIME_UNKNOWN = "Update time unavailable.";
+
+/**
+ * The one line saying how fresh the figures are, from the banks the summary
+ * read. Banks that were not read are named elsewhere and are not counted.
+ *   - a bank read with no last update (or one that is not an instant) means
+ *     the age of the figures is not known: UPDATE_TIME_UNKNOWN;
+ *   - every bank updated on the same day: "Updated Nov 27";
+ *   - otherwise the bank with the oldest update, by name: "Chase updated
+ *     Nov 24". On a tie the first in the summary's order is named.
+ * Days are counted in `timeZone`, the zone the summary request carried.
+ * null when no bank was read.
+ */
+export function connectionsUpdatedLine(
+  connections: ScreenSummaryResponse["connections"],
+  timeZone: string | null
+): string | null {
+  let any = false;
+  let oldest: { at: number; name: string } | null = null;
+  const days: string[] = [];
+  for (let i = 0; i < connections.length; i++) {
+    const c = connections[i];
+    if (c.status !== "ok") continue;
+    any = true;
+    const at = c.lastSuccessfulUpdate === null ? null : instantMillis(c.lastSuccessfulUpdate);
+    if (at === null) return UPDATE_TIME_UNKNOWN;
+    const day = dayIn(at, timeZone).key;
+    if (days.indexOf(day) < 0) days.push(day);
+    if (oldest === null || at < oldest.at) {
+      oldest = { at, name: c.institutionName || UNNAMED_BANK };
+    }
+  }
+  if (!any || oldest === null) return null;
+  const label = dayIn(oldest.at, timeZone).label;
+  return days.length === 1 ? `Updated ${label}` : `${oldest.name} updated ${label}`;
 }
 
 /**
@@ -299,36 +433,105 @@ export function describeBankAction(action: BankAction): string {
 
 export interface BankActionLine {
   action: BankAction;
-  /** Shown under this line only: the re-link request for this bank failed. */
+  /** Shown under this line only: the re-link of this bank did not go through. */
   relinkError: string | null;
 }
 
 /**
- * The action lines to draw, with a failed re-link request attached to the
- * line of the bank it was for. A failed re-link request is about that bank
- * only: every line stays, including that bank's re-link line (so it can be
- * tried again), and it does not touch the figures — it is never an input to
- * summaryLoadInputs or decideBankView.
+ * The action lines to draw, with a failed re-link attached to the line of the
+ * bank it was for, in the sentence for why it failed. A failed re-link is
+ * about that bank only: every line stays, including that bank's re-link line
+ * (so it can be tried again), and it does not touch the figures — it is never
+ * an input to summaryLoadInputs or decideBankView.
  */
 export function bankActionLines(
   actions: BankAction[],
-  relinkFailedItemId: string | null
+  relinkNotice: RelinkNotice | null
 ): BankActionLine[] {
   return actions.map((action) => ({
     action,
     relinkError:
-      action.kind === "relink" && action.itemId === relinkFailedItemId
-        ? `We couldn't start re-linking ${action.institutionName}. Please try again in a moment.`
+      relinkNotice !== null &&
+      action.kind === "relink" &&
+      action.itemId === relinkNotice.itemId
+        ? relinkNoticeMessage(relinkNotice.kind, action.institutionName)
         : null,
   }));
+}
+
+// ---- the linked-bank list -------------------------------------------------------
+
+export const CONNECTION_STATUS_LABEL_OK = "Connected";
+export const CONNECTION_STATUS_LABEL_LOGIN_REQUIRED = "Sign-in needed";
+export const CONNECTION_STATUS_LABEL_SYNCING = "Importing";
+export const CONNECTION_STATUS_LABEL_FAILED = "Couldn't reach";
+
+/**
+ * The short label for what a summary said about one connection, or null for
+ * any value that is not one of the summary's statuses. Decided by a switch,
+ * never by a lookup in an object: a value such as "constructor" has no label.
+ */
+export function connectionStatusLabel(status: string): string | null {
+  switch (status) {
+    case "ok":
+      return CONNECTION_STATUS_LABEL_OK;
+    case "login_required":
+      return CONNECTION_STATUS_LABEL_LOGIN_REQUIRED;
+    case "syncing":
+      return CONNECTION_STATUS_LABEL_SYNCING;
+    case "failed":
+      return CONNECTION_STATUS_LABEL_FAILED;
+    default:
+      return null;
+  }
+}
+
+export interface LinkedBankRow {
+  itemId: string;
+  institutionName: string;
+  /** null: draw no status line for this bank. */
+  statusLabel: string | null;
+}
+
+/**
+ * The rows of the money screen's linked-bank list: one row for every listed
+ * connection, in the list's order, whatever is known about it. A row is never
+ * left out, so every listed bank keeps its place and its remove control.
+ *
+ * A row's status label says what the summary of this load read from that bank,
+ * matched by item id. It is null when there is no summary (still loading, or
+ * the load failed), when the summary names no connection with that item id,
+ * and when the status it names is not one this module knows. The stored status
+ * of a listed connection is not an input: the parameter type does not carry
+ * it.
+ */
+export function linkedBankRows(
+  connections: ReadonlyArray<{ itemId: string; institutionName: string }>,
+  response: ScreenSummaryResponse | null
+): LinkedBankRow[] {
+  const rows: LinkedBankRow[] = [];
+  for (let i = 0; i < connections.length; i++) {
+    const itemId = connections[i].itemId;
+    let statusLabel: string | null = null;
+    if (response !== null) {
+      for (let j = 0; j < response.connections.length; j++) {
+        if (response.connections[j].itemId !== itemId) continue;
+        statusLabel = connectionStatusLabel(response.connections[j].status);
+        break;
+      }
+    }
+    rows.push({ itemId, institutionName: connections[i].institutionName, statusLabel });
+  }
+  return rows;
 }
 
 // ---- response shape -----------------------------------------------------------
 
 //
-// The fields the two screens and this module read from each response body are
-// listed once, below. The same list gives both the check a 2xx body must pass
-// and the type the screens receive, so:
+// The fields the route sends in each response body are listed once, below.
+// Every field the two screens and this module read is among them; some listed
+// fields are sent before any screen reads them. The same list gives both the
+// check a 2xx body must pass and the type the screens receive, so:
 //   - a body missing a listed field, or carrying it with the wrong type, is a
 //     failed read (null), never something drawn as $NaN or a crash;
 //   - a field the screens read that is not listed is a type error, because
@@ -373,6 +576,8 @@ const CONNECTION_FIELDS = {
   itemId: "string",
   institutionName: "string|null",
   status: { oneOf: ["ok", "login_required", "syncing", "failed"] },
+  // When the bank last sent its transactions; null when it is not known.
+  lastSuccessfulUpdate: "string|null",
 } as const;
 
 const COMPLETENESS = { oneOf: ["complete", "possibly_truncated", "unknown"] } as const;
@@ -385,7 +590,8 @@ const TRANSACTION_FIELDS = {
   pending: "boolean",
   name: "string",
   merchantName: "string|null",
-  category: { listOf: "string" },
+  // Plaid's primary personal finance category, such as "FOOD_AND_DRINK".
+  pfcPrimary: "string|null",
 } as const;
 
 /**
@@ -395,30 +601,65 @@ const TRANSACTION_FIELDS = {
  */
 export const ENGINE_SUMMARY_FIELDS = {
   coverage: { safeToSpendShowable: "boolean" },
+  // Of the display window's cash flow only its completeness is listed; its
+  // income and spending totals are not listed, so they are not sent.
   cashFlow: {
-    incomeCents: "number",
-    spendingNetCents: "number",
     period: { completeness: COMPLETENESS },
   },
   safeToSpend: {
     status: { oneOf: ["computed", "unavailable"] },
     reason: "string|null",
     amountCents: "number|null",
-    // Both are null when the figure could not be computed. Of the totals, only
-    // the cash the figure starts from and the cushion it leaves in the account
-    // are read: the figure also sets money aside that the totals do not
-    // itemize, so the screens never list a breakdown that would not add up to
-    // it.
+    // What the figure keeps back for the horizon: amountCents is the cash
+    // less pending moves less this. null when the figure could not be
+    // computed.
+    keepCents: "number|null",
+    // All three are null when the figure could not be computed. The screens
+    // read only the horizon's end and rule and, of the totals, the cash the
+    // figure starts from and the cushion it leaves in the account. keepCents,
+    // the other totals, the horizon's start and length, and the cushion,
+    // essential and discretionary inputs are sent, but the screens do not
+    // read them yet.
+    // The totals are each rounded to the cent on their own, while keepCents
+    // rounds the sum of the buffer, essential and discretionary amounts up
+    // once, so the totals other than spendableCashCents and pendingMovesCents
+    // can add up to a few cents more or less than keepCents. A screen that
+    // must match the figure to the cent uses keepCents.
     horizon: {
       orNull: {
+        from: "string",
         to: "string",
+        days: "number",
         rule: { oneOf: ["next_income_date", "end_of_calendar_month"] },
       },
     },
     totals: {
       orNull: {
         spendableCashCents: "number",
+        upcomingRecurringCents: "number",
+        reservedCreditCents: "number",
+        bufferCents: "number",
+        essentialCents: "number",
+        discretionaryCents: "number",
+        lastYearReserveCents: "number",
+        plannedExpensesCents: "number",
+        pendingMovesCents: "number",
         cushionFloorCents: "number",
+        nextCycleDeficitCents: "number",
+        detectedTransfersCents: "number",
+      },
+    },
+    // Only the aggregate inputs: no per-row list of the engine's inputs is
+    // sent. windowDays is null when no spending window was measured.
+    inputs: {
+      orNull: {
+        cushionFloor: {
+          cents: "number",
+          source: { oneOf: ["user", "default"] },
+          asOf: "string|null",
+        },
+        essential: { cents: "number", days: "number", windowDays: "number|null" },
+        discretionary: { cents: "number", days: "number", windowDays: "number|null" },
       },
     },
   },
@@ -457,7 +698,11 @@ export const CREDIT_UTILIZATION_FIELDS = {
   },
 } as const;
 
-/** Every summary field the dashboard, the money screen and this module read. */
+/**
+ * Every summary field the route sends. It holds every field the dashboard,
+ * the money screen and this module read; some of its fields no screen reads
+ * yet.
+ */
 export const SCREEN_SUMMARY_FIELDS = {
   ...ENGINE_SUMMARY_FIELDS,
   creditUtilization: CREDIT_UTILIZATION_FIELDS,
@@ -467,7 +712,11 @@ export const SCREEN_SUMMARY_FIELDS = {
   cashBalanceCents: "number|null",
 } as const;
 
-/** What the dashboard, the money screen and this module read from a summary body. */
+/**
+ * The fields of a summary body the route sends and the screens check. It
+ * holds every field the dashboard, the money screen and this module read from
+ * one; some of its fields no screen reads yet.
+ */
 export const SUMMARY_RESPONSE_FIELDS = {
   connections: { listOf: CONNECTION_FIELDS },
   accounts: {
@@ -492,8 +741,190 @@ export const SUMMARY_RESPONSE_FIELDS = {
  */
 export const SUMMARY_TRANSACTIONS_FIELDS = { listOf: TRANSACTION_FIELDS } as const;
 
+/** The kinds of next step the cash-flow engine can pick. */
+export const NEXT_ACTION_KINDS = [
+  "fix_connection",
+  "cover_bills",
+  "move_to_checking",
+  "move_to_emergency",
+  "pay_card",
+  "review_recurring",
+  "safe_spend",
+] as const;
+
+/**
+ * The one next step the engine picked, the `nextAction` field of a summary:
+ * why it was picked, and the picked step's kind and amount. `pick` is null
+ * when the engine picked nothing. Checked apart from SCREEN_SUMMARY_FIELDS,
+ * like the transaction list: a bad next step must not fail the figures.
+ * Nothing else the engine says about its candidates is sent.
+ */
+export const SUMMARY_NEXT_ACTION_FIELDS = {
+  reason: { oneOf: ["best", "kept_current", "data_incomplete", "nothing_to_do"] },
+  pick: {
+    orNull: {
+      kind: { oneOf: NEXT_ACTION_KINDS },
+      // null for a step that has no amount.
+      amountCents: "number|null",
+    },
+  },
+} as const;
+
+export type ScreenNextAction = FieldsOf<typeof SUMMARY_NEXT_ACTION_FIELDS>;
+
+/**
+ * Why a section of the summary's insights has no value:
+ *   not_enough_history - the banks have not sent enough history yet;
+ *   data_problem       - what the banks sent could not be used as it is
+ *                        (an incomplete read, or an answer that could not be
+ *                        read). When a bank was not read, every section is a
+ *                        data problem, so no section carries the figures of
+ *                        the remaining banks as if they were the whole;
+ *   not_applicable     - every bank was read, and the section has nothing of
+ *                        its own kind to show.
+ */
+export const INSIGHT_MISSING = ["not_enough_history", "data_problem", "not_applicable"] as const;
+export type InsightMissing = (typeof INSIGHT_MISSING)[number];
+
+/** How often a recurring deposit arrives, as Plaid reports it. */
+export const INSIGHT_FREQUENCIES = [
+  "WEEKLY",
+  "BIWEEKLY",
+  "SEMI_MONTHLY",
+  "MONTHLY",
+  "ANNUALLY",
+  "UNKNOWN",
+] as const;
+
+const INSIGHT_MISSING_FIELD = { orNull: { oneOf: INSIGHT_MISSING } } as const;
+const MONTH_LIST = { listOf: "string" } as const;
+const COUNT_CENTS = { count: "number", cents: "number" } as const;
+
+/**
+ * The `insights` field of a summary body: figures read from the same engine
+ * answer as the summary, grouped by section. Every section has the same shape, `{ value, missing }`,
+ * and exactly one of the two is null; when a bank was not read, every section
+ * has no value (InsightMissing). Amounts are integer cents (USD), ratios
+ * basis points written `…Bp`, months "YYYY-MM". Checked apart from
+ * SUMMARY_RESPONSE_FIELDS, like the transaction list: a bad section must not
+ * fail the figures.
+ */
+export const SUMMARY_INSIGHTS_FIELDS = {
+  monthlyFlow: {
+    // One row per full calendar month counted.
+    months: {
+      value: {
+        orNull: {
+          listOf: {
+            month: "string",
+            essentialCents: "number",
+            lumpyCents: "number",
+            discretionaryCents: "number",
+            debtPaymentsCents: "number",
+          },
+        },
+      },
+      missing: INSIGHT_MISSING_FIELD,
+    },
+    // Monthly averages over the months listed in it.
+    average: {
+      value: {
+        orNull: {
+          incomeCents: "number",
+          spendingCents: "number",
+          surplusCents: "number",
+          savingsRateBp: "number",
+          housingRatioBp: "number",
+          debtPaymentRatioBp: "number",
+          fixedCostRatioBp: "number|null",
+          months: MONTH_LIST,
+        },
+      },
+      missing: INSIGHT_MISSING_FIELD,
+    },
+    // Income from recurring deposits the bank reports as regular, per month.
+    regularIncome: {
+      value: { orNull: { monthlyCents: "number" } },
+      missing: INSIGHT_MISSING_FIELD,
+    },
+    // Income outside those deposits, per month: the lower quartile, the
+    // median and the upper quartile over the months listed.
+    irregularIncome: {
+      value: {
+        orNull: {
+          lowCents: "number",
+          midCents: "number",
+          highCents: "number",
+          months: MONTH_LIST,
+        },
+      },
+      missing: INSIGHT_MISSING_FIELD,
+    },
+  },
+  // Savings balances, and how many months of essential spending they cover,
+  // times 100. Exactly one of monthsCoveredTimes100 and monthsMissing is null.
+  emergencyFund: {
+    value: {
+      orNull: {
+        currentCents: "number",
+        monthsCoveredTimes100: "number|null",
+        monthsMissing: INSIGHT_MISSING_FIELD,
+      },
+    },
+    missing: INSIGHT_MISSING_FIELD,
+  },
+  // Interest charged on each card over the last three full months. accountId
+  // is the card's accountId in the body's accounts. Exactly one of
+  // interestCents and missing is null on each card.
+  cardInterest: {
+    value: {
+      orNull: {
+        listOf: {
+          accountId: "string",
+          interestCents: "number|null",
+          months: MONTH_LIST,
+          missing: INSIGHT_MISSING_FIELD,
+        },
+      },
+    },
+    missing: INSIGHT_MISSING_FIELD,
+  },
+  // Recurring deposits the engine counts toward regular income: mature,
+  // active and of a known frequency. name is null when the bank gave
+  // the deposit no name; amountCents is positive, or null when not known in
+  // US dollars.
+  recurringDeposits: {
+    value: {
+      orNull: {
+        listOf: {
+          name: "string|null",
+          frequency: { oneOf: INSIGHT_FREQUENCIES },
+          amountCents: "number|null",
+        },
+      },
+    },
+    missing: INSIGHT_MISSING_FIELD,
+  },
+  // What the cash flow of the display window does not count as income or
+  // spending: money moved under a transfer category, and card payments. The
+  // refunds are counted: refundsCents is what they took off the window's
+  // spending, which is already net of them.
+  leftOut: {
+    value: {
+      orNull: {
+        transfers: COUNT_CENTS,
+        cardPayments: COUNT_CENTS,
+        refundsCents: "number",
+      },
+    },
+    missing: INSIGHT_MISSING_FIELD,
+  },
+} as const;
+
+export type ScreenInsights = FieldsOf<typeof SUMMARY_INSIGHTS_FIELDS>;
+
 export type ScreenSummaryResponse = FieldsOf<typeof SUMMARY_RESPONSE_FIELDS>;
-/** The engine's part of a summary, as the screens read it. */
+/** The engine's part of a summary, as the route sends it and the screens receive it. */
 export type EngineSummaryFields = FieldsOf<typeof ENGINE_SUMMARY_FIELDS>;
 export type ScreenSummary = NonNullable<ScreenSummaryResponse["summary"]>;
 export type ScreenTransaction = FieldsOf<typeof TRANSACTION_FIELDS>;
@@ -507,6 +938,21 @@ export type RouteBodiesSatisfyScreenFields = Holds<
 export type RouteTransactionsSatisfyScreenFields = Holds<
   [DisplayTransaction] extends [ScreenTransaction] ? true : false
 >;
+
+/** Compile-time only: the next step the route declares it sends fits its field list. */
+export type RouteNextActionSatisfiesScreenFields = Holds<
+  [NonNullable<FinanceSummaryResponse["summary"]>["nextAction"]] extends [ScreenNextAction | null]
+    ? true
+    : false
+>;
+
+/** Compile-time only: the insights the route builds fit their field list. */
+export type RouteInsightsSatisfyScreenFields = Holds<
+  [RouteInsights] extends [ScreenInsights] ? true : false
+>;
+
+/** Compile-time only: no part of the insights the route builds is `any`. */
+export type RouteInsightsHaveNoAny = Holds<NoAnyDeep<RouteInsights>>;
 
 /** True only for `any`. */
 export type IsAny<T> = 0 extends 1 & T ? true : false;
@@ -616,10 +1062,10 @@ export function pickFields(spec: FieldSpec, value: unknown): Picked {
 }
 
 /**
- * A summary response body, or null when it lacks a field the screens read or
- * carries one with the wrong type. A wrong-shaped 2xx is a failed read, never
- * an empty one: read as empty it would show $0.00 as if it were the user's
- * real figure.
+ * A summary response body, or null when it lacks a field its field list names
+ * or carries one with the wrong type, whether or not a screen reads that field
+ * yet. A wrong-shaped 2xx is a failed read, never an empty one: read as empty
+ * it would show $0.00 as if it were the user's real figure.
  */
 export function parseFinanceSummaryResponse(value: unknown): ScreenSummaryResponse | null {
   if (!fitsFields(SUMMARY_RESPONSE_FIELDS, value)) return null;
@@ -648,6 +1094,83 @@ export function parseSummaryTransactions(body: unknown): ScreenTransaction[] | n
   if (!isRecord(body)) return null;
   const list = body.transactions;
   return fitsFields(SUMMARY_TRANSACTIONS_FIELDS, list) ? (list as ScreenTransaction[]) : null;
+}
+
+/**
+ * The next step a summary body carries, or null when the body has no
+ * summary, the summary carries no next step, or the next step has a missing
+ * or wrongly typed field. Only the listed fields are returned. null never
+ * changes how the figures are read.
+ */
+export function parseSummaryNextAction(body: unknown): ScreenNextAction | null {
+  if (!isRecord(body) || !isRecord(body.summary)) return null;
+  const next = body.summary.nextAction;
+  if (next === null || next === undefined) return null;
+  const picked = pickFields(SUMMARY_NEXT_ACTION_FIELDS, next);
+  return picked.ok ? (picked.value as ScreenNextAction) : null;
+}
+
+/** Exactly one of a value and the reason it is missing is null. */
+function oneOfTwoNull(value: unknown, missing: unknown): boolean {
+  return (value === null) !== (missing === null);
+}
+
+/** Every section, and every pair inside one, has exactly one of its two null. */
+function insightsPairsHold(insights: ScreenInsights): boolean {
+  const flow = insights.monthlyFlow;
+  const sections: Array<{ value: unknown; missing: unknown }> = [
+    flow.months,
+    flow.average,
+    flow.regularIncome,
+    flow.irregularIncome,
+    insights.emergencyFund,
+    insights.cardInterest,
+    insights.recurringDeposits,
+    insights.leftOut,
+  ];
+  for (let i = 0; i < sections.length; i++) {
+    if (!oneOfTwoNull(sections[i].value, sections[i].missing)) return false;
+  }
+  const fund = insights.emergencyFund.value;
+  if (fund !== null && !oneOfTwoNull(fund.monthsCoveredTimes100, fund.monthsMissing)) return false;
+  const cards = insights.cardInterest.value;
+  if (cards !== null) {
+    for (let i = 0; i < cards.length; i++) {
+      if (!oneOfTwoNull(cards[i].interestCents, cards[i].missing)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The insights a summary body carries, or null when it carries none, or when
+ * any part of them has a missing or wrongly typed field, or a value and its
+ * missing reason that are both null or both set. Only the listed fields are
+ * returned. null never changes how the figures are read.
+ */
+export function parseSummaryInsights(body: unknown): ScreenInsights | null {
+  if (!isRecord(body)) return null;
+  const raw = body.insights;
+  if (raw === null || raw === undefined) return null;
+  const picked = pickFields(SUMMARY_INSIGHTS_FIELDS, raw);
+  if (!picked.ok) return null;
+  const insights = picked.value as ScreenInsights;
+  return insightsPairsHold(insights) ? insights : null;
+}
+
+const CATEGORY_CODE = /^[A-Z][A-Z_]{0,63}$/;
+
+/**
+ * A transaction's primary category as words: "FOOD_AND_DRINK" reads "Food and
+ * drink". null when the bank gave none, or gave something that is not such a
+ * code, so no raw value is drawn.
+ */
+export function transactionCategoryLabel(txn: { pfcPrimary: string | null }): string | null {
+  const code = txn.pfcPrimary;
+  if (code === null || !CATEGORY_CODE.test(code)) return null;
+  const words = code.toLowerCase().split("_").filter((w) => w !== "").join(" ");
+  if (words === "") return null;
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** Shown in place of the transaction list when the list could not be read. */
@@ -721,12 +1244,13 @@ export type SpendableCashTile =
   | { kind: "unknown" };
 
 /**
- * What the "Spendable cash" tile shows. With no summary (no connection) the
- * zero is true. A summary whose safe-to-spend was not computed shows no
- * amount: the cash it would have used is not known to be complete or fresh.
- * The one exception is a figure held back only because no bank reported a
- * recurring charge: the balances are known then, so the tile shows the cash
- * total the summary carries for that case, when it carries one.
+ * The cash behind safe-to-spend. With no summary (no connection) the zero is
+ * true. A summary whose safe-to-spend was not computed has no amount: the
+ * cash it would have used is not known to be complete or fresh. The one
+ * exception is a figure held back only because no bank reported a recurring
+ * charge: the balances are known then, so the amount is the cash total the
+ * summary carries for that case, when it carries one. No screen draws it
+ * now; the engine-flow tests read it to hold when that cash total is sent.
  */
 export function spendableCashTile(summary: ScreenSummary | null): SpendableCashTile {
   if (summary === null) return { kind: "amount", cents: 0 };
@@ -745,25 +1269,17 @@ export function spendableCashTile(summary: ScreenSummary | null): SpendableCashT
   return { kind: "unknown" };
 }
 
-export const NO_CASH_ACCOUNT_LABEL = "No checking account linked";
 export const NO_CASH_ACCOUNT_HINT = "Link a checking account to see your cash balance.";
-
-/**
- * The tile's amount, or null when it has none to show: formatted with
- * formatCentsOrDash, an unknown amount is a dash. A tile with no checking
- * account shows NO_CASH_ACCOUNT_LABEL in its place.
- */
-export function spendableCashCents(tile: SpendableCashTile): number | null {
-  return tile.kind === "amount" ? tile.cents : null;
-}
 
 /**
  * Why a safe-to-spend figure is not shown, or null when it is.
  *   banks_not_read     - a connection was not read
- *   no_cash_account    - no cash account, or none with a balance
+ *   no_cash_account    - no cash account is linked
  *   balance_unknown    - a balance is missing or has not updated recently
  *   recurring_unknown  - recurring charges could not be read or are unknown
  *   history_incomplete - the transaction history is not complete yet
+ *   pay_cycles_short   - the pay history does not cover two full pay cycles
+ *   payday_unconfirmed - the next payday cannot be confirmed
  *   other              - any other reason
  */
 export type SafeToSpendHidden =
@@ -772,6 +1288,8 @@ export type SafeToSpendHidden =
   | "balance_unknown"
   | "recurring_unknown"
   | "history_incomplete"
+  | "pay_cycles_short"
+  | "payday_unconfirmed"
   | "other";
 
 export function safeToSpendHiddenReason(
@@ -788,7 +1306,6 @@ export function safeToSpendHiddenReason(
   }
   switch (s.reason) {
     case "no_cash_account":
-    case "no_spendable_balance":
       return "no_cash_account";
     case "null_balance":
     case "stale_balance":
@@ -799,29 +1316,36 @@ export function safeToSpendHiddenReason(
       return "recurring_unknown";
     case "history_incomplete":
       return "history_incomplete";
+    case "insufficient_buffer_windows":
+      return "pay_cycles_short";
+    case "no_income_cycle":
+      return "payday_unconfirmed";
     default:
       return "other";
   }
 }
 
 /**
- * What the dashboard says when it gives no safe-to-spend figure, by reason.
- * A bank that was not read has its own message on the dashboard, naming
- * what to do for each bank, so it has no entry here.
+ * What the dashboard says when it gives no spending figure, by reason: a fact
+ * about the data or about the user's own accounts, naming no amount. A bank
+ * that was not read has its own sentence (SAFE_TO_SPEND_BANKS_NOT_READ).
  */
 export const HIDDEN_SAFE_TO_SPEND_ANSWER: Readonly<
   Record<Exclude<SafeToSpendHidden, "banks_not_read">, string>
 > = {
-  no_cash_account:
-    "I don't see a checking balance to work from yet, so I can't give a spending number.",
-  balance_unknown:
-    "I can't see an up-to-date balance for your account yet, so I'm not giving a spending number.",
-  recurring_unknown:
-    "I can't tell what recurring charges you have yet, so I'm not giving a spending number.",
-  history_incomplete:
-    "I don't have your full transaction history yet, so I'm not giving a spending number.",
-  other: "I can't work out a spending number from these accounts yet.",
+  no_cash_account: "No checking account is linked, so there is no spending number.",
+  balance_unknown: "A balance isn't up to date yet, so there is no spending number.",
+  recurring_unknown: "Recurring charges aren't known yet, so there is no spending number.",
+  history_incomplete: "The transaction history isn't complete yet, so there is no spending number.",
+  pay_cycles_short:
+    "Your pay history doesn't show two full pay cycles yet, so there is no spending number.",
+  payday_unconfirmed: "Your next payday can't be confirmed yet, so there is no spending number.",
+  other: "A spending number can't be worked out from these accounts yet.",
 };
+
+/** Said in place of the figure when a bank was not read. */
+export const SAFE_TO_SPEND_BANKS_NOT_READ =
+  "Not every bank was read, so there is no spending number yet.";
 
 /** Plain code-unit order, the same on every platform and in every locale. */
 function compareText(a: string, b: string): number {
@@ -882,52 +1406,227 @@ export function recurringDateLine(item: {
   return "date";
 }
 
+// ---- the dashboard's status card and the charges coming up -----------------------
+
+/** A link drawn on the dashboard: where the user can do something. It changes nothing. */
+export interface DashboardLink {
+  href: string;
+  label: string;
+}
+
+/** The one place the dashboard sends a bank that needs signing in again. */
+export const DASHBOARD_RECONNECT: DashboardLink = { href: "/money", label: "Reconnect" };
+
 /**
- * The dashboard's safe-to-spend lines, after its greeting. What the figure
- * sets aside is named in words, never itemized, because the parts the summary
- * carries do not add up to it. A negative figure is the shortfall, stated as
- * its absolute value.
- *
- * The figure is what is left after a cushion is kept in the account, and the
- * answer says so with the cushion's amount, the only other amount in the
- * lines. That amount is the one the figure was computed with, passed in; it
- * is never written here. With no cushion (0, or none given) the answer names
- * none.
+ * The status card at the top of the dashboard. Every amount in it is one
+ * amount the summary sent, formatted once; nothing is added or taken away.
+ *   short     - draw a status dot and `line`; `action`, when not null, is a
+ *               link row under it to where the move can be made
+ *   free      - draw a status dot and `line`
+ *   held_back - draw a grey dot and `line`, which names no amount
+ * `cushion`, when not null, is the one line the status line opens to.
  */
-export function safeToSpendLines(
-  amountCents: number,
-  horizon: { to: string; rule: string },
-  cushionFloorCents: number | null
-): { statement: string; answer: string } {
-  const reach = safeToSpendHorizonPhrase(horizon);
-  const cushion =
-    cushionFloorCents !== null && cushionFloorCents > 0 ? formatCents(cushionFloorCents) : null;
-  if (amountCents >= 0) {
-    return {
-      statement: `You have about ${formatCents(amountCents)} to spend ${reach}.`,
-      answer:
-        "That's what's left after setting aside upcoming bills, card payments, your usual spending and other expected costs" +
-        (cushion === null ? "." : `, and keeping a ${cushion} cushion in your account.`),
-    };
-  }
-  return {
-    statement: `What I'd set aside ${reach} comes to about ${formatCents(
-      -amountCents
-    )} more than your cash.`,
-    answer:
-      "That covers upcoming bills, card payments, your usual spending and other expected costs" +
-      (cushion === null ? "." : `, plus a ${cushion} cushion I'd keep in your account.`),
-  };
+export type DashboardStatus =
+  | { kind: "short"; line: string; action: DashboardLink | null; cushion: string | null }
+  | { kind: "free"; line: string; cushion: string | null }
+  | { kind: "held_back"; line: string };
+
+/** The cushion line under a figure the cushion was kept out of. */
+export function cushionLine(cushionFloorCents: number | null): string | null {
+  if (cushionFloorCents === null || cushionFloorCents <= 0) return null;
+  return `Your ${formatCents(cushionFloorCents)} cushion isn't counted as spendable.`;
 }
 
 /**
- * How far the safe-to-spend figure reaches, for a sentence: "through Nov 30"
- * when it runs to the end of the month, and "until your next income on
- * Nov 21" when it runs to the next income date, which it does not include.
+ * The status, decided in this order:
+ *   1. The figure may not be shown (safeToSpendHiddenReason), or the engine
+ *      sent no amount: held back, with the sentence for the reason.
+ *   2. The engine's pick is a shortfall in checking (cover_bills or
+ *      move_to_checking) with an amount above zero: short by that amount,
+ *      with the move as the action. It is the one shortfall amount on the
+ *      card; the safe-to-spend amount is not drawn beside it.
+ *   3. Otherwise the safe-to-spend amount: 0 or more is free to spend, below
+ *      0 is short by its absolute value, with no action.
+ * The engine picks a shortfall only when it computed the figure, so rule 1
+ * never hides a shortfall the figure would have shown.
+ *
+ * The date is the figure's horizon: "until" the next income date, which the
+ * figure does not include, and "through" the month's last day, which it does.
+ * The action names no account: the engine sends none to the browser, and it
+ * takes a move from savings only from a savings-type account.
  */
-export function safeToSpendHorizonPhrase(horizon: { to: string; rule: string }): string {
-  const day = formatCalendarDay(horizon.to);
-  return horizon.rule === "next_income_date"
-    ? `until your next income on ${day}`
-    : `through ${day}`;
+export function dashboardStatus(
+  view: BankView,
+  summary: ScreenSummary,
+  next: ScreenNextAction | null
+): DashboardStatus {
+  const s = summary.safeToSpend;
+  const reason = safeToSpendHiddenReason(view, summary);
+  if (reason === "banks_not_read") return { kind: "held_back", line: SAFE_TO_SPEND_BANKS_NOT_READ };
+  if (reason !== null) return { kind: "held_back", line: HIDDEN_SAFE_TO_SPEND_ANSWER[reason] };
+  if (s.amountCents === null || s.horizon === null || s.totals === null) {
+    return { kind: "held_back", line: HIDDEN_SAFE_TO_SPEND_ANSWER.other };
+  }
+  const day = formatCalendarDay(s.horizon.to);
+  const pick = next === null ? null : next.pick;
+  if (
+    pick !== null &&
+    (pick.kind === "cover_bills" || pick.kind === "move_to_checking") &&
+    pick.amountCents !== null &&
+    pick.amountCents > 0
+  ) {
+    const amount = formatCents(pick.amountCents);
+    return {
+      kind: "short",
+      line: `${amount} short by ${day}`,
+      action: {
+        href: "/money",
+        label: pick.kind === "move_to_checking" ? `Move ${amount} from savings` : `Add ${amount} to checking`,
+      },
+      // The shortfall is bills against the cash in checking; no cushion is in it.
+      cushion: null,
+    };
+  }
+  const cushion = cushionLine(s.totals.cushionFloorCents);
+  if (s.amountCents < 0) {
+    return { kind: "short", line: `${formatCents(-s.amountCents)} short by ${day}`, action: null, cushion };
+  }
+  const word = s.horizon.rule === "next_income_date" ? "until" : "through";
+  return { kind: "free", line: `${formatCents(s.amountCents)} free to spend ${word} ${day}`, cushion };
+}
+
+/** One charge coming up: its first letter, name, expected date and amount. */
+export interface ComingUpRow {
+  key: string;
+  initial: string;
+  name: string;
+  date: string;
+  amount: string;
+}
+
+/** At most this many charges are listed; the rest are on the money screen. */
+export const COMING_UP_ROWS = 3;
+
+/** Without a safe-to-spend horizon, charges this many days ahead are listed. */
+export const COMING_UP_DEFAULT_DAYS = 30;
+
+/** A recurring charge's amount as the money screen writes it. */
+export function monthlyAmountLabel(monthlyCents: number | null): string {
+  return monthlyCents === null ? "Amount unknown" : `${formatCents(monthlyCents)} a month`;
+}
+
+/** The first character of a name, upper-cased, kept whole when it is a surrogate pair. */
+export function nameInitial(name: string): string {
+  const t = name.trim();
+  if (t === "") return "?";
+  const code = t.charCodeAt(0);
+  const first = code >= 0xd800 && code <= 0xdbff && t.length > 1 ? t.slice(0, 2) : t.charAt(0);
+  return first.toUpperCase();
+}
+
+/** A calendar date (YYYY-MM-DD) plus `days`, on the UTC axis. */
+function addDays(isoDate: string, days: number): string {
+  const at = new Date(isoDate + "T00:00:00Z").getTime() + days * 86_400_000;
+  return new Date(at).toISOString().slice(0, 10);
+}
+
+/**
+ * Today as a calendar date (YYYY-MM-DD) in `timeZone`, the zone the summary
+ * request carried. A zone that is null, or that the browser does not know,
+ * reads the day on the UTC calendar.
+ */
+export function calendarDayIn(at: Date, timeZone: string | null): string {
+  const read = (zone: string) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(at);
+    const part = (type: string) => {
+      for (let i = 0; i < parts.length; i++) if (parts[i].type === type) return parts[i].value;
+      return "";
+    };
+    return `${part("year")}-${part("month")}-${part("day")}`;
+  };
+  if (timeZone !== null) {
+    try {
+      return read(timeZone);
+    } catch {
+      // A zone this browser does not know: the UTC calendar instead.
+    }
+  }
+  return read("UTC");
+}
+
+/**
+ * The recurring charges expected from today to the end of the safe-to-spend
+ * horizon, by date, at most COMING_UP_ROWS. Only the period is decided here;
+ * no amount is added up.
+ *   - A charge is listed only with a date the engine expected that has not
+ *     passed (recurringDateLine is "date" and the charge is not past due).
+ *   - The period ends at the horizon: before the next income date, which the
+ *     figure does not include, and on the month's last day, which it does.
+ *     With no horizon (the figure held back) it ends COMING_UP_DEFAULT_DAYS
+ *     after today.
+ *   - Charges on the same day keep the money screen's order.
+ * null when no charge falls in the period; comingUpEmpty says why. `total` is the number of
+ * recurring charges the money screen lists.
+ */
+export function comingUp(
+  summary: ScreenSummary,
+  today: string
+): { rows: ComingUpRow[]; total: number; allLabel: string } | null {
+  const horizon = summary.safeToSpend.horizon;
+  const end = horizon === null ? addDays(today, COMING_UP_DEFAULT_DAYS) : horizon.to;
+  const endIncluded = horizon === null || horizon.rule !== "next_income_date";
+  const items = summary.recurring.items.filter((item) => {
+    if (recurringDateLine(item) !== "date" || item.pastDue || item.nextDate === null) return false;
+    if (item.nextDate < today) return false;
+    return endIncluded ? item.nextDate <= end : item.nextDate < end;
+  });
+  if (items.length === 0) return null;
+  const ordered = items.slice().sort((a, b) => {
+    const da = a.nextDate as string;
+    const db = b.nextDate as string;
+    return da < db ? -1 : da > db ? 1 : compareRecurringItems(a, b);
+  });
+  const total = summary.recurring.items.length;
+  return {
+    rows: ordered.slice(0, COMING_UP_ROWS).map((item) => ({
+      key: item.streamId,
+      initial: nameInitial(item.label),
+      name: item.label,
+      date: formatCalendarDay(item.nextDate as string),
+      amount: monthlyAmountLabel(item.monthlyCents),
+    })),
+    total,
+    allLabel: allInMoneyLabel(total),
+  };
+}
+
+function allInMoneyLabel(total: number): string {
+  return `All ${total} in Money`;
+}
+
+/**
+ * Why comingUp listed nothing, told apart the way the money screen's spend
+ * tab tells its recurring list apart (moneyView's spendTab):
+ *   unknown  - the recurring total is unknown: the charges could not be told
+ *              yet, which is not the same as having none
+ *   none     - the total is known and no recurring charge was found
+ *   not_soon - charges were found, but comingUp listed none of them;
+ *              `allLabel` is the same link text comingUp gives
+ * Meant for a summary comingUp returned null for; it does not look at dates.
+ * So not_soon covers every reason comingUp leaves a charge out: a date after
+ * the period, a date that has passed, no expected date, a payment pending or
+ * already taken as made. A sentence drawn for it must hold in each of them.
+ */
+export function comingUpEmpty(
+  summary: ScreenSummary
+): { kind: "unknown" } | { kind: "none" } | { kind: "not_soon"; allLabel: string } {
+  const recurring = summary.recurring;
+  if (recurring.totalMonthlyCents === null) return { kind: "unknown" };
+  if (recurring.items.length === 0) return { kind: "none" };
+  return { kind: "not_soon", allLabel: allInMoneyLabel(recurring.items.length) };
 }

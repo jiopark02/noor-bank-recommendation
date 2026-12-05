@@ -16,16 +16,10 @@ import {
   useDemoToast,
 } from '../_lib';
 
-const CATEGORY_ICON: Record<string, string> = {
-  Housing: '🏠',
-  Groceries: '🛒',
-  Subscriptions: '📺',
-  Transport: '🚗',
-  Income: '💰',
-  Dining: '🍽️',
-  Shopping: '🛍️',
-  Utilities: '💡',
-};
+/** A transaction's mark: the first letter of its category, in place of a picture. */
+function categoryInitial(category: string): string {
+  return category.trim().charAt(0).toUpperCase() || 'T';
+}
 
 export default function DemoBankingPage() {
   const { show, Toast } = useDemoToast();
@@ -83,7 +77,7 @@ export default function DemoBankingPage() {
                 className="w-9 h-9 rounded-full flex items-center justify-center text-[15px]"
                 style={{ background: SURFACE.subtle }}
               >
-                {CATEGORY_ICON[txn.category] || '💳'}
+                {categoryInitial(txn.category)}
               </div>
               <div>
                 <p className="text-[13px] font-medium">{txn.name}</p>

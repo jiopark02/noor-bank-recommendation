@@ -6,8 +6,8 @@ import { BANK_SCREEN_FETCH_TIMEOUT_MS, withFetchTimeout } from "../screenFetchTi
 import { MAX_TRANSACTION_PAGES, PLAID_CALL_TIMEOUT_MS } from "../plaidEngineAdapter";
 
 /**
- * How long the bank screens wait for the finance summary, the connection list
- * and a link token (a new connection's or a re-link's).
+ * How long the bank screens wait for the finance summary, the connection list,
+ * a link token (a new connection's or a re-link's) and a bank removal.
  *
  * The helper is executed with fake timers. The pages are client pages with no
  * DOM environment here, so their wiring is checked by source probe, as in
@@ -174,7 +174,7 @@ describe("the screens' requests run under the limit", () => {
       "hook relink",
       "/api/plaid/relink",
       "await response.json()",
-      "if (!ok)"
+      "return requestRelinkToken("
     );
   });
 
@@ -208,6 +208,19 @@ describe("the screens' requests run under the limit", () => {
       "/api/finance/summary",
       "readJsonOrFail(res, BANK_DATA_LOAD_FAILED)",
       "const parsed = parseFinanceSummaryResponse(body);"
+    );
+  });
+
+  // Mutation: the removal request made without the limit, without the
+  // signal, or with its body read outside the timed call.
+  it("connections hook: a bank removal", () => {
+    const disconnect = slice(hook, "hook", "const disconnect =", "const relink =");
+    expectTimedRequest(
+      disconnect,
+      "hook disconnect",
+      "/api/plaid/disconnect",
+      "await res.json()",
+      "const payload = response.payload;"
     );
   });
 
