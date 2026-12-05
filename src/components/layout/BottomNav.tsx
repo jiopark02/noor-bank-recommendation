@@ -46,13 +46,19 @@ function isPathActive(pathname: string, href: string): boolean {
   );
 }
 
-export function BottomNav() {
+interface BottomNavProps {
+  // False only on a screen whose own bottom padding already includes
+  // BOTTOM_NAV_CLEARANCE, so the room under its content is not added twice.
+  spacer?: boolean;
+}
+
+export function BottomNav({ spacer = true }: BottomNavProps = {}) {
   const pathname = usePathname();
   const safePathname = pathname ?? "/dashboard";
 
   return (
     <>
-      <div aria-hidden="true" style={{ height: BOTTOM_NAV_CLEARANCE }} />
+      {spacer && <div aria-hidden="true" style={{ height: BOTTOM_NAV_CLEARANCE }} />}
 
       <nav
         aria-label="Main"

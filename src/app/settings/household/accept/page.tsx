@@ -202,7 +202,7 @@ export default function HouseholdAcceptPage() {
 
   return (
     <div className="min-h-screen bg-white font-ui text-ui-ink">
-      <div className="max-w-2xl mx-auto px-6 pt-8 pb-8">
+      <div className="max-w-2xl mx-auto px-[22px] pt-8 pb-8">
         <h1 className="font-display text-[30px] text-ui-ink mb-6">{HOUSEHOLD_UI.acceptTitle}</h1>
 
         {view.kind === "checking" && <p className="text-[15px] text-ui-muted">{HOUSEHOLD_UI.checking}</p>}

@@ -13,7 +13,7 @@ export function Header() {
   return (
     // Token colours only (DESIGN.md): a white bar over one line border.
     <header className="sticky top-0 z-40 bg-white border-b border-ui-line">
-      <div className="max-w-2xl mx-auto px-6 py-3 flex items-center justify-between">
+      <div className="max-w-2xl mx-auto px-[22px] py-3 flex items-center justify-between">
         {/* Logo Section */}
         <Link href="/dashboard" className="flex flex-col items-start">
           <span className="font-ui text-base tracking-[0.25em] font-medium text-ui-ink transition-opacity duration-300 hover:opacity-60">

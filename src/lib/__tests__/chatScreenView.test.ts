@@ -45,7 +45,7 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
  *   the writing line moved inside one of the two branches, or the
  *     prompt rows left pressable while a request is in flight        -> S13
  *   the header, the conversation or the dock given a width of its
- *     own, or the shared width set to anything but max-w-3xl         -> S14
+ *     own, or the shared width set to anything but max-w-2xl         -> S14
  *   the user's bubble without its 32rem ceiling or its 85% share     -> S14b
  *   marks read in the user's bubble, its line breaks collapsed, or
  *     the bubble or the answer without the anywhere line break       -> S15
@@ -387,8 +387,8 @@ describe("S14 the header, the conversation and the dock share one width", () => 
     return classOf(tag).split(/\s+/).filter((c) => c.startsWith("max-w-"));
   }
 
-  it("the shared width is max-w-3xl", () => {
-    expect(CHAT_COLUMN_WIDTH).toBe("max-w-3xl");
+  it("the shared width is max-w-2xl", () => {
+    expect(CHAT_COLUMN_WIDTH).toBe("max-w-2xl");
   });
 
   it.each([

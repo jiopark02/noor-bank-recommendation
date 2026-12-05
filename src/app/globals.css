@@ -302,6 +302,12 @@
 }
 
 /* Base Styles */
+/* Room for the scrollbar is kept whether or not a page scrolls, so the
+   content does not move sideways between a short page and a long one. */
+html {
+  scrollbar-gutter: stable;
+}
+
 /* The visible default typeface is the UI face (DESIGN.md, Type); the same
    stack as Tailwind's sans, which the base layer gives <html>. */
 body {
