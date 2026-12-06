@@ -1,11 +1,17 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServerClient } from "@/lib/supabase";
-import { isFloorCents, type EngineSetting } from "@/lib/engineSettings";
+import {
+  isFloorCents,
+  type EngineSetting,
+  type SafetyFloorStore,
+  type SafetyFloorStoreAnswer,
+} from "@/lib/engineSettings";
 
 /**
  * The stored engine settings of one user, read through a service-role client
  * from the table migration 20261206120000_user_engine_settings.sql creates
- * (whether it is applied is live state).
+ * (whether it is applied is live state), and written through that file's two
+ * functions.
  *
  * The read filters on the id it is given, which a caller takes from the
  * verified token and from nothing else.
@@ -69,6 +75,41 @@ export async function readEngineSetting(
   if (!isFloorCents(cents)) return { ok: false, code: "bad_row" };
   if (typeof updatedAt !== "string" || updatedAt === "") return { ok: false, code: "bad_row" };
   return { ok: true, setting: { kind: "user", cushionFloorCents: cents, updatedAt } };
+}
+
+/** One rpc whose answer is a non-empty word. Never throws. */
+async function rpcWord(
+  client: Pick<SupabaseClient, "rpc">,
+  fn: "user_engine_settings_set" | "user_engine_settings_clear",
+  args: Record<string, unknown>
+): Promise<SafetyFloorStoreAnswer> {
+  try {
+    const { data, error } = (await client.rpc(fn, args)) as QueryAnswer;
+    if (error) return { ok: false, code: errorCode(error) };
+    if (typeof data !== "string" || data === "") return { ok: false, code: "bad_answer" };
+    return { ok: true, value: data };
+  } catch {
+    return { ok: false, code: "throw" };
+  }
+}
+
+/**
+ * The two writes of the safety floor, one rpc each, over a service-role
+ * client. Each passes the id it is given as p_user_id; the floor's moment is
+ * set by the database inside the function, so nothing here names a time.
+ */
+export function makeSafetyFloorStore(client: Pick<SupabaseClient, "rpc">): SafetyFloorStore {
+  return {
+    set(userId, floorCents) {
+      return rpcWord(client, "user_engine_settings_set", {
+        p_user_id: userId,
+        p_cushion_floor_cents: floorCents,
+      });
+    },
+    clear(userId) {
+      return rpcWord(client, "user_engine_settings_clear", { p_user_id: userId });
+    },
+  };
 }
 
 /**
