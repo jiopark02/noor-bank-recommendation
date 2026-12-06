@@ -33,7 +33,13 @@ import {
   withFetchTimeout,
 } from "@/lib/screenFetchTimeout";
 import {
+  moneyLoadStart,
+  moneyLoadStep,
+  type MoneyLoadMode,
+} from "@/lib/moneyLoadFlow";
+import {
   browserTimeZone,
+  createRequestGate,
   decideBankView,
   parseFinanceSummaryResponse,
   parseSummaryNextAction,
@@ -116,6 +122,9 @@ export default function HomePage() {
   // The time zone the summary request carried, so the update line counts
   // days on the calendar the server counted in.
   const [sentTimeZone, setSentTimeZone] = useState<string | null>(null);
+  // Tells an answer of the money read apart from a later read's: only the
+  // read started last is applied.
+  const [moneyGate] = useState(createRequestGate);
 
   useEffect(() => {
     // Bank data is never kept in browser storage; every figure comes from the
@@ -258,22 +267,33 @@ export default function HomePage() {
     };
   }, [router]);
 
-  const fetchLiveMoneyData = useCallback(async () => {
+  // One read of the money figures. `mode` is the caller's (moneyLoadFlow.ts):
+  // the page's own reads are loud, and a read asked for after something on
+  // the screen changed the figures is quiet, which keeps what is shown until
+  // the new answer replaces it. Only the read started last is applied
+  // (moneyGate), so an earlier one that answers late changes nothing. The
+  // answer tells the caller whether the screen now follows the latest state.
+  const fetchLiveMoneyData = useCallback(async (mode: MoneyLoadMode): Promise<boolean> => {
+    const token = moneyGate.begin();
     if (!userId || !hasBankConnection) {
       setBank(null);
       setNextAction(null);
       setPlanAccounts(null);
-      return;
+      return true;
     }
 
-    // Drop the previous answer first, so nothing from an earlier load is drawn
-    // while this one runs or after it fails.
-    setHasMoneyData(false);
-    setMoneyError(null);
-    setBank(null);
-    setNextAction(null);
-    setPlanAccounts(null);
+    // A loud read drops the previous answer first, so nothing from an earlier
+    // load is drawn while this one runs or after it fails. A quiet read leaves
+    // it in place: the status card stays as it is, open or closed.
+    if (moneyLoadStart(mode).dropPrevious) {
+      setHasMoneyData(false);
+      setMoneyError(null);
+      setBank(null);
+      setNextAction(null);
+      setPlanAccounts(null);
+    }
 
+    let figuresCurrent = true;
     try {
       const plaidHeaders = buildJsonAuthorizedHeaders(
         await getSupabaseBearerHeaders()
@@ -310,6 +330,11 @@ export default function HomePage() {
           throw new Error(BANK_DATA_LOAD_FAILED);
         }
 
+        // An answer to a read that is no longer the latest is not drawn.
+        const step = moneyLoadStep(mode, moneyGate.isCurrent(token), { kind: "loaded" });
+        figuresCurrent = step.figuresCurrent;
+        if (step.kind !== "replace") return;
+
         setBank(parsed);
         // Read from the same body, after the figures: a next step that could
         // not be read is null here and changes nothing above.
@@ -325,25 +350,36 @@ export default function HomePage() {
       const message =
         err instanceof Error ? err.message : "Failed to sync bank data";
 
-      if (/no active bank connection/i.test(message)) {
+      const step = moneyLoadStep(
+        mode,
+        moneyGate.isCurrent(token),
+        /no active bank connection/i.test(message)
+          ? { kind: "no_connection" }
+          : { kind: "failed", message }
+      );
+      figuresCurrent = step.figuresCurrent;
+      if (step.kind === "no_connection") {
         // Not a failed read: the route answers this only after reading the
         // connections and finding none active (a failed read is a generic
         // 500). Show the no-connection state, not an error, and clear only
-        // what this screen holds in memory.
+        // what this screen holds in memory. A quiet read shows it too.
         setMoneyError(null);
         setHasBankConnection(false);
         setBank(null);
         setNextAction(null);
         setPlanAccounts(null);
-      } else {
-        setMoneyError(message);
+      } else if (step.kind === "screen_error") {
+        setMoneyError(step.message);
       }
+      // Otherwise nothing changes: the read was superseded, or it was a
+      // quiet one that failed, which leaves the figures already shown.
     }
-  }, [userId, hasBankConnection]);
+    return figuresCurrent;
+  }, [userId, hasBankConnection, moneyGate]);
 
   useEffect(() => {
     if (!isLoading) {
-      fetchLiveMoneyData();
+      void fetchLiveMoneyData("loud");
     }
   }, [isLoading, fetchLiveMoneyData]);
 

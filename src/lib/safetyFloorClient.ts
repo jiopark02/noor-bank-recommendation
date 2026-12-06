@@ -6,8 +6,8 @@ import { withFetchTimeout } from "./screenFetchTimeout";
 /**
  * The choice of safety floor on the dashboard's status card: what is offered,
  * which option is the one in use, what a typed amount means, when to ask
- * before saving, and the one request that saves. The screen only lays these
- * out. Client-safe: no server module is imported here, and nothing here reads
+ * before saving, the one request that saves, and what follows each way that
+ * request can end. The screen only lays these out. Client-safe: no server module is imported here, and nothing here reads
  * or writes browser storage.
  */
 
@@ -54,6 +54,8 @@ export const SAFETY_FLOOR_UI = {
   invalidAmount: "Enter an amount in dollars, like 600 or 600.50.",
   tooLarge: "That's more than we can keep as a safety floor.",
   saveFailed: "We couldn't save that just now. Please try again.",
+  unconfirmed: "We couldn't confirm that was saved.",
+  savedNotUpdated: "Saved. We couldn't update the figures just now.",
 } as const;
 
 /**
@@ -142,24 +144,63 @@ export function floorNeedsConfirm(inUseCents: number, spendableCents: number): b
 }
 
 /**
+ * How a save ended, as far as the screen can know:
+ *   saved    the server answered 2xx: the floor is stored
+ *   refused  the server answered with anything else: the floor is unchanged
+ *   unknown  no answer was read: the request timed out, the network failed,
+ *            or the session could not be read. The floor may or may not have
+ *            been stored, and the screen must not say either.
+ */
+export type FloorSaveOutcome = "saved" | "refused" | "unknown";
+
+/**
  * Saves the floor: one PUT with the session's access token and `floorCents`
  * only (`null` deletes the stored floor). With no session nothing is sent.
- * The request ends at SAFETY_FLOOR_SAVE_TIMEOUT_MS. Anything but a 2xx answer
- * is a failure with one fixed sentence; the server's own words are not shown.
+ * The request ends at SAFETY_FLOOR_SAVE_TIMEOUT_MS. Never throws; the
+ * server's own words are not returned.
  */
 export async function saveSafetyFloor(
   read: () => Promise<SessionReadResult>,
   http: HouseholdHttp,
   floorCents: number | null
-): Promise<{ ok: true } | { ok: false; message: string }> {
+): Promise<FloorSaveOutcome> {
   try {
     const session = await read();
     const outcome = await withFetchTimeout(SAFETY_FLOOR_SAVE_TIMEOUT_MS, (signal) =>
       householdCall(session, http, SAFETY_FLOOR_PATH, "PUT", { floorCents }, signal)
     );
-    if (isOk(outcome)) return { ok: true };
+    if (outcome.kind !== "answer") return "unknown";
+    return isOk(outcome) ? "saved" : "refused";
   } catch {
-    // Falls through to the one failure sentence.
+    return "unknown";
   }
-  return { ok: false, message: SAFETY_FLOOR_UI.saveFailed };
+}
+
+/**
+ * What follows a save.
+ *   refetch - whether the figures are read again. After a save they are, to
+ *             show the figure under the new floor. After an unknown outcome
+ *             they are too: what the server now holds is the only way the
+ *             screen can show whether the floor changed. After a refusal
+ *             nothing changed, so nothing is read.
+ *   notice  - the sentence to show at once, or null.
+ */
+export function afterFloorSave(outcome: FloorSaveOutcome): { refetch: boolean; notice: string | null } {
+  if (outcome === "saved") return { refetch: true, notice: null };
+  if (outcome === "unknown") return { refetch: true, notice: SAFETY_FLOOR_UI.unconfirmed };
+  return { refetch: false, notice: SAFETY_FLOOR_UI.saveFailed };
+}
+
+/**
+ * The sentence to show once the figures were read again, or null.
+ * `figuresCurrent` is whether that read brought the screen up to date. After
+ * a save that is known, a read that did not is said in its own sentence: the
+ * floor is stored, the amounts shown are still the earlier ones. After an
+ * unknown outcome the first sentence stays whatever the read did, since the
+ * screen never learned how the save itself ended.
+ */
+export function afterFloorRefetch(outcome: FloorSaveOutcome, figuresCurrent: boolean): string | null {
+  if (outcome === "unknown") return SAFETY_FLOOR_UI.unconfirmed;
+  if (outcome === "saved") return figuresCurrent ? null : SAFETY_FLOOR_UI.savedNotUpdated;
+  return SAFETY_FLOOR_UI.saveFailed;
 }

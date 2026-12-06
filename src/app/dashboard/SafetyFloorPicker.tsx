@@ -9,6 +9,8 @@ import {
   SAFETY_FLOOR_UI,
   currentFloorChoice,
   floorNeedsConfirm,
+  afterFloorRefetch,
+  afterFloorSave,
   floorRequestFor,
   saveSafetyFloor,
   type FloorChoice,
@@ -19,9 +21,16 @@ import {
  * line. The option in use comes from the floor the figure was computed with
  * (currentFloorChoice). Choosing a preset or the default saves at once;
  * Custom opens a field for an amount in dollars. When the floor chosen is
- * more than the spendable cash, it asks once before saving. After a save it
- * calls `onSaved`, which reads the summary again; a failed save keeps the
- * choice as it was and says so in one sentence.
+ * more than the spendable cash, it asks once before saving.
+ *
+ * A save ends one of three ways (safetyFloorClient.ts). Saved: `onSaved` is
+ * asked for a quiet read of the figures, which keeps the card and this choice
+ * where they are, and answers whether the figures are now up to date; when
+ * they are not, one sentence says the floor is saved and the amounts are not
+ * yet updated. Refused: one sentence, and nothing is read. Unknown (no answer
+ * was read): one sentence says it could not be confirmed, and the figures are
+ * read again all the same, so the screen shows what the server now holds.
+ * The choice stays disabled from the save until that read has ended.
  *
  * Every decision is in safetyFloorClient.ts; this file lays them out. It
  * formats no amount, writes nothing to browser storage and never signs anyone
@@ -34,7 +43,7 @@ export default function SafetyFloorPicker({
 }: {
   floor: FloorInUse;
   spendableCents: number;
-  onSaved: () => void;
+  onSaved: (mode: "quiet") => Promise<boolean>;
 }) {
   const inUse = currentFloorChoice(floor);
   const [customOpen, setCustomOpen] = useState(false);
@@ -43,6 +52,7 @@ export default function SafetyFloorPicker({
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const savingRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -52,23 +62,41 @@ export default function SafetyFloorPicker({
   }, []);
 
   const save = async (floorCents: number | null) => {
+    // One save at a time: a second press before the buttons are drawn
+    // disabled sends nothing.
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setNotice(null);
     setPending(null);
-    const result = await saveSafetyFloor(
+    const outcome = await saveSafetyFloor(
       // The dashboard's own label for a session read: the set of labels is
       // closed, and this read is made on that screen.
       () => readSession(undefined, "dashboard-mount"),
       browserHouseholdHttp,
       floorCents
     );
+    const next = afterFloorSave(outcome);
+    let notice = next.notice;
+    if (mountedRef.current && notice !== null) setNotice(notice);
+    if (next.refetch) {
+      // The figures are read again without leaving this place, and the
+      // choice stays disabled until that read ends: the option shown would
+      // otherwise be the new floor beside amounts still computed with the
+      // earlier one.
+      let figuresCurrent = false;
+      try {
+        figuresCurrent = await onSaved("quiet");
+      } catch {
+        figuresCurrent = false;
+      }
+      notice = afterFloorRefetch(outcome, figuresCurrent);
+    }
+    savingRef.current = false;
+    // The read can take the breakdown, and this with it, off the screen.
     if (!mountedRef.current) return;
     setSaving(false);
-    if (result.ok) {
-      onSaved();
-    } else {
-      setNotice(result.message);
-    }
+    setNotice(notice);
   };
 
   const ask = (choice: FloorChoice) => {
@@ -170,6 +198,12 @@ export default function SafetyFloorPicker({
             </button>
           </div>
         </div>
+      )}
+
+      {saving && (
+        <p className="mt-2 text-[13px] text-ui-muted" role="status">
+          {SAFETY_FLOOR_UI.saving}
+        </p>
       )}
 
       {notice !== null && (

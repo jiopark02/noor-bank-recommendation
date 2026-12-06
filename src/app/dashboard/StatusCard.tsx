@@ -55,7 +55,7 @@ function Breakdown({
   onFloorSaved,
 }: {
   breakdown: KeepBreakdown;
-  onFloorSaved: () => void;
+  onFloorSaved: (mode: "quiet") => Promise<boolean>;
 }) {
   return (
     <div className="px-4 pb-4 pl-9">
@@ -89,14 +89,15 @@ function Breakdown({
  * may carry one link row to where the move can be made; it only goes
  * somewhere, it changes nothing. The open breakdown offers the choice of
  * safety floor on its own line (SafetyFloorPicker); `onFloorSaved` is called
- * after a floor was saved, for the screen to read the figures again.
+ * after a save, for the screen to read the figures again without dropping
+ * what it shows, and answers whether they are now up to date.
  */
 export default function StatusCard({
   status,
   onFloorSaved,
 }: {
   status: DashboardStatus;
-  onFloorSaved: () => void;
+  onFloorSaved: (mode: "quiet") => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const breakdown = status.kind === "held_back" ? null : status.breakdown;

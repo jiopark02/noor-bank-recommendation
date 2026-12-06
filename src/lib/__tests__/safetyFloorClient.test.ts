@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { analyzeCashFlow } from "@sungwon0162/cf-engine";
 import { CUSHION_FLOOR_MAX_CENTS } from "../engineSettings";
 import type { HouseholdHttp } from "../householdClient";
@@ -8,6 +8,8 @@ import {
   SAFETY_FLOOR_PATH,
   SAFETY_FLOOR_SAVE_TIMEOUT_MS,
   SAFETY_FLOOR_UI,
+  afterFloorRefetch,
+  afterFloorSave,
   currentFloorChoice,
   floorNeedsConfirm,
   floorRequestFor,
@@ -37,8 +39,14 @@ import { formatCents } from "../bankSummaryView";
  *   the stored floor                                                -> C5
  *   the request sent to another path, by another method, with
  *   another body, or with no session                                -> C6
- *   a refused or failed request reported as saved, or the server's
- *   words shown                                                     -> C6
+ *   a refused request reported as saved                             -> C6
+ *   a request with no answer (network failure, no session) reported
+ *   as refused, or as saved                                         -> C6
+ *   a request cut off at its time limit reported as refused         -> C7
+ *   the figures not read again after an unknown outcome, or read
+ *   again after a refusal                                           -> C8
+ *   an unknown outcome, or a save whose figures could not be
+ *   updated, told in the words of a failed save                     -> C8
  */
 
 function minimalEngineInput(): Record<string, unknown> {
@@ -261,8 +269,8 @@ describe("the choice of safety floor", () => {
         return { status, json };
       };
 
-    expect(await saveSafetyFloor(session("token-1"), answering(200, { ok: true }), 50000)).toEqual({ ok: true });
-    expect(await saveSafetyFloor(session("token-1"), answering(200, { ok: true }), null)).toEqual({ ok: true });
+    expect(await saveSafetyFloor(session("token-1"), answering(200, { ok: true }), 50000)).toBe("saved");
+    expect(await saveSafetyFloor(session("token-1"), answering(200, { ok: true }), null)).toBe("saved");
     expect(calls.map((c) => c.path)).toEqual([SAFETY_FLOOR_PATH, SAFETY_FLOOR_PATH]);
     expect(SAFETY_FLOOR_PATH).toBe("/api/finance/safety-floor");
     for (const call of calls) {
@@ -273,8 +281,7 @@ describe("the choice of safety floor", () => {
     expect(calls[0].init.body).toEqual({ floorCents: 50000 });
     expect(calls[1].init.body).toEqual({ floorCents: null });
 
-    // Anything but a 2xx is a failure, in one fixed sentence.
-    const failed = { ok: false, message: SAFETY_FLOOR_UI.saveFailed };
+    // An answer from the server that is not a 2xx is a refusal: the floor is unchanged.
     for (const [status, json] of [
       [400, { error: "SERVER-WORDS", code: "FLOOR_INVALID_REQUEST" }],
       [401, { error: "Unauthorized" }],
@@ -282,9 +289,12 @@ describe("the choice of safety floor", () => {
       [500, { error: "SERVER-WORDS", code: "SERVER_ERROR" }],
       [503, { error: "SERVER-WORDS", code: "AUTH_UNAVAILABLE" }],
     ] as Array<[number, unknown]>) {
-      expect(await saveSafetyFloor(session("token-1"), answering(status, json), 50000), String(status)).toEqual(failed);
+      expect(await saveSafetyFloor(session("token-1"), answering(status, json), 50000), String(status)).toBe(
+        "refused"
+      );
     }
-    expect(await saveSafetyFloor(session("token-1"), async () => null, 50000)).toEqual(failed);
+    // No answer was read: what happened to the floor is not known.
+    expect(await saveSafetyFloor(session("token-1"), async () => null, 50000)).toBe("unknown");
     expect(
       await saveSafetyFloor(
         session("token-1"),
@@ -293,7 +303,7 @@ describe("the choice of safety floor", () => {
         },
         50000
       )
-    ).toEqual(failed);
+    ).toBe("unknown");
     expect(
       await saveSafetyFloor(
         async () => {
@@ -302,14 +312,62 @@ describe("the choice of safety floor", () => {
         answering(200, { ok: true }),
         50000
       )
-    ).toEqual(failed);
+    ).toBe("unknown");
 
     // With no session nothing is sent.
     const before = calls.length;
-    expect(await saveSafetyFloor(session(null), answering(200, { ok: true }), 50000)).toEqual(failed);
+    expect(await saveSafetyFloor(session(null), answering(200, { ok: true }), 50000)).toBe("unknown");
     expect(calls.length).toBe(before);
 
     expect(SAFETY_FLOOR_SAVE_TIMEOUT_MS).toBeGreaterThan(0);
     expect(SAFETY_FLOOR_SAVE_TIMEOUT_MS).toBeLessThanOrEqual(30_000);
+  });
+
+  it("C7 a request cut off at its time limit is an unknown outcome, not a refusal", async () => {
+    vi.useFakeTimers();
+    try {
+      let aborted = false;
+      const hanging: HouseholdHttp = (_path, init) =>
+        new Promise((resolve) => {
+          // The browser's fetch rejects on abort, which the transport answers as null.
+          init.signal?.addEventListener("abort", () => {
+            aborted = true;
+            resolve(null);
+          });
+        });
+      const pending = saveSafetyFloor(session("token-1"), hanging, 50000);
+      // Let the session read settle, so the request and its limit have started.
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(SAFETY_FLOOR_SAVE_TIMEOUT_MS - 1);
+      expect(aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(aborted).toBe(true);
+      expect(await pending).toBe("unknown");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("C8 what follows a save: read again after a save or an unknown outcome, never after a refusal", () => {
+    expect(afterFloorSave("saved")).toEqual({ refetch: true, notice: null });
+    expect(afterFloorSave("unknown")).toEqual({ refetch: true, notice: SAFETY_FLOOR_UI.unconfirmed });
+    expect(afterFloorSave("refused")).toEqual({ refetch: false, notice: SAFETY_FLOOR_UI.saveFailed });
+
+    // Once the figures were read again.
+    expect(afterFloorRefetch("saved", true)).toBeNull();
+    expect(afterFloorRefetch("saved", false)).toBe(SAFETY_FLOOR_UI.savedNotUpdated);
+    // An unknown outcome keeps its sentence whatever the read did: the screen
+    // never learned how the save itself ended.
+    expect(afterFloorRefetch("unknown", true)).toBe(SAFETY_FLOOR_UI.unconfirmed);
+    expect(afterFloorRefetch("unknown", false)).toBe(SAFETY_FLOOR_UI.unconfirmed);
+    expect(afterFloorRefetch("refused", true)).toBe(SAFETY_FLOOR_UI.saveFailed);
+
+    // The three sentences are three different things to be told.
+    expect(SAFETY_FLOOR_UI.saveFailed).toBe("We couldn't save that just now. Please try again.");
+    expect(SAFETY_FLOOR_UI.unconfirmed).toBe("We couldn't confirm that was saved.");
+    expect(SAFETY_FLOOR_UI.savedNotUpdated).toBe("Saved. We couldn't update the figures just now.");
+    // A save that is not known to have failed is never told as a failure.
+    expect(afterFloorSave("unknown").notice).not.toBe(SAFETY_FLOOR_UI.saveFailed);
+    expect(afterFloorRefetch("saved", false)).not.toBe(SAFETY_FLOOR_UI.saveFailed);
   });
 });
