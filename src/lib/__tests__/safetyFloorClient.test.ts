@@ -40,6 +40,8 @@ import { formatCents } from "../bankSummaryView";
  *   the request sent to another path, by another method, with
  *   another body, or with no session                                -> C6
  *   a refused request reported as saved                             -> C6
+ *   a 5xx answer, which can follow a write that was made, reported
+ *   as refused                                                      -> C6
  *   a request with no answer (network failure, no session) reported
  *   as refused, or as saved                                         -> C6
  *   a request cut off at its time limit reported as refused         -> C7
@@ -281,16 +283,27 @@ describe("the choice of safety floor", () => {
     expect(calls[0].init.body).toEqual({ floorCents: 50000 });
     expect(calls[1].init.body).toEqual({ floorCents: null });
 
-    // An answer from the server that is not a 2xx is a refusal: the floor is unchanged.
+    // A 4xx is a refusal: the request was turned away before any write, so
+    // the floor is unchanged.
     for (const [status, json] of [
       [400, { error: "SERVER-WORDS", code: "FLOOR_INVALID_REQUEST" }],
       [401, { error: "Unauthorized" }],
       [413, { error: "SERVER-WORDS", code: "REQUEST_TOO_LARGE" }],
-      [500, { error: "SERVER-WORDS", code: "SERVER_ERROR" }],
-      [503, { error: "SERVER-WORDS", code: "AUTH_UNAVAILABLE" }],
+      [499, {}],
     ] as Array<[number, unknown]>) {
       expect(await saveSafetyFloor(session("token-1"), answering(status, json), 50000), String(status)).toBe(
         "refused"
+      );
+    }
+    // A 5xx can follow a write that was made, so what happened to the floor
+    // is not known, whatever the body says and whether or not it is JSON.
+    for (const [status, json] of [
+      [500, { error: "SERVER-WORDS", code: "SERVER_ERROR" }],
+      [502, "<html><body>Bad Gateway</body></html>"],
+      [503, { error: "SERVER-WORDS", code: "AUTH_UNAVAILABLE" }],
+    ] as Array<[number, unknown]>) {
+      expect(await saveSafetyFloor(session("token-1"), answering(status, json), 50000), String(status)).toBe(
+        "unknown"
       );
     }
     // No answer was read: what happened to the floor is not known.

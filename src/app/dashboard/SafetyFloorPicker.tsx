@@ -27,10 +27,12 @@ import {
  * asked for a quiet read of the figures, which keeps the card and this choice
  * where they are, and answers whether the figures are now up to date; when
  * they are not, one sentence says the floor is saved and the amounts are not
- * yet updated. Refused: one sentence, and nothing is read. Unknown (no answer
- * was read): one sentence says it could not be confirmed, and the figures are
- * read again all the same, so the screen shows what the server now holds.
- * The choice stays disabled from the save until that read has ended.
+ * yet updated. Refused (the server turned the request away with a 4xx, before
+ * any write): one sentence, and nothing is read. Unknown (no answer was read,
+ * or the server answered with a 5xx, which can follow a write that was made):
+ * one sentence says it could not be confirmed, and the figures are read again
+ * all the same, so the screen shows what the server now holds. The choice
+ * stays disabled from the save until that read has ended.
  *
  * Every decision is in safetyFloorClient.ts; this file lays them out. It
  * formats no amount, writes nothing to browser storage and never signs anyone

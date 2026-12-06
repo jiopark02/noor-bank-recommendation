@@ -1,6 +1,6 @@
 import type { SessionReadResult } from "./supabase-browser";
 import { CUSHION_FLOOR_MAX_CENTS, isFloorCents } from "./engineSettings";
-import { householdCall, isOk, type HouseholdHttp } from "./householdClient";
+import { householdCall, type HouseholdHttp } from "./householdClient";
 import { withFetchTimeout } from "./screenFetchTimeout";
 
 /**
@@ -146,10 +146,16 @@ export function floorNeedsConfirm(inUseCents: number, spendableCents: number): b
 /**
  * How a save ended, as far as the screen can know:
  *   saved    the server answered 2xx: the floor is stored
- *   refused  the server answered with anything else: the floor is unchanged
- *   unknown  no answer was read: the request timed out, the network failed,
- *            or the session could not be read. The floor may or may not have
- *            been stored, and the screen must not say either.
+ *   refused  the server answered 4xx: the request was turned away before any
+ *            write (not signed in, too large, not an amount), so the floor is
+ *            unchanged
+ *   unknown  everything else. No answer was read (the request timed out, the
+ *            network failed, the session could not be read), or the answer
+ *            was a 5xx or another status that is neither of the two above. A
+ *            5xx can come after the write was made: from the route, when the
+ *            write's own answer could not be read, or from the platform in
+ *            front of it. The floor may or may not have been stored, and the
+ *            screen must not say either.
  */
 export type FloorSaveOutcome = "saved" | "refused" | "unknown";
 
@@ -157,7 +163,9 @@ export type FloorSaveOutcome = "saved" | "refused" | "unknown";
  * Saves the floor: one PUT with the session's access token and `floorCents`
  * only (`null` deletes the stored floor). With no session nothing is sent.
  * The request ends at SAFETY_FLOOR_SAVE_TIMEOUT_MS. Never throws; the
- * server's own words are not returned.
+ * server's own words are not returned. The outcome is read from the status
+ * alone (FloorSaveOutcome), never from the body, so an answer whose body is
+ * not JSON is told apart the same way.
  */
 export async function saveSafetyFloor(
   read: () => Promise<SessionReadResult>,
@@ -170,7 +178,13 @@ export async function saveSafetyFloor(
       householdCall(session, http, SAFETY_FLOOR_PATH, "PUT", { floorCents }, signal)
     );
     if (outcome.kind !== "answer") return "unknown";
-    return isOk(outcome) ? "saved" : "refused";
+    const status = outcome.status;
+    if (status >= 200 && status <= 299) return "saved";
+    // Only a 4xx says the request was turned away before any write. A 5xx
+    // can follow a write that was made, and any other status says nothing
+    // about the write either way.
+    if (status >= 400 && status <= 499) return "refused";
+    return "unknown";
   } catch {
     return "unknown";
   }
