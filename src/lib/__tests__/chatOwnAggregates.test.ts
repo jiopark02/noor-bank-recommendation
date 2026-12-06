@@ -433,8 +433,8 @@ describe("one engine run", () => {
       readWindow,
       liveAdapterDeps()
     );
-    const forChat = runCashFlowEngineForChat(read, dates);
-    const forScreens = runCashFlowEngineWithInsights(read, dates);
+    const forChat = runCashFlowEngineForChat(read, dates, {});
+    const forScreens = runCashFlowEngineWithInsights(read, dates, {});
     expect(forChat.summary).toEqual(forScreens.summary);
     expect(forChat.insights).toEqual(forScreens.insights);
     expect(result.state).toEqual(

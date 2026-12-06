@@ -195,8 +195,32 @@ describe("the cash-flow engine package stays on the server", () => {
       }
     }
     expect(calls).toEqual([
-      "lib/plaidEngineAdapter.ts: const answer: unknown = analyzeCashFlow(input, ENGINE_PROFILE);",
+      "lib/plaidEngineAdapter.ts: const answer: unknown = analyzeCashFlow(input, profile);",
     ]);
+  });
+
+  // Red if: the engine can be run without the caller naming a profile (a
+  // default argument, or a module-wide empty profile), so a run could fall
+  // back to the engine's defaults without anyone having decided it.
+  it("every engine entry point takes its profile from the caller, with no default", () => {
+    const adapter = readFileSync(path.join(SRC, "lib/plaidEngineAdapter.ts"), "utf8");
+    for (const file of files) {
+      expect(readFileSync(file, "utf8"), rel(file)).not.toMatch(/\bENGINE_PROFILE\b/);
+    }
+    expect(adapter).not.toMatch(/profile\??\s*:\s*UserProfile\s*=/);
+    expect(adapter).not.toMatch(/profile\?\s*:/);
+    expect(adapter).toMatch(/function callEngine\(input: CfInput, profile: UserProfile\): unknown \{/);
+    for (const name of [
+      "runCashFlowEngine",
+      "runCashFlowEngineWithInsights",
+      "runEngineOnce",
+      "runCashFlowEngineForChat",
+    ]) {
+      const head = new RegExp(
+        `function ${name}\\(\\s*read: BankRead,\\s*dates: EngineInputDates,\\s*profile: UserProfile\\s*\\)`
+      );
+      expect(adapter, name).toMatch(head);
+    }
   });
 
   it("the summary route declares the Node.js runtime", () => {

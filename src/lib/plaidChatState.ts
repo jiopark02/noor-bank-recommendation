@@ -41,6 +41,7 @@ import {
   EngineOutputUnexpected,
   READ_WINDOW_DAYS,
   bankWindow,
+  engineProfileOf,
   everyConnectionRead,
   liveAdapterDeps,
   loggedErrorName,
@@ -544,12 +545,17 @@ async function readAndComputeOwnAggregates(
 
   const engineStartedAtMs = Date.now();
   try {
-    const computed = runCashFlowEngineForChat(read, {
-      ...userToday,
-      nowIso: now.toISOString(),
-      readWindow,
-      period,
-    });
+    // No stored setting is read here, so the engine runs on its defaults.
+    const computed = runCashFlowEngineForChat(
+      read,
+      {
+        ...userToday,
+        nowIso: now.toISOString(),
+        readWindow,
+        period,
+      },
+      engineProfileOf({ kind: "default" }, userToday)
+    );
     return {
       outcome: "ok",
       code: "none",

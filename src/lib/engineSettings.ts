@@ -17,6 +17,16 @@
  */
 export const CUSHION_FLOOR_MAX_CENTS = 1_000_000_000;
 
+/**
+ * What a user chose for the engine, as it is stored:
+ *   default - nothing is stored, so the engine's own default applies
+ *   user    - a safety floor in cents, and when it was last set (the stored
+ *             timestamp, as the database wrote it)
+ */
+export type EngineSetting =
+  | { kind: "default" }
+  | { kind: "user"; cushionFloorCents: number; updatedAt: string };
+
 /** Whether a value is a safety floor the table accepts: whole cents, 0 to the limit. */
 export function isFloorCents(value: unknown): value is number {
   return (

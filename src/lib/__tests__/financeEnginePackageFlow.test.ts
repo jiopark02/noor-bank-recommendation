@@ -3,9 +3,13 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { analyzeCashFlow, ENGINE_VERSION } from "@sungwon0162/cf-engine";
 import {
+  EngineContractBreach,
   bankWindow,
+  engineInputErrorCode,
+  engineProfileOf,
   readBankData,
   runCashFlowEngine,
+  runCashFlowEngineForChat,
   runCashFlowEngineWithInsights,
   summaryConnections,
   toDisplayAccount,
@@ -311,7 +315,7 @@ describe("adapter -> engine package -> summary", () => {
 
   it("the summary holds only the screen fields, and the screens accept it", async () => {
     const read = await readWith(computedBank());
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Record<string, unknown>;
     // The engine does send more than the field lists name; none of that is
     // passed on. Some listed fields are passed on though no screen reads them yet.
@@ -346,7 +350,7 @@ describe("adapter -> engine package -> summary", () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const read = await readWith(computedBank());
     info.mockClear();
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.safeToSpend.status).toBe("computed");
     expect(summary.coverage.safeToSpendShowable).toBe(true);
     const lines = info.mock.calls.map((c) => c.map(String).join(" "));
@@ -363,7 +367,7 @@ describe("adapter -> engine package -> summary", () => {
     const plain = await readWith(oneBank());
     const plainAnswer = analyzeCashFlow(toPackageInput(plain, DATES), {}) as unknown as Record<string, any>;
     expect(plainAnswer.monthlyFinances).toMatchObject({ status: "unavailable", reason: "no_income" });
-    expect(runCashFlowEngineWithInsights(plain, DATES).insights!.monthlyFlow.average).toEqual({
+    expect(runCashFlowEngineWithInsights(plain, DATES, {}).insights!.monthlyFlow.average).toEqual({
       value: null,
       missing: "not_applicable",
     });
@@ -392,7 +396,7 @@ describe("adapter -> engine package -> summary", () => {
       ],
     }));
     const read = await readWith(salaried);
-    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES, {});
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Record<string, any>;
     expect(insights).not.toBeNull();
     expect(unlistedPaths(SUMMARY_INSIGHTS_FIELDS, insights, "insights")).toEqual([]);
@@ -468,7 +472,7 @@ describe("adapter -> engine package -> summary", () => {
   // engine gave it, or assumptions or a per-row input does.
   it("the summary carries the engine's own totals and aggregate inputs, and no per-row input", async () => {
     const read = await readWith(computedBank());
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     const engineSafe = (
       analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as { safeToSpend: Record<string, any> }
     ).safeToSpend;
@@ -529,7 +533,7 @@ describe("adapter -> engine package -> summary", () => {
   // does not follow the cushion the figure was computed with.
   it("the cushion the screens read is the one the figure was computed with", async () => {
     const read = await readWith(computedBank());
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     type Safe = {
       status: string;
       amountCents: number;
@@ -542,7 +546,7 @@ describe("adapter -> engine package -> summary", () => {
     const engineSafe = safeOf({});
     expect(summary.safeToSpend.status).toBe("computed");
     expect(engineSafe.status).toBe("computed");
-    // The app passes no cushion of its own, so the engine's default is kept.
+    // An empty profile names no cushion, so the engine's default is kept.
     expect(summary.safeToSpend.totals?.cushionFloorCents).toBe(75000);
     expect(summary.safeToSpend.totals?.cushionFloorCents).toBe(engineSafe.inputs.cushionFloor.cents);
     expect(summary.safeToSpend.amountCents).toBe(engineSafe.amountCents);
@@ -554,6 +558,89 @@ describe("adapter -> engine package -> summary", () => {
     expect(otherTotals.cushionFloorCents).toBe(30000);
     expect(other.policy.cushionFloorDefaultCents).toBe(75000);
     expect(other.amountCents - engineSafe.amountCents).toBe(45000);
+  });
+
+  // "profile". Red if: the profile a caller passes does not reach the engine
+  // (the adapter runs it on an empty one instead).
+  it("a floor passed in the profile is the floor the figure is computed with", async () => {
+    const read = await readWith(computedBank());
+    const byDefault = runCashFlowEngine(read, DATES, {});
+    const chosen = runCashFlowEngine(read, DATES, {
+      cushionFloorCents: { value: 30000, source: "user", asOf: null },
+    });
+    expect(byDefault.safeToSpend.inputs?.cushionFloor).toEqual({
+      cents: 75000,
+      source: "default",
+      asOf: null,
+    });
+    expect(chosen.safeToSpend.status).toBe("computed");
+    expect(chosen.safeToSpend.totals?.cushionFloorCents).toBe(30000);
+    expect(chosen.safeToSpend.inputs?.cushionFloor).toEqual({
+      cents: 30000,
+      source: "user",
+      asOf: null,
+    });
+    expect((chosen.safeToSpend.amountCents as number) - (byDefault.safeToSpend.amountCents as number)).toBe(
+      45000
+    );
+    // The insights and the chat's run take the same profile.
+    expect(
+      runCashFlowEngineWithInsights(read, DATES, {
+        cushionFloorCents: { value: 30000, source: "user", asOf: null },
+      }).summary.safeToSpend.amountCents
+    ).toBe(chosen.safeToSpend.amountCents);
+    expect(
+      runCashFlowEngineForChat(read, DATES, {
+        cushionFloorCents: { value: 30000, source: "user", asOf: null },
+      }).summary.safeToSpend.amountCents
+    ).toBe(chosen.safeToSpend.amountCents);
+  });
+
+  // "stored floor". Red if: the date a stored floor was set on is handed to
+  // the engine later than today (the engine refuses it), or the stored value
+  // is not the one handed over.
+  it("a stored floor set at a moment after today's date is accepted by the engine", async () => {
+    const read = await readWith(computedBank());
+    const profile = engineProfileOf(
+      { kind: "user", cushionFloorCents: 30000, updatedAt: "2026-11-12T03:00:00.123456+00:00" },
+      DATES
+    );
+    expect(profile).toEqual({ cushionFloorCents: { value: 30000, source: "user", asOf: TODAY } });
+    const summary = runCashFlowEngine(read, DATES, profile);
+    expect(summary.safeToSpend.inputs?.cushionFloor).toEqual({
+      cents: 30000,
+      source: "user",
+      asOf: TODAY,
+    });
+  });
+
+  // "refused profile". Red if: the two messages the engine refuses a floor
+  // with are logged as "unknown" instead of their own fixed codes.
+  it("a floor the engine refuses becomes a fixed code", async () => {
+    const read = await readWith(computedBank());
+    const refused = (profile: Record<string, unknown>): unknown => {
+      try {
+        runCashFlowEngine(read, DATES, profile as never);
+      } catch (error: unknown) {
+        return error;
+      }
+      return null;
+    };
+    const negative = refused({ cushionFloorCents: { value: -1, source: "user", asOf: null } });
+    expect(negative).toBeInstanceOf(EngineContractBreach);
+    expect((negative as EngineContractBreach).code).toBe("cushionFloorCents_value");
+    const future = refused({ cushionFloorCents: { value: 30000, source: "user", asOf: "2026-11-12" } });
+    expect(future).toBeInstanceOf(EngineContractBreach);
+    expect((future as EngineContractBreach).code).toBe("cushionFloorCents_asOf");
+    // A key present with no value is refused too, which is why an unset floor
+    // is given as no key at all.
+    const unset = refused({ cushionFloorCents: undefined });
+    expect(unset).toBeInstanceOf(EngineContractBreach);
+    expect((unset as EngineContractBreach).code).toBe("type_cushionFloorCents");
+
+    expect(engineInputErrorCode("cushionFloorCents value")).toBe("cushionFloorCents_value");
+    expect(engineInputErrorCode("cushionFloorCents asOf")).toBe("cushionFloorCents_asOf");
+    expect(engineInputErrorCode("cushionFloorCents value 12")).toBe("unknown");
   });
 });
 
@@ -596,7 +683,7 @@ describe("the next step the engine picked", () => {
     ]);
     const answer = said(read);
     expect(answer.advice.pick).toBe("review_recurring:hh");
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.nextAction).toEqual({
       reason: "best",
       pick: { kind: "review_recurring", amountCents: 1549 },
@@ -616,7 +703,7 @@ describe("the next step the engine picked", () => {
     const answer = said(read);
     expect(answer.safeToSpend.status).toBe("unavailable");
     expect(answer.advice.pick).toBe("fix_connection:hh");
-    expect(runCashFlowEngine(read, DATES).nextAction).toEqual({
+    expect(runCashFlowEngine(read, DATES, {}).nextAction).toEqual({
       reason: "data_incomplete",
       pick: { kind: "fix_connection", amountCents: null },
     });
@@ -646,7 +733,7 @@ describe("the next step the engine picked", () => {
     // (3) The pick carries an amount above zero.
     expect(picked[0].amountCents).toBeGreaterThan(0);
     // (4) The next step is the picked candidate's kind and amount.
-    expect(runCashFlowEngine(read, DATES).nextAction).toEqual({
+    expect(runCashFlowEngine(read, DATES, {}).nextAction).toEqual({
       reason: answer.advice.reason,
       pick: { kind: picked[0].kind, amountCents: picked[0].amountCents },
     });
@@ -694,7 +781,7 @@ describe("a recurring charge whose expected date has passed", () => {
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as {
       recurring: { items: Array<{ streamId: string; paymentSincePredicted: string | null }> };
     };
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.recurring.items.map((i) => i.streamId)).toEqual(["gym"]);
     expect(answer.recurring.items[0].paymentSincePredicted).toBe("pending");
     expect(summary.recurring.items[0].paymentSincePredicted).toBe("pending");
@@ -707,7 +794,7 @@ describe("a recurring charge whose expected date has passed", () => {
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as {
       recurring: { items: Array<{ paymentSincePredicted: string | null }> };
     };
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     const said = answer.recurring.items[0].paymentSincePredicted;
     expect(["counted", "unconfirmed"]).toContain(said);
     expect(summary.recurring.items[0].paymentSincePredicted).toBe(said);
@@ -738,7 +825,7 @@ describe("account copies: the adapter's first copy and the engine's choice toget
     // The engine keeps the copy whose balance was measured last.
     expect(collapsed).toEqual(["card-old"]);
 
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.creditUtilization.accounts.map((a) => a.accountId)).toEqual(["card-new"]);
     expect(creditUsedCents(summary)).toBe(50000);
   });
@@ -779,7 +866,7 @@ describe("every bank's recurring read empty", () => {
     expect(answer.recurring.totalMonthlyCents).toBeNull();
     expect(answer.coverage.safeToSpendShowable).toBe(false);
 
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.recurring).toEqual({ totalMonthlyCents: null, items: [] });
     expect(summary.coverage.safeToSpendShowable).toBe(false);
     // The screens explain it as recurring charges being unknown, and still
@@ -803,7 +890,7 @@ describe("every bank's recurring read empty", () => {
     expect(answer.cashBalance.status).toBe("available");
     expect(answer.cashBalance.value?.cents).toBe(95000);
 
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.cashBalanceCents).toBeNull();
     expect(spendableCashTile(summary)).toEqual({ kind: "unknown" });
   });
@@ -816,7 +903,7 @@ describe("every bank's recurring read empty", () => {
         inflow: [payrollNamingPaydays()],
       })
     );
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.safeToSpend.status).toBe("computed");
     expect(summary.cashBalanceCents).toBeNull();
   });
@@ -874,7 +961,7 @@ describe("a connection of the read was not read", () => {
     expect(answer.cashBalance.status).toBe("available");
     expect(answer.cashBalance.value?.cents).toBe(95000);
 
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.cashBalanceCents).toBeNull();
     expect(spendableCashTile(summary)).toEqual({ kind: "unknown" });
   });
@@ -885,7 +972,7 @@ describe("a connection of the read was not read", () => {
   // the first bank were the only one.
   it("the engine's reason alone does not send the cash total", async () => {
     const whole = await readWith([emptyBank()]);
-    const sent = runCashFlowEngine(whole, DATES);
+    const sent = runCashFlowEngine(whole, DATES, {});
     expect(sent.safeToSpend.reason).toBe("recurring_empty_unknown");
     expect(sent.cashBalanceCents).toBe(95000);
 
@@ -901,7 +988,7 @@ describe("a connection of the read was not read", () => {
     expect(answer.safeToSpend.reason).toBe("recurring_empty_unknown");
     expect(answer.cashBalance.value?.cents).toBe(95000);
 
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.safeToSpend.reason).toBe("recurring_empty_unknown");
     expect(summary.cashBalanceCents).toBeNull();
     expect(spendableCashTile(summary)).toEqual({ kind: "unknown" });
@@ -914,7 +1001,7 @@ describe("a connection of the read was not read", () => {
         ...whole,
         connections: [...whole.connections, { itemId: "item-1", institutionName: "Second Bank", status }],
       };
-      expect(runCashFlowEngine(read, DATES).cashBalanceCents).toBeNull();
+      expect(runCashFlowEngine(read, DATES, {}).cashBalanceCents).toBeNull();
     }
   });
 });
@@ -964,7 +1051,7 @@ describe("safe-to-spend held back for the pay cycle", () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const read = await readWith([script]);
     info.mockClear();
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     const hiddenLines = info.mock.calls
       .map((c) => c.map(String).join(" "))
       .filter((l) => l.startsWith("[finance-engine] safe_to_spend=hidden"));

@@ -14,6 +14,7 @@ import {
   READ_WINDOW_DAYS,
   bankWindow,
   displayTransactions,
+  engineProfileOf,
   liveAdapterDeps,
   readBankData,
   resolveToday,
@@ -114,13 +115,18 @@ export async function POST(request: NextRequest) {
     // screens can say which bank needs attention.
     const anyRead = read.connections.some((c) => c.status === "ok");
     // One engine run gives both the figures and the insights.
+    // No stored setting is read here, so the engine runs on its defaults.
     const computed = anyRead
-      ? runCashFlowEngineWithInsights(read, {
-          ...userToday,
-          nowIso: now.toISOString(),
-          readWindow,
-          period,
-        })
+      ? runCashFlowEngineWithInsights(
+          read,
+          {
+            ...userToday,
+            nowIso: now.toISOString(),
+            readWindow,
+            period,
+          },
+          engineProfileOf({ kind: "default" }, userToday)
+        )
       : null;
     const body: FinanceSummaryResponse = {
       success: true,

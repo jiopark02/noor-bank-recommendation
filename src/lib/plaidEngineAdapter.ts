@@ -74,6 +74,7 @@ import {
   type ReasonCode,
   type UserProfile,
 } from "@sungwon0162/cf-engine";
+import { isFloorCents, type EngineSetting } from "@/lib/engineSettings";
 import {
   ENGINE_SUMMARY_FIELDS,
   NEXT_ACTION_KINDS,
@@ -1749,8 +1750,62 @@ function engineInstantWriter(dates: EngineInputDates): {
 /** The input schema this adapter writes. The package refuses any other. */
 export const ENGINE_INPUT_SCHEMA_VERSION = 1;
 
-/** No per-user settings are kept yet, so the engine runs on its defaults. */
-export const ENGINE_PROFILE: UserProfile = {};
+/** A stored setting that cannot be handed to the engine as it is. */
+export class EngineSettingUnusable extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super("engine setting unusable: " + code);
+    this.name = "EngineSettingUnusable";
+    this.code = code;
+  }
+}
+
+/** The calendar date of an instant on the calendar `today` was taken on, or null. */
+function dateOnBasis(epochMs: number, basis: TodayBasis): string | null {
+  let date: string;
+  if (basis.dateBasis === "user_time_zone") {
+    try {
+      const p = zoneClock(basis.timeZone)(epochMs);
+      date = `${p.year}-${p.month}-${p.day}`;
+    } catch {
+      return null;
+    }
+  } else {
+    date = new Date(epochMs).toISOString().slice(0, 10);
+  }
+  return isIsoDate(date) ? date : null;
+}
+
+/**
+ * The profile the engine is given for one request, from what the user stored.
+ *
+ * With nothing stored the profile carries no cushion key at all, so the
+ * engine applies its own default: the engine refuses a key that is present
+ * with no value. With a stored floor the profile names it as the user's, with
+ * the calendar date it was last set as `asOf`. That date is taken on the same
+ * calendar as the request's `today` (its time zone, or UTC), and a date later
+ * than `today` is given as `today`, since the engine refuses a later one; the
+ * database's clock and the request's clock are not the same clock.
+ *
+ * Throws EngineSettingUnusable when the stored floor is not a value the table
+ * accepts or its timestamp cannot be read as a date. A caller treats that as
+ * a failed read of the setting, never as "nothing stored".
+ */
+export function engineProfileOf(setting: EngineSetting, userToday: UserToday): UserProfile {
+  if (setting.kind === "default") return {};
+  if (!isFloorCents(setting.cushionFloorCents)) throw new EngineSettingUnusable("floor_value");
+  const epochMs = typeof setting.updatedAt === "string" ? Date.parse(setting.updatedAt) : Number.NaN;
+  if (!Number.isFinite(epochMs)) throw new EngineSettingUnusable("updated_at");
+  const setOn = dateOnBasis(epochMs, userToday);
+  if (setOn === null) throw new EngineSettingUnusable("updated_at");
+  return {
+    cushionFloorCents: {
+      value: setting.cushionFloorCents,
+      source: "user",
+      asOf: setOn > userToday.today ? userToday.today : setOn,
+    },
+  };
+}
 
 /**
  * When every connection's recurring read answered with no streams, recurring
@@ -1865,6 +1920,8 @@ const ENGINE_ERROR_EXACT: ReadonlyArray<string> = [
   "transactionIds",
   "dup stream",
   "profile",
+  "cushionFloorCents value",
+  "cushionFloorCents asOf",
   "dup override",
   "both targets",
   "targetCents",
@@ -1985,10 +2042,14 @@ export type EngineInsightSourcesHaveNoAny = Holds<
   >
 >;
 
-/** The one place the engine is called. Its answer is unknown until checked. */
-function callEngine(input: CfInput): unknown {
+/**
+ * The one place the engine is called. Its answer is unknown until checked.
+ * The profile is the caller's: there is no default here, so a run never falls
+ * back to the engine's defaults without the caller having said so.
+ */
+function callEngine(input: CfInput, profile: UserProfile): unknown {
   try {
-    const answer: unknown = analyzeCashFlow(input, ENGINE_PROFILE);
+    const answer: unknown = analyzeCashFlow(input, profile);
     return answer;
   } catch (error: unknown) {
     if (error instanceof EngineInputError) {
@@ -2562,12 +2623,18 @@ export function everyConnectionRead(connections: BankConnectionStatus[]): boolea
  * The next step the engine picked (nextActionOf) is added beside them. One
  * that cannot be read is sent as null and logged as a fixed line with no
  * value in it; it never fails the figures.
- * Throws EngineContractBreach when the engine refuses the input, and
- * EngineOutputUnexpected when its answer lacks a field ENGINE_SUMMARY_FIELDS
- * lists.
+ * `profile` is what the user chose for the engine (engineProfileOf); an empty
+ * one runs the engine on its defaults.
+ * Throws EngineContractBreach when the engine refuses the input or the
+ * profile, and EngineOutputUnexpected when its answer lacks a field
+ * ENGINE_SUMMARY_FIELDS lists.
  */
-export function runCashFlowEngine(read: BankRead, dates: EngineInputDates): RouteSummary {
-  return runCashFlowEngineWithInsights(read, dates).summary;
+export function runCashFlowEngine(
+  read: BankRead,
+  dates: EngineInputDates,
+  profile: UserProfile
+): RouteSummary {
+  return runCashFlowEngineWithInsights(read, dates, profile).summary;
 }
 
 /**
@@ -2581,18 +2648,20 @@ export function runCashFlowEngine(read: BankRead, dates: EngineInputDates): Rout
  */
 export function runCashFlowEngineWithInsights(
   read: BankRead,
-  dates: EngineInputDates
+  dates: EngineInputDates,
+  profile: UserProfile
 ): { summary: RouteSummary; insights: RouteInsights | null } {
-  const run = runEngineOnce(read, dates);
+  const run = runEngineOnce(read, dates, profile);
   return { summary: run.summary, insights: run.insights };
 }
 
 /** One engine run over a read: its answer, and the summary and insights read from it. */
 function runEngineOnce(
   read: BankRead,
-  dates: EngineInputDates
+  dates: EngineInputDates,
+  profile: UserProfile
 ): { answer: unknown; summary: RouteSummary; insights: RouteInsights | null } {
-  const answer = callEngine(toPackageInput(read, dates));
+  const answer = callEngine(toPackageInput(read, dates), profile);
   const summary = summaryOf(answer, read);
   let insights: RouteInsights | null;
   try {
@@ -2664,13 +2733,14 @@ export function nextRecurringChargeOf(answer: unknown, read: BankRead): NextRecu
  */
 export function runCashFlowEngineForChat(
   read: BankRead,
-  dates: EngineInputDates
+  dates: EngineInputDates,
+  profile: UserProfile
 ): {
   summary: RouteSummary;
   insights: RouteInsights | null;
   nextRecurring: NextRecurringCharge | null;
 } {
-  const run = runEngineOnce(read, dates);
+  const run = runEngineOnce(read, dates, profile);
   let nextRecurring: NextRecurringCharge | null;
   try {
     nextRecurring = nextRecurringChargeOf(run.answer, read);
