@@ -8,9 +8,12 @@ import {
 } from "@/lib/plaidApiUtils";
 import { isPlaidTokenCryptoConfigured } from "@/lib/plaidTokenCrypto";
 import { DISPLAY_WINDOW_DAYS } from "@/lib/bankSummaryView";
+import { readEngineSettingForUser } from "@/lib/engineSettingsStore";
+import { logSafeCode } from "@/lib/householdInvite";
 import {
   EngineContractBreach,
   EngineOutputUnexpected,
+  EngineSettingUnusable,
   READ_WINDOW_DAYS,
   bankWindow,
   displayTransactions,
@@ -26,6 +29,18 @@ import {
 
 /** Shown when the figures could not be computed from what the banks sent. */
 const SUMMARY_NOT_COMPUTED = "We couldn't compute your summary right now.";
+
+/**
+ * The answer when the user's stored engine setting could not be read: a fixed
+ * code, and one log line with an error code only (no amount, no id).
+ */
+function settingsUnavailable(code: string): NextResponse {
+  console.error(`[finance-summary] settings_read_failed code=${logSafeCode(code)}`);
+  return NextResponse.json(
+    { error: SUMMARY_NOT_COMPUTED, errorCode: "ENGINE_SETTINGS_UNAVAILABLE" },
+    { status: 503 }
+  );
+}
 
 /**
  * POST /api/finance/summary
@@ -46,6 +61,11 @@ const SUMMARY_NOT_COMPUTED = "We couldn't compute your summary right now.";
  *   - `includeTransactions`: exactly `true` adds the transaction list to the
  *     answer, for the screen that shows it. Any other value leaves the field
  *     out. The banks are read the same way either way.
+ *
+ * The safety floor the user stored, when there is one, is read for the
+ * verified user and handed to the engine; nothing about it is read from the
+ * body. When that read fails the answer is 503 ENGINE_SETTINGS_UNAVAILABLE and
+ * no bank is read.
  */
 
 // The cash-flow engine package uses node:crypto, so this handler runs on the
@@ -100,6 +120,20 @@ export async function POST(request: NextRequest) {
       `[finance-summary] date_basis=${userToday.dateBasis === "user_time_zone" ? "user" : "utc_fallback"} ` +
         `engine_pkg=${ENGINE_VERSION}`
     );
+    // What the user chose for the engine, read once per request and before
+    // any bank is read. A read that fails ends the request here: computing
+    // with the engine's default instead would show a figure the user did not
+    // choose, with nothing on the screen to say so.
+    const settingRead = await readEngineSettingForUser(userId);
+    if (!settingRead.ok) return settingsUnavailable(settingRead.code);
+    let profile: ReturnType<typeof engineProfileOf>;
+    try {
+      profile = engineProfileOf(settingRead.setting, userToday);
+    } catch (error: unknown) {
+      if (error instanceof EngineSettingUnusable) return settingsUnavailable(error.code);
+      throw error;
+    }
+
     const readWindow = bankWindow(today, READ_WINDOW_DAYS);
     const period = bankWindow(today, DISPLAY_WINDOW_DAYS);
     const read = await readBankData(
@@ -115,7 +149,8 @@ export async function POST(request: NextRequest) {
     // screens can say which bank needs attention.
     const anyRead = read.connections.some((c) => c.status === "ok");
     // One engine run gives both the figures and the insights.
-    // No stored setting is read here, so the engine runs on its defaults.
+    // The profile carries the floor the user stored, or no floor at all when
+    // nothing is stored, in which case the engine applies its own default.
     const computed = anyRead
       ? runCashFlowEngineWithInsights(
           read,
@@ -125,7 +160,7 @@ export async function POST(request: NextRequest) {
             readWindow,
             period,
           },
-          engineProfileOf({ kind: "default" }, userToday)
+          profile
         )
       : null;
     const body: FinanceSummaryResponse = {

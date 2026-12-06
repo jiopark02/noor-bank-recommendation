@@ -525,6 +525,21 @@ describe("a failed read", () => {
       "engine_input_error",
     ],
     [
+      "a stored engine setting that could not be read",
+      () => {
+        fake.figures = {
+          ...OK_ANSWER,
+          outcome: "settings_read_failed",
+          code: "42501",
+          state: unavailableOwnAggregates(),
+          read: 0,
+          readMs: -1,
+          engineMs: -1,
+        };
+      },
+      "settings_read_failed",
+    ],
+    [
       "a read that threw",
       () => {
         fake.figuresError = new Error("SECRET-DETAIL-MARKER 7131.07");
@@ -597,7 +612,7 @@ describe("the log", () => {
   // Every value is one of these words or a whole number. An amount with its
   // sign or separators, a month, a date or a name does not fit.
   const FIN_STATE_LINE =
-    /^\[fin-state\] mode=(?:connection|balances) outcome=(?:ok|no_connection|not_configured|read_failed|no_bank_read|timeout|cancelled|engine_input_error|engine_output_unexpected|engine_failed|no_time) attached=[01] connections=\d+ read=\d+ months=\d+ missing=[0-4] recurring=(?:-1|\d+) read_ms=(?:-1|\d+) engine_ms=(?:-1|\d+) block_ms=(?:-1|\d+)$/;
+    /^\[fin-state\] mode=(?:connection|balances) outcome=(?:ok|no_connection|not_configured|read_failed|settings_read_failed|no_bank_read|timeout|cancelled|engine_input_error|engine_output_unexpected|engine_failed|no_time) attached=[01] connections=\d+ read=\d+ months=\d+ missing=[0-4] recurring=(?:-1|\d+) read_ms=(?:-1|\d+) engine_ms=(?:-1|\d+) block_ms=(?:-1|\d+)$/;
 
   it("writes one [fin-state] line of fixed words and whole numbers", async () => {
     expect(await post(FINANCIAL)).toBe(200);
@@ -615,6 +630,7 @@ describe("the log", () => {
       { ...OK_ANSWER, outcome: "timeout", code: "timeout", state: unavailableOwnAggregates(), engineMs: -1 },
       { ...OK_ANSWER, outcome: "no_connection", code: "none", state: unavailableOwnAggregates(), connections: 0, read: 0, readMs: -1, engineMs: -1 },
       { ...OK_ANSWER, outcome: "read_failed", code: "PGRST301", state: unavailableOwnAggregates() },
+      { ...OK_ANSWER, outcome: "settings_read_failed", code: "42501", state: unavailableOwnAggregates(), read: 0, readMs: -1, engineMs: -1 },
     ];
     for (const answer of answers) {
       logged = [];
@@ -699,6 +715,26 @@ describe("the log", () => {
     };
     expect(await post(FINANCIAL)).toBe(200);
     expect(lines()).toContain("[fin-state] outcome=read_failed code=PGRST301");
+  });
+
+  // Red if: a failed read of the stored engine setting is logged under the
+  // word for a failed bank read, so the two cannot be told apart.
+  it("names a failed read of the stored engine setting by its own word", async () => {
+    fake.figures = {
+      ...OK_ANSWER,
+      outcome: "settings_read_failed",
+      code: "42501",
+      state: unavailableOwnAggregates(),
+      read: 0,
+      readMs: -1,
+      engineMs: -1,
+    };
+    expect(await post(FINANCIAL)).toBe(200);
+    expect(lines()).toContain("[fin-state] outcome=settings_read_failed code=42501");
+    expect(finStateLines()).toHaveLength(1);
+    expect(finStateLines()[0]).toMatch(FIN_STATE_LINE);
+    expect(finStateLines()[0]).toContain(" outcome=settings_read_failed attached=1 ");
+    expect(rows[0].has_financial_snapshot_block).toBe(true);
   });
 });
 

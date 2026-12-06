@@ -67,6 +67,17 @@ const state = {
   engineRefuses: null as string | null,
   /** When set, the engine answers this instead of computing. */
   engineAnswer: undefined as unknown,
+  /** The profile of every engine call, in order, beside engineInputs. */
+  engineProfiles: [] as Array<Record<string, unknown>>,
+  /** The rows of user_engine_settings; the read applies its filters. */
+  settingsRows: [] as Array<Record<string, unknown>>,
+  /** When set, the settings read answers with this error. */
+  settingsError: null as null | { code?: string; message: string },
+  /** When true, no service-role client can be made for the settings read. */
+  settingsClientFails: false,
+  /** Every table the server client was asked for, and every filter given. */
+  serverTables: [] as string[],
+  settingsFilters: [] as Array<[string, unknown]>,
 };
 
 // The real engine runs; the wrapper records its input, and can make it refuse
@@ -77,6 +88,7 @@ vi.mock("@sungwon0162/cf-engine", async (importOriginal) => {
     ...real,
     analyzeCashFlow: (input: Record<string, any>, profile: Record<string, unknown>) => {
       state.engineInputs.push(input);
+      state.engineProfiles.push(profile);
       if (state.engineRefuses !== null) throw new real.EngineInputError(state.engineRefuses);
       if (state.engineAnswer !== undefined) return state.engineAnswer;
       return real.analyzeCashFlow(input as never, profile as never);
@@ -95,9 +107,47 @@ vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: async () => state.userId,
 }));
 
+// The server client answers one table, the stored engine settings, and
+// applies the filters it is given, so a read without the user filter returns
+// another person's row too. Any other table is a failed test.
 vi.mock("@/lib/supabase", () => ({
   createServerClient: () => {
-    throw new Error("server client must not be used in this test");
+    if (state.settingsClientFails) throw new Error("service-role key is not configured");
+    return {
+      from(table: string) {
+        state.serverTables.push(table);
+        if (table !== "user_engine_settings") {
+          throw new Error(`server client must not read ${table} in this test`);
+        }
+        let rows = state.settingsRows.slice();
+        let columns: string[] = [];
+        const builder = {
+          select(list: string) {
+            columns = list.split(",");
+            return builder;
+          },
+          eq(column: string, value: unknown) {
+            state.settingsFilters.push([column, value]);
+            rows = rows.filter((r) => r[column] === value);
+            return builder;
+          },
+          then(onFulfilled: (v: unknown) => unknown, onRejected: (e: unknown) => unknown) {
+            const answer = state.settingsError
+              ? { data: null, error: state.settingsError }
+              : {
+                  data: rows.map((r) => {
+                    const out: Record<string, unknown> = {};
+                    for (const c of columns) out[c] = r[c];
+                    return out;
+                  }),
+                  error: null,
+                };
+            return Promise.resolve(answer).then(onFulfilled, onRejected);
+          },
+        };
+        return builder;
+      },
+    };
   },
   createAdminClient: () => {
     throw new Error("admin client must not be used in this test");
@@ -250,6 +300,12 @@ beforeEach(() => {
   state.engineInputs = [];
   state.engineRefuses = null;
   state.engineAnswer = undefined;
+  state.engineProfiles = [];
+  state.settingsRows = [];
+  state.settingsError = null;
+  state.settingsClientFails = false;
+  state.serverTables = [];
+  state.settingsFilters = [];
   vi.useRealTimers();
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -404,7 +460,7 @@ describe("POST /api/finance/summary — response", () => {
       "@sungwon0162/cf-engine"
     );
     const answer = JSON.parse(
-      JSON.stringify(real.analyzeCashFlow(state.engineInputs[0] as never, {}))
+      JSON.stringify(real.analyzeCashFlow(state.engineInputs[0] as never, state.engineProfiles[0] as never))
     ) as Record<string, any>;
     answer.coverage.safeToSpendShowable = true;
     answer.recurring = { ...answer.recurring, totalMonthlyCents: 0, items: [] };
@@ -650,12 +706,13 @@ describe("POST /api/finance/summary — the next step", () => {
   async function realAnswer(): Promise<Record<string, any>> {
     state.engineAnswer = undefined;
     state.engineInputs = [];
+    state.engineProfiles = [];
     await post();
     const real = await vi.importActual<typeof import("@sungwon0162/cf-engine")>(
       "@sungwon0162/cf-engine"
     );
     return JSON.parse(
-      JSON.stringify(real.analyzeCashFlow(state.engineInputs[0] as never, {}))
+      JSON.stringify(real.analyzeCashFlow(state.engineInputs[0] as never, state.engineProfiles[0] as never))
     ) as Record<string, any>;
   }
 
@@ -901,6 +958,151 @@ describe("POST /api/finance/summary — the engine refuses or answers oddly", ()
 });
 
 /*
+ * The safety floor the user stored: read once for the verified user, handed
+ * to the engine as the user's own, and never replaced by the engine's default
+ * when it could not be read.
+ *
+ * Mutations that turn this block red:
+ *   - the route running the engine on an empty profile whatever is
+ *     stored                                              -> "hands the engine the stored floor"
+ *   - the read made by an id from the body, or unfiltered  -> "hands the engine the stored floor"
+ *   - the date the floor was set taken in UTC whatever the
+ *     request's zone                                      -> "dates it on the request's calendar"
+ *   - a failed read answered by computing with the default -> "a failed read"
+ *   - the error's message, or the stored amount, logged    -> "a failed read", "a row that cannot be used"
+ *   - a row that cannot be used read as nothing stored     -> "a row that cannot be used"
+ */
+describe("POST /api/finance/summary — the stored safety floor", () => {
+  beforeEach(() => {
+    (console.error as unknown as { mockClear: () => void }).mockClear();
+  });
+
+  function errorLines(): string[] {
+    return (console.error as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) =>
+      c.map((v) => (v instanceof Error ? `<Error ${v.message}>` : String(v))).join(" ")
+    );
+  }
+
+  function stored(userId: string, cents: unknown, updatedAt: unknown = "2026-11-01T09:00:00+00:00") {
+    return { user_id: userId, cushion_floor_cents: cents, updated_at: updatedAt };
+  }
+
+  it("with nothing stored, runs the engine on a profile with no cushion key", async () => {
+    // Another person's row is not the user's.
+    state.settingsRows = [stored("someone-else", 30000)];
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(state.serverTables).toEqual(["user_engine_settings"]);
+    expect(state.engineProfiles).toEqual([{}]);
+    expect("cushionFloorCents" in state.engineProfiles[0]).toBe(false);
+  });
+
+  it("hands the engine the stored floor of the verified user, read once", async () => {
+    state.settingsRows = [stored("someone-else", 99900), stored("user-1", 30000)];
+    // The body names another user and a floor of its own; neither is read.
+    const res = await post({
+      cushionFloorCents: 1,
+      profile: { cushionFloorCents: { value: 1, source: "user", asOf: null } },
+    });
+    expect(res.status).toBe(200);
+    expect(state.serverTables).toEqual(["user_engine_settings"]);
+    expect(state.settingsFilters).toEqual([["user_id", "user-1"]]);
+    expect(state.engineProfiles).toEqual([
+      { cushionFloorCents: { value: 30000, source: "user", asOf: "2026-11-01" } },
+    ]);
+    expect(state.engineInputs).toHaveLength(1);
+    // Nothing of the body's floor reached the engine's input either.
+    expect(JSON.stringify(state.engineInputs[0])).not.toContain("cushionFloorCents");
+  });
+
+  it("dates it on the request's calendar, and never later than today", async () => {
+    vi.useFakeTimers();
+    // 05:00 UTC on the 11th: still the 10th in Los Angeles.
+    vi.setSystemTime(new Date("2026-11-11T05:00:00Z"));
+    // Set at 02:00 UTC on the 11th: the 10th in Los Angeles, the 11th in UTC.
+    state.settingsRows = [stored("user-1", 50000, "2026-11-11T02:00:00.123456+00:00")];
+    expect((await post({ timeZone: "America/Los_Angeles" })).status).toBe(200);
+    expect((await post()).status).toBe(200);
+    // Set at 09:00 UTC on the 11th, which the request's clock has not reached:
+    // the 11th in Los Angeles too, a day after that request's today.
+    state.settingsRows = [stored("user-1", 50000, "2026-11-11T09:00:00+00:00")];
+    expect((await post({ timeZone: "America/Los_Angeles" })).status).toBe(200);
+    expect(state.engineProfiles.map((p) => (p.cushionFloorCents as { asOf: string }).asOf)).toEqual([
+      "2026-11-10",
+      "2026-11-11",
+      "2026-11-10",
+    ]);
+  });
+
+  it("a failed read is a fixed 503 with no bank read and no engine run", async () => {
+    state.settingsError = { code: "42501", message: "permission denied for table: SECRET-DETAIL" };
+    const res = await post();
+    expect(res.status).toBe(503);
+    expect(res.json).toEqual({
+      error: "We couldn't compute your summary right now.",
+      errorCode: "ENGINE_SETTINGS_UNAVAILABLE",
+    });
+    expect(state.plaidCalls).toBe(0);
+    expect(state.decryptUserIds).toEqual([]);
+    expect(state.engineInputs).toHaveLength(0);
+    expect(errorLines()).toEqual(["[finance-summary] settings_read_failed code=42501"]);
+    expect(res.text).not.toContain("SECRET-DETAIL");
+  });
+
+  it("a server client that cannot be made is the same 503", async () => {
+    state.settingsClientFails = true;
+    const res = await post();
+    expect(res.status).toBe(503);
+    expect(res.json.errorCode).toBe("ENGINE_SETTINGS_UNAVAILABLE");
+    expect(state.plaidCalls).toBe(0);
+    expect(state.engineInputs).toHaveLength(0);
+    expect(errorLines()).toEqual(["[finance-summary] settings_read_failed code=client_unavailable"]);
+  });
+
+  it("a row that cannot be used is the same 503, never the engine's default", async () => {
+    const unusable: Array<[Record<string, unknown>, string]> = [
+      [stored("user-1", -1), "bad_row"],
+      [stored("user-1", 1.5), "bad_row"],
+      [stored("user-1", 1000000001), "bad_row"],
+      [stored("user-1", "30000"), "bad_row"],
+      [stored("user-1", 30000, null), "bad_row"],
+      [stored("user-1", 30000, "not a time"), "updated_at"],
+    ];
+    for (const [row, code] of unusable) {
+      (console.error as unknown as { mockClear: () => void }).mockClear();
+      state.settingsRows = [row];
+      const res = await post();
+      expect(res.status, JSON.stringify(row)).toBe(503);
+      expect(res.json.errorCode).toBe("ENGINE_SETTINGS_UNAVAILABLE");
+      expect(errorLines()).toEqual([`[finance-summary] settings_read_failed code=${code}`]);
+    }
+    expect(state.plaidCalls).toBe(0);
+    expect(state.engineInputs).toHaveLength(0);
+  });
+
+  it("is not read before the user is verified, nor for a user with no active bank", async () => {
+    state.userId = null;
+    expect((await post()).status).toBe(401);
+    state.userId = "user-1";
+    state.connections = [];
+    const res = await post();
+    expect(res.status).toBe(404);
+    expect(res.json.error).toBe(EMPTY_CASE);
+    expect(state.serverTables).toEqual([]);
+  });
+
+  it("is read even when no bank can be read, and its failure is still the 503", async () => {
+    state.failItems = { "item-1": "ITEM_LOGIN_REQUIRED" };
+    const read = await post();
+    expect(read.status).toBe(200);
+    expect(read.json.summary).toBeNull();
+    expect(state.serverTables).toEqual(["user_engine_settings"]);
+    state.settingsError = { code: "PGRST301", message: "x" };
+    expect((await post()).status).toBe(503);
+  });
+});
+
+/*
  * The insights, read from the same engine answer as the summary.
  *
  * Mutations that turn this block red:
@@ -944,10 +1146,11 @@ describe("POST /api/finance/summary — the insights", () => {
   async function realAnswer(): Promise<Record<string, any>> {
     state.engineAnswer = undefined;
     state.engineInputs = [];
+    state.engineProfiles = [];
     await post();
     const engine = await real();
     return JSON.parse(
-      JSON.stringify(engine.analyzeCashFlow(state.engineInputs[0] as never, {}))
+      JSON.stringify(engine.analyzeCashFlow(state.engineInputs[0] as never, state.engineProfiles[0] as never))
     ) as Record<string, any>;
   }
 
@@ -959,6 +1162,7 @@ describe("POST /api/finance/summary — the insights", () => {
   async function yearAnswer(): Promise<Record<string, any>> {
     state.engineAnswer = undefined;
     state.engineInputs = [];
+    state.engineProfiles = [];
     await post();
     const input = JSON.parse(JSON.stringify(state.engineInputs[0])) as Record<string, any>;
     const end = Date.parse(`${input.today}T00:00:00Z`);
@@ -1002,7 +1206,7 @@ describe("POST /api/finance/summary — the insights", () => {
     });
     input.connections[0].earliestTransactionDate = day(385);
     const engine = await real();
-    return JSON.parse(JSON.stringify(engine.analyzeCashFlow(input as never, {}))) as Record<string, any>;
+    return JSON.parse(JSON.stringify(engine.analyzeCashFlow(input as never, state.engineProfiles[0] as never))) as Record<string, any>;
   }
 
   /** Every [path, value] under a key in `node`, at any depth. */
@@ -1322,7 +1526,7 @@ describe("POST /api/finance/summary — the held-back safe-to-spend log line", (
   async function realAnswer(): Promise<Record<string, any>> {
     await post();
     const real = await vi.importActual<typeof import("@sungwon0162/cf-engine")>("@sungwon0162/cf-engine");
-    return JSON.parse(JSON.stringify(real.analyzeCashFlow(state.engineInputs[0] as never, {}))) as Record<
+    return JSON.parse(JSON.stringify(real.analyzeCashFlow(state.engineInputs[0] as never, state.engineProfiles[0] as never))) as Record<
       string,
       any
     >;
