@@ -83,6 +83,13 @@ export interface SafetyFloorStore {
  *   auth_unavailable, admin_unconfigured
  *                       the request was refused for what is not available
  *   failed              a write was attempted and is not known to have been made
+ *
+ * These are the server's words, for its log. The screen does not see them: it
+ * reads how a save ended from the status alone (FloorSaveOutcome in
+ * safetyFloorClient.ts), where only a 4xx is a refusal and every 5xx is an
+ * outcome it cannot confirm. So auth_unavailable and admin_unconfigured,
+ * refused here before any write but answered 503, are among the outcomes the
+ * screen treats as not confirmed, together with failed.
  */
 export type SafetyFloorOutcome =
   | "saved"

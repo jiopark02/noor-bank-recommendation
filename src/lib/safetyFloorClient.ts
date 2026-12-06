@@ -18,7 +18,12 @@ import { withFetchTimeout } from "./screenFetchTimeout";
  */
 export const SAFETY_FLOOR_DEFAULT_CENTS = 75000;
 
-/** How long the screen waits for the save before it says it failed. */
+/**
+ * How long the screen waits for the save's answer. A request cut off at this
+ * limit is not called a failure: the server may still have stored the floor,
+ * so the screen says the save could not be confirmed and reads the figures
+ * again (FloorSaveOutcome, "unknown").
+ */
 export const SAFETY_FLOOR_SAVE_TIMEOUT_MS = 15_000;
 
 export const SAFETY_FLOOR_PATH = "/api/finance/safety-floor";
