@@ -8,6 +8,7 @@ import {
 } from "../plaidChatContext";
 import { ChatDeadlineError } from "../llmTimeouts";
 import { resolveToday } from "../plaidEngineAdapter";
+import { ENGINE_VERSION } from "@sungwon0162/cf-engine";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -39,6 +40,9 @@ import { fileURLToPath } from "node:url";
  *   the body's time zone used without resolveToday's checks        -> "the request's date", fallback
  *   a bank read deciding a date of its own, or the date decided
  *   twice in a request                                             -> "the request's date", once
+ *   the date-basis line not written, or a word of it changed       -> "the date basis line", each basis
+ *   the sent zone, a date or an id put in the date-basis line      -> "the date basis line", nothing else
+ *   the date basis or the engine version added to the line above   -> "the date basis line", line above
  */
 
 const USER_ID = "00000000-0000-4000-8000-000000000001";
@@ -837,6 +841,74 @@ describe("the request's date", () => {
     expect(ownReads).not.toMatch(/\bresolveToday\(/);
     expect(ownReads).not.toMatch(/\bnew Date\(/);
     expect(ownReads).not.toContain("toISOString().slice(0, 10)");
+  });
+});
+
+describe("the date basis line", () => {
+  const AT = new Date("2026-11-11T05:00:00.000Z");
+
+  async function postWith(text: string, extra: Record<string, unknown>): Promise<number> {
+    const res = await POST(
+      new Request("https://noor.test/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer test" },
+        body: JSON.stringify({ messages: [{ role: "user", content: text }], ...extra }),
+      }) as unknown as NextRequest
+    );
+    return res.status;
+  }
+
+  function basisLines(): string[] {
+    return lines().filter((l) => l.indexOf("[fin-state] date_basis=") === 0);
+  }
+
+  it("names the date basis and the engine version, once, on every turn with the channel open", async () => {
+    expect(typeof ENGINE_VERSION).toBe("string");
+    expect(ENGINE_VERSION).not.toBe("");
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["user", { timeZone: "America/Los_Angeles" }],
+      ["utc_fallback", { timeZone: "Not/AZone" }],
+      ["utc_fallback", { timeZone: "" }],
+      ["utc", {}],
+      ["utc", { timeZone: null }],
+      ["utc", { timeZone: 42 }],
+    ];
+    for (const [word, extra] of cases) {
+      logged = [];
+      expect(await postWith(FINANCIAL, extra)).toBe(200);
+      expect(basisLines(), JSON.stringify(extra)).toEqual([
+        `[fin-state] date_basis=${word} engine_pkg=${ENGINE_VERSION}`,
+      ]);
+    }
+    // Not written when the channel is closed.
+    logged = [];
+    expect(await postWith(GENERAL, { timeZone: "America/Los_Angeles" })).toBe(200);
+    expect(basisLines()).toEqual([]);
+  });
+
+  it("holds nothing else: no zone, date, amount or id, and is exactly one of three lines", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(AT);
+    expect(await postWith(FINANCIAL, { timeZone: "America/Los_Angeles" })).toBe(200);
+    const allowed = ["user", "utc_fallback", "utc"].map(
+      (w) => `[fin-state] date_basis=${w} engine_pkg=${ENGINE_VERSION}`
+    );
+    expect(basisLines()).toHaveLength(1);
+    expect(allowed).toContain(basisLines()[0]);
+    const all = lines().join("\n");
+    for (const secret of ["America/Los_Angeles", "Los_Angeles", "2026-11-10", USER_ID]) {
+      expect(all, secret).not.toContain(secret);
+    }
+  });
+
+  it("leaves the line above as it was: one line of fixed words and whole numbers", async () => {
+    expect(await postWith(FINANCIAL, { timeZone: "America/Los_Angeles" })).toBe(200);
+    expect(finStateLines()).toHaveLength(1);
+    expect(finStateLines()[0]).toMatch(
+      /^\[fin-state\] mode=balances outcome=ok attached=1 connections=2 read=2 months=1 missing=0 recurring=7 read_ms=1840 engine_ms=35 block_ms=\d+$/
+    );
+    expect(finStateLines()[0]).not.toContain("date_basis");
+    expect(finStateLines()[0]).not.toContain("engine_pkg");
   });
 });
 
