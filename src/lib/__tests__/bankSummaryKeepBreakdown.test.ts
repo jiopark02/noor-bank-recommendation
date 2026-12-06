@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import {
   KEEP_BREAKDOWN_NOTE,
   NEXT_ACTION_KINDS,
+  TAKEN_AWAY,
   formatCents,
   keepBreakdown,
   type KeepBreakdown,
@@ -22,6 +25,9 @@ import {
  *   - a line's amount taken from another field                      -> "lines", "arithmetic"
  *   - the note dropped when the parts happen to add up              -> "note"
  *   - a label that promises safety                                  -> "words"
+ *   - the taken-away mark missing from approved moves or what is
+ *     kept back, or put on any other line                           -> "taken away"
+ *   - the card choosing or spelling the mark itself                 -> "taken away"
  */
 
 const TOTALS = {
@@ -142,11 +148,11 @@ describe("lines", () => {
   it("the lines, in order, with their exact words and amounts", () => {
     expect(shown(summary())).toEqual({
       spendable: { label: "Spendable cash", cents: 250000, amount: "$2,500.00" },
-      approvedMoves: { label: "Moves you've approved", cents: 10000, amount: "$100.00" },
-      keptBack: { label: "Kept back", cents: KEEP_CENTS, amount: "$2,035.02" },
+      approvedMoves: { label: "Moves you've approved", cents: 10000, amount: "$100.00", takenAway: TAKEN_AWAY },
+      keptBack: { label: "Kept back", cents: KEEP_CENTS, amount: "$2,035.02", takenAway: TAKEN_AWAY },
       kept: [
         { label: "Upcoming recurring bills", cents: 40000, amount: "$400.00" },
-        { label: "Credit card balances", cents: 25000, amount: "$250.00" },
+        { label: "Credit cards", cents: 25000, amount: "$250.00" },
         { label: "Essential spending, including a share of taxes and insurance", cents: 30001, amount: "$300.01" },
         { label: "Your usual other spending", cents: 20001, amount: "$200.01" },
         { label: "Extra for a heavier-than-usual stretch", cents: 10001, amount: "$100.01" },
@@ -164,7 +170,7 @@ describe("lines", () => {
     );
     expect(labels(b)).toEqual([
       "Upcoming recurring bills",
-      "Credit card balances",
+      "Credit cards",
       "Essential spending, including a share of taxes and insurance",
       "Your usual other spending",
       "Extra for a heavier-than-usual stretch",
@@ -273,6 +279,29 @@ describe("note", () => {
       "Each line is rounded on its own, so the lines can add up to a few cents more or less than the total."
     );
     expect(shown(summary({ keepCents: 203503, amountCents: 36497 })).note).toBe(KEEP_BREAKDOWN_NOTE);
+  });
+});
+
+describe("taken away", () => {
+  it("approved moves and what is kept back are taken away; no other line is", () => {
+    for (const s of [summary(), summary({ amountCents: -5000 })]) {
+      const b = shown(s);
+      expect(b.approvedMoves?.takenAway).toEqual({ shown: "− ", spoken: "minus " });
+      expect(b.keptBack.takenAway).toEqual({ shown: "− ", spoken: "minus " });
+      expect(b.spendable).not.toHaveProperty("takenAway");
+      expect(b.result).not.toHaveProperty("takenAway");
+      for (const line of b.kept) expect(line, line.label).not.toHaveProperty("takenAway");
+    }
+  });
+
+  it("the card draws the mark the line carries, and spells none itself", () => {
+    const card = readFileSync(
+      fileURLToPath(new URL("../../app/dashboard/StatusCard.tsx", import.meta.url)),
+      "utf8"
+    ).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+    expect(card).toContain("{line.takenAway.shown}");
+    expect(card).toContain("{line.takenAway.spoken}");
+    expect(card).not.toMatch(/−|\bminus\b|TAKEN_AWAY/i);
   });
 });
 

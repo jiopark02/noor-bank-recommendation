@@ -18,16 +18,16 @@ const DOT: Record<DashboardStatus["kind"], string> = {
   held_back: "bg-ui-chart2",
 };
 
-/** One row of the breakdown; `minus` marks an amount taken away. */
-function Row({ line, minus, sub }: { line: BreakdownLine; minus: boolean; sub: boolean }) {
+/** One row of the breakdown, with the mark the line carries when its amount is taken away. */
+function Row({ line, sub }: { line: BreakdownLine; sub: boolean }) {
   return (
     <li className={`flex items-baseline justify-between gap-3 ${sub ? "pl-3 text-[13px] text-ui-muted" : "text-[14px] text-ui-ink"}`}>
       <span>{line.label}</span>
       <span className="ui-amount shrink-0">
-        {minus && (
+        {line.takenAway !== undefined && (
           <>
-            <span aria-hidden="true">− </span>
-            <span className="sr-only">minus </span>
+            <span aria-hidden="true">{line.takenAway.shown}</span>
+            <span className="sr-only">{line.takenAway.spoken}</span>
           </>
         )}
         {line.amount}
@@ -41,15 +41,15 @@ function Breakdown({ breakdown }: { breakdown: KeepBreakdown }) {
   return (
     <div className="px-4 pb-4 pl-9">
       <ul className="space-y-1">
-        <Row line={breakdown.spendable} minus={false} sub={false} />
-        {breakdown.approvedMoves !== null && <Row line={breakdown.approvedMoves} minus sub={false} />}
-        <Row line={breakdown.keptBack} minus sub={false} />
+        <Row line={breakdown.spendable} sub={false} />
+        {breakdown.approvedMoves !== null && <Row line={breakdown.approvedMoves} sub={false} />}
+        <Row line={breakdown.keptBack} sub={false} />
         {breakdown.kept.map((line) => (
-          <Row key={line.label} line={line} minus={false} sub />
+          <Row key={line.label} line={line} sub />
         ))}
       </ul>
       <ul className="mt-2 border-t border-ui-line pt-2">
-        <Row line={breakdown.result} minus={false} sub={false} />
+        <Row line={breakdown.result} sub={false} />
       </ul>
       <p className="mt-2 text-[13px] text-ui-muted">{breakdown.note}</p>
     </div>

@@ -1423,7 +1423,20 @@ export interface BreakdownLine {
   cents: number;
   /** `cents`, formatted once; the bottom line of a figure below 0 formats its absolute value. */
   amount: string;
+  /** Present only on a line whose amount is taken away: what to draw before the amount. */
+  takenAway?: TakenAwayMark;
 }
+
+/** Drawn before an amount that is taken away: the mark shown, and the words a screen reader says instead. */
+export interface TakenAwayMark {
+  shown: string;
+  spoken: string;
+}
+
+export const TAKEN_AWAY: TakenAwayMark = { shown: "− ", spoken: "minus " };
+
+/** A breakdown line whose amount is taken away. */
+export type TakenAwayLine = BreakdownLine & { takenAway: TakenAwayMark };
 
 /**
  * How the safe-to-spend figure was reached, from amounts the summary sent:
@@ -1440,12 +1453,14 @@ export interface BreakdownLine {
  *                   is rounded on its own, so the parts need not add up to
  *                   keptBack to the cent
  * spendable less approvedMoves less keptBack is result, as the engine
- * computed it; nothing here is added up.
+ * computed it; nothing here is added up. The lines taken away carry
+ * `takenAway`, and no other line does, so a screen draws the mark from the
+ * line and decides nothing itself.
  */
 export interface KeepBreakdown {
   spendable: BreakdownLine;
-  approvedMoves: BreakdownLine | null;
-  keptBack: BreakdownLine;
+  approvedMoves: TakenAwayLine | null;
+  keptBack: TakenAwayLine;
   kept: BreakdownLine[];
   result: BreakdownLine;
   note: string;
@@ -1457,7 +1472,7 @@ export const KEEP_BREAKDOWN_NOTE =
 /** The parts of what is kept back, in the order they are drawn. */
 const KEPT_PARTS: ReadonlyArray<{ cents: (t: KeptTotals) => number; label: string; always: boolean }> = [
   { cents: (t) => t.upcomingRecurringCents, label: "Upcoming recurring bills", always: false },
-  { cents: (t) => t.reservedCreditCents, label: "Credit card balances", always: false },
+  { cents: (t) => t.reservedCreditCents, label: "Credit cards", always: false },
   {
     cents: (t) => t.essentialCents,
     label: "Essential spending, including a share of taxes and insurance",
@@ -1476,6 +1491,10 @@ type KeptTotals = NonNullable<ScreenSummary["safeToSpend"]["totals"]>;
 
 function breakdownLine(label: string, cents: number): BreakdownLine {
   return { label, cents, amount: formatCents(cents) };
+}
+
+function takenAwayLine(label: string, cents: number): TakenAwayLine {
+  return { label, cents, amount: formatCents(cents), takenAway: TAKEN_AWAY };
 }
 
 /**
@@ -1524,8 +1543,8 @@ export function keepBreakdown(
     approvedMoves:
       totals.pendingMovesCents === 0
         ? null
-        : breakdownLine("Moves you've approved", totals.pendingMovesCents),
-    keptBack: breakdownLine("Kept back", s.keepCents),
+        : takenAwayLine("Moves you've approved", totals.pendingMovesCents),
+    keptBack: takenAwayLine("Kept back", s.keepCents),
     kept,
     result:
       s.amountCents >= 0
