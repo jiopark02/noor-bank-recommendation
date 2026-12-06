@@ -48,7 +48,6 @@ import {
   liveAdapterDeps,
   loggedErrorName,
   readBankData,
-  resolveToday,
   runCashFlowEngineForChat,
   type BankConnectionState,
   type BankRead,
@@ -58,6 +57,7 @@ import {
   type RouteInsights,
   type RouteSummary,
   type StoredConnectionRow,
+  type UserToday,
 } from "@/lib/plaidEngineAdapter";
 import { DISPLAY_WINDOW_DAYS } from "@/lib/bankSummaryView";
 import { isPlaidTokenCryptoConfigured, isPlaidTokenCryptoError } from "@/lib/plaidTokenCrypto";
@@ -174,10 +174,13 @@ interface ConnectionRow {
  *   has already been aborted after the connection read, no Plaid call is made.
  *   A cancelled call marks its connection not_read like any other failure, so
  *   a caller that cancels must not use the result.
+ * @param opts.userToday  The request's calendar date, decided once by the
+ *   caller (the chat route) and given to every bank read of the request; this
+ *   function decides no date of its own.
  */
 export async function getPlaidChatState(
   userId: string,
-  opts: { depth: PlaidChatDepth; signal?: AbortSignal }
+  opts: { depth: PlaidChatDepth; signal?: AbortSignal; userToday: UserToday }
 ): Promise<PlaidChatState> {
   // L1 — authoritative connection state, read directly (see file header for why
   // not getAllPlaidConnections). Multi-connection safe (no .single()). On a DB
@@ -245,14 +248,13 @@ export async function getPlaidChatState(
   }));
 
   // An accounts-only read makes no use of the window: it bounds transaction
-  // reads, which are not made here. One day ending today (UTC) satisfies the
-  // signature.
-  const today = new Date().toISOString().slice(0, 10);
+  // reads, which are not made here. One day ending on the request's date
+  // satisfies the signature.
   const read = await readBankData(
     userId,
     adapterRows,
     { accounts: true, transactions: false, recurring: false },
-    bankWindow(today, 1),
+    bankWindow(opts.userToday.today, 1),
     liveAdapterDeps(),
     { itemStatus: false, signal: opts.signal, logOrigin: "chat" }
   );
@@ -433,12 +435,16 @@ export function ownAggregatesOf(
  * @param opts.timeoutMs  The limit of the read and the engine run together
  *   (OWN_AGGREGATES_READ_TIMEOUT_MS by default). When it passes first the
  *   Plaid calls are cancelled and the outcome is "timeout".
- * @param opts.now  The clock, read once; "today" is its UTC date, since a
- *   chat request carries no time zone.
+ * @param opts.now  The clock, read once by the caller.
+ * @param opts.userToday  The request's calendar date at `now`, decided once
+ *   by the caller (the chat route, from the browser's time zone, falling back
+ *   to the UTC date) and given to every bank read of the request. It decides
+ *   the read window, the cash-flow period and every date the engine works
+ *   out; this function decides no date of its own.
  */
 export async function getOwnAggregatesForChat(
   userId: string,
-  opts: { signal?: AbortSignal; timeoutMs?: number; now?: Date } = {}
+  opts: { signal?: AbortSignal; timeoutMs?: number; now: Date; userToday: UserToday }
 ): Promise<OwnAggregatesRead> {
   const timeoutMs = opts.timeoutMs ?? OWN_AGGREGATES_READ_TIMEOUT_MS;
   const controller = new AbortController();
@@ -454,7 +460,8 @@ export async function getOwnAggregatesForChat(
     const work = readAndComputeOwnAggregates(
       userId,
       controller.signal,
-      opts.now ?? new Date(),
+      opts.now,
+      opts.userToday,
       startedAtMs + timeoutMs
     ).then(undefined, (error: unknown) =>
       // Nothing below is meant to throw; whatever does is an outcome too.
@@ -478,6 +485,7 @@ async function readAndComputeOwnAggregates(
   userId: string,
   signal: AbortSignal,
   now: Date,
+  userToday: UserToday,
   limitAtMs: number
 ): Promise<OwnAggregatesRead> {
   if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
@@ -514,8 +522,7 @@ async function readAndComputeOwnAggregates(
   if (signal.aborted) return ownAggregatesFailure("cancelled", "cancelled", { connections });
 
   // One date decides the read window, the cash-flow period and every date
-  // the engine works out, as on the summary route.
-  const userToday = resolveToday(undefined, now);
+  // the engine works out, as on the summary route. It is the caller's.
   const readWindow = bankWindow(userToday.today, READ_WINDOW_DAYS);
   const period = bankWindow(userToday.today, DISPLAY_WINDOW_DAYS);
 

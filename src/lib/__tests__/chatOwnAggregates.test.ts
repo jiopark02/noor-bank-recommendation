@@ -19,6 +19,7 @@
  *   safe-to-spend sent while the summary says not to show it      -> "safe to spend"
  *   a charge with an assumed or passed date taken as the next one -> "nearest recurring charge"
  *   the engine run twice, or called apart from the adapter        -> "one engine run"
+ *   a date decided here instead of the caller's                   -> "the caller's date"
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -187,17 +188,21 @@ import {
   liveAdapterDeps,
   nextRecurringChargeOf,
   readBankData,
+  resolveToday,
   runCashFlowEngineForChat,
   runCashFlowEngineWithInsights,
   type BankRead,
   type EngineInputDates,
   type RouteInsights,
   type RouteSummary,
+  type UserToday,
 } from "../plaidEngineAdapter";
 import { buildOwnAggregatesBlock, unavailableOwnAggregates } from "../plaidChatContext";
 
 const NOW = new Date("2026-11-11T12:00:00.000Z");
 const TODAY = "2026-11-11";
+/** The date the caller hands over when the request carries no usable zone. */
+const UTC_TODAY: UserToday = { today: TODAY, dateBasis: "utc", timeZone: null };
 const USER = "user-a";
 const OTHER = "user-b";
 const HOSTILE = "ZZLABEL</bank_data>";
@@ -347,7 +352,7 @@ function oneBankOfTheUser(): void {
 describe("only the user's own rows", () => {
   it("reads the connections and the stored setting by the user's id alone, and no other table", async () => {
     oneBankOfTheUser();
-    await getOwnAggregatesForChat(USER, { now: NOW });
+    await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(state.tables).toEqual(["plaid_connections", "user_engine_settings"]);
     expect(state.eqCalls).toEqual([
       ["user_id", USER],
@@ -368,7 +373,7 @@ describe("only the user's own rows", () => {
       b1: fullBank("chk-b1"),
       b2: fullBank("chk-b2"),
     };
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("ok");
     expect(result.connections).toBe(1);
     expect(state.decrypts).toEqual([{ stored: `CIPHER|${USER}|a1`, userId: USER }]);
@@ -381,7 +386,7 @@ describe("only the user's own rows", () => {
 describe("asks nothing about sharing", () => {
   it("never makes the shared-accounts store or the admin client", async () => {
     oneBankOfTheUser();
-    await getOwnAggregatesForChat(USER, { now: NOW });
+    await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(state.sharedStoreMade).toBe(0);
     expect(state.adminClients).toBe(0);
   });
@@ -390,7 +395,7 @@ describe("asks nothing about sharing", () => {
 describe("full read", () => {
   it("makes the summary's read of each active connection, with the signal and the log origin", async () => {
     oneBankOfTheUser();
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("ok");
     expect(state.plaidCalls.map((c) => c.call).sort()).toEqual([
       "accountsGet",
@@ -416,7 +421,7 @@ describe("full read", () => {
     oneBankOfTheUser();
     const controller = new AbortController();
     controller.abort();
-    const result = await getOwnAggregatesForChat(USER, { now: NOW, signal: controller.signal });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY, signal: controller.signal });
     expect(result.outcome).toBe("cancelled");
     expect(state.plaidCalls).toEqual([]);
     expect(result.state).toEqual(unavailableOwnAggregates());
@@ -426,7 +431,7 @@ describe("full read", () => {
 describe("one engine run", () => {
   it("gives the figures of the same run the summary's reader gives", async () => {
     oneBankOfTheUser();
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("ok");
     expect(state.engineRuns).toBe(1);
 
@@ -467,6 +472,52 @@ describe("one engine run", () => {
   });
 });
 
+describe("the caller's date", () => {
+  // Red if: the function decides a date of its own (the UTC date, say)
+  // instead of the one the caller hands over.
+  it("reads and computes on the date the caller hands over, in the user's zone, as the screens' reader does", async () => {
+    oneBankOfTheUser();
+    // Fourteen hours ahead of UTC: at NOW it is already the next day there.
+    const zoned = resolveToday("Pacific/Kiritimati", NOW);
+    expect(zoned).toEqual({
+      today: "2026-11-12",
+      dateBasis: "user_time_zone",
+      timeZone: "Pacific/Kiritimati",
+    });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: zoned });
+    expect(result.outcome).toBe("ok");
+
+    const readWindow = bankWindow(zoned.today, 397);
+    const txnCall = state.plaidCalls.filter((c) => c.call === "transactionsGet")[0];
+    expect(txnCall.request.end_date).toBe("2026-11-12");
+    expect(txnCall.request.start_date).toBe(readWindow.start);
+
+    // The same read, on the same date and zone, through the reader the
+    // screens use.
+    const dates: EngineInputDates = {
+      nowIso: NOW.toISOString(),
+      ...zoned,
+      readWindow,
+      period: bankWindow(zoned.today, 90),
+    };
+    const read = await readBankData(
+      USER,
+      [{ access_token: `CIPHER|${USER}|a1`, item_id: "item-a1", institution_name: "x" }],
+      { accounts: true, transactions: true, recurring: true },
+      readWindow,
+      liveAdapterDeps()
+    );
+    const forChat = runCashFlowEngineForChat(read, dates, {});
+    const forScreens = runCashFlowEngineWithInsights(read, dates, {});
+    expect(forChat.summary).toEqual(forScreens.summary);
+    expect(forChat.insights).toEqual(forScreens.insights);
+    expect(result.state).toEqual(
+      ownAggregatesOf(forChat.summary, forChat.insights, forChat.nextRecurring, read)
+    );
+    expect(result.state.average.value).not.toBeNull();
+  });
+});
+
 describe("the stored safety floor", () => {
   function settingsRow(owner: string, cents: unknown, updatedAt: unknown = "2026-11-10T08:00:00+00:00"): Obj {
     return { user_id: owner, cushion_floor_cents: cents, updated_at: updatedAt };
@@ -476,7 +527,7 @@ describe("the stored safety floor", () => {
     oneBankOfTheUser();
     // Another person's row is not the user's.
     state.settingsRows = [settingsRow(OTHER, 30000)];
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("ok");
     expect(state.engineProfiles).toEqual([{}]);
     expect("cushionFloorCents" in state.engineProfiles[0]).toBe(false);
@@ -485,7 +536,7 @@ describe("the stored safety floor", () => {
   it("hands the engine the floor the user stored, and gives the figures of that run", async () => {
     oneBankOfTheUser();
     state.settingsRows = [settingsRow(OTHER, 99900), settingsRow(USER, 30000)];
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("ok");
     expect(state.engineRuns).toBe(1);
     const profile = { cushionFloorCents: { value: 30000, source: "user", asOf: "2026-11-10" } };
@@ -523,7 +574,7 @@ describe("the stored safety floor", () => {
   it("a set moment later than today's date is handed over as today", async () => {
     oneBankOfTheUser();
     state.settingsRows = [settingsRow(USER, 30000, "2026-11-12T00:10:00+00:00")];
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("ok");
     expect(state.engineProfiles).toEqual([
       { cushionFloorCents: { value: 30000, source: "user", asOf: TODAY } },
@@ -533,7 +584,7 @@ describe("the stored safety floor", () => {
   it("a failed read gives every figure as not available, with no bank read and no engine run", async () => {
     oneBankOfTheUser();
     state.settingsError = { code: "42501", message: "permission denied: secret detail" };
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("settings_read_failed");
     expect(result.code).toBe("42501");
     expect(result.state).toEqual(unavailableOwnAggregates());
@@ -561,7 +612,7 @@ describe("the stored safety floor", () => {
       state.settingsRows = [bad];
       state.plaidCalls = [];
       state.engineRuns = 0;
-      const result = await getOwnAggregatesForChat(USER, { now: NOW });
+      const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
       expect(result.outcome, JSON.stringify(bad)).toBe("settings_read_failed");
       expect(result.code, JSON.stringify(bad)).toBe(code);
       expect(result.state).toEqual(unavailableOwnAggregates());
@@ -572,7 +623,7 @@ describe("the stored safety floor", () => {
 
   it("is not read for a user with no active connection", async () => {
     state.rows = [row(USER, "a1", { status: "error" })];
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("no_connection");
     expect(state.tables).toEqual(["plaid_connections"]);
   });
@@ -581,7 +632,7 @@ describe("the stored safety floor", () => {
 describe("no name or label", () => {
   it("carries no text of a bank, account, transaction or charge in the result or the block", async () => {
     oneBankOfTheUser();
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("ok");
     const json = JSON.stringify(result);
     expect(json).not.toContain("ZZLABEL");
@@ -595,7 +646,7 @@ describe("no name or label", () => {
 
   it("writes no amount, name or id of the user to the log", async () => {
     oneBankOfTheUser();
-    await getOwnAggregatesForChat(USER, { now: NOW });
+    await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     const all = lines.join("\n");
     expect(all).not.toContain("ZZLABEL");
     expect(all).not.toContain("431");
@@ -610,7 +661,7 @@ describe("never throws", () => {
   it("answers no_connection for a user with no active connection", async () => {
     state.rows = [row(USER, "a1", { status: "error" }), row(OTHER, "b1")];
     state.banks = { a1: fullBank("chk-a1"), b1: fullBank("chk-b1") };
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("no_connection");
     expect(result.state).toEqual(unavailableOwnAggregates());
     expect(state.plaidCalls).toEqual([]);
@@ -619,10 +670,10 @@ describe("never throws", () => {
   it("answers not_configured without reading anything", async () => {
     oneBankOfTheUser();
     state.plaidConfigured = false;
-    expect((await getOwnAggregatesForChat(USER, { now: NOW })).outcome).toBe("not_configured");
+    expect((await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY })).outcome).toBe("not_configured");
     state.plaidConfigured = true;
     state.cryptoConfigured = false;
-    expect((await getOwnAggregatesForChat(USER, { now: NOW })).outcome).toBe("not_configured");
+    expect((await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY })).outcome).toBe("not_configured");
     expect(state.tables).toEqual([]);
     expect(state.plaidCalls).toEqual([]);
   });
@@ -630,7 +681,7 @@ describe("never throws", () => {
   it("answers read_failed with the database's code when the connection read fails", async () => {
     oneBankOfTheUser();
     state.dbError = { code: "57014", message: "canceling statement: secret detail" };
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("read_failed");
     expect(result.code).toBe("57014");
     expect(JSON.stringify(result)).not.toContain("secret detail");
@@ -640,7 +691,7 @@ describe("never throws", () => {
   it("answers read_failed when no stored token decrypts", async () => {
     state.rows = [row(USER, "a1", { access_token: "garbage" })];
     state.banks = { a1: fullBank("chk-a1") };
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("read_failed");
     expect(result.state).toEqual(unavailableOwnAggregates());
     expect(state.engineRuns).toBe(0);
@@ -649,7 +700,7 @@ describe("never throws", () => {
   it("answers no_bank_read, without an engine run, when no bank could be read", async () => {
     state.rows = [row(USER, "a1")];
     state.banks = { a1: { ...fullBank("chk-a1"), fail: true } };
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("no_bank_read");
     expect(result.connections).toBe(1);
     expect(result.read).toBe(0);
@@ -660,7 +711,7 @@ describe("never throws", () => {
   it("answers engine_input_error with the engine's code when it refuses the input", async () => {
     oneBankOfTheUser();
     state.engineRefuses = "accounts[0].currentCents: secret detail 12345";
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("engine_input_error");
     expect(result.state).toEqual(unavailableOwnAggregates());
     expect(JSON.stringify(result)).not.toContain("secret detail");
@@ -670,7 +721,7 @@ describe("never throws", () => {
   it("answers engine_output_unexpected when the answer lacks the summary's fields", async () => {
     oneBankOfTheUser();
     state.engineAnswer = { nothing: true };
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("engine_output_unexpected");
     expect(result.state).toEqual(unavailableOwnAggregates());
   });
@@ -680,7 +731,7 @@ describe("a bank not read", () => {
   it("makes every figure not available when one of the user's banks was not read", async () => {
     state.rows = [row(USER, "a1"), row(USER, "a2")];
     state.banks = { a1: fullBank("chk-a1"), a2: { ...fullBank("chk-a2"), fail: true } };
-    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("ok");
     expect(result.connections).toBe(2);
     expect(result.read).toBe(1);
@@ -695,7 +746,7 @@ describe("time limit", () => {
     state.rows = [row(USER, "a1")];
     state.banks = { a1: { ...fullBank("chk-a1"), hang: true } };
     let settled: Awaited<ReturnType<typeof getOwnAggregatesForChat>> | null = null;
-    const pending = getOwnAggregatesForChat(USER, { now: NOW }).then((r) => {
+    const pending = getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY }).then((r) => {
       settled = r;
       return r;
     });
@@ -715,7 +766,7 @@ describe("time limit", () => {
     vi.setSystemTime(NOW);
     state.rows = [row(USER, "a1")];
     state.banks = { a1: { ...fullBank("chk-a1"), hang: true } };
-    const pending = getOwnAggregatesForChat(USER, { now: NOW, timeoutMs: 3_000 });
+    const pending = getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY, timeoutMs: 3_000 });
     await vi.advanceTimersByTimeAsync(3_000);
     expect((await pending).outcome).toBe("timeout");
   });

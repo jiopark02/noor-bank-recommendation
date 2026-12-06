@@ -7,6 +7,10 @@ import {
   type OwnAggregatesState,
 } from "../plaidChatContext";
 import { ChatDeadlineError } from "../llmTimeouts";
+import { resolveToday } from "../plaidEngineAdapter";
+import { ENGINE_VERSION } from "@sungwon0162/cf-engine";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 /**
  * POST /api/chat and the figures the finance engine computes from the user's
@@ -32,6 +36,13 @@ import { ChatDeadlineError } from "../llmTimeouts";
  *   line, or the block logged without its mask                     -> "the log"
  *   the read left running when the request ends early              -> "ends early"
  *   the read given no limit, or one reaching the pre-loop deadline -> "its time limit"
+ *   the route's date taken without the body's time zone            -> "the request's date", user's zone
+ *   the body's time zone used without resolveToday's checks        -> "the request's date", fallback
+ *   a bank read deciding a date of its own, or the date decided
+ *   twice in a request                                             -> "the request's date", once
+ *   the date-basis line not written, or a word of it changed       -> "the date basis line", each basis
+ *   the sent zone, a date or an id put in the date-basis line      -> "the date basis line", nothing else
+ *   the date basis or the engine version added to the line above   -> "the date basis line", line above
  */
 
 const USER_ID = "00000000-0000-4000-8000-000000000001";
@@ -106,6 +117,8 @@ const seen = {
   figuresAtMs: [] as number[],
   abortedAtStart: [] as boolean[],
   sharedReads: [] as Array<{ userId: string; list: unknown }>,
+  /** The options each call of the user's own bank-state read was given. */
+  plaidStates: [] as Array<Record<string, unknown>>,
 };
 
 const rows: Array<Record<string, unknown>> = [];
@@ -171,6 +184,7 @@ vi.mock("@/lib/plaidChatState", () => {
     OWN_AGGREGATES_READ_TIMEOUT_MS: 12_000,
     SharedChatReadError,
     getPlaidChatState: async (_userId: string, opts: { depth: string }) => {
+      seen.plaidStates.push(opts);
       if (fake.ownStateError !== null) throw fake.ownStateError;
       if (!fake.connected) return { depth: opts.depth, connected: false, connections: [] };
       if (opts.depth !== "balances") {
@@ -256,6 +270,7 @@ beforeEach(() => {
   seen.figuresAtMs = [];
   seen.abortedAtStart = [];
   seen.sharedReads = [];
+  seen.plaidStates = [];
   vi.stubEnv("OPENROUTER_API_KEY", "sk-test-fake");
   vi.stubEnv("OPENROUTER_MODEL", "test/model");
   vi.stubEnv("OPENROUTER_FALLBACK_MODEL", "");
@@ -735,6 +750,165 @@ describe("the log", () => {
     expect(finStateLines()[0]).toMatch(FIN_STATE_LINE);
     expect(finStateLines()[0]).toContain(" outcome=settings_read_failed attached=1 ");
     expect(rows[0].has_financial_snapshot_block).toBe(true);
+  });
+});
+
+describe("the request's date", () => {
+  // 05:00 UTC: still the day before in Los Angeles.
+  const AT = new Date("2026-11-11T05:00:00.000Z");
+
+  async function postWith(extra: Record<string, unknown>): Promise<number> {
+    const res = await POST(
+      new Request("https://noor.test/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer test" },
+        body: JSON.stringify({ messages: [{ role: "user", content: FINANCIAL }], ...extra }),
+      }) as unknown as NextRequest
+    );
+    return res.status;
+  }
+
+  function figuresOpts(): Record<string, unknown> {
+    expect(seen.figures).toHaveLength(1);
+    return seen.figures[0].opts as Record<string, unknown>;
+  }
+
+  it("is the user's date in the body's time zone, the same date and basis the summary route takes for the screens", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(AT);
+    expect(await postWith({ timeZone: "America/Los_Angeles" })).toBe(200);
+    // What the summary route computes from the same value at the same moment.
+    const screens = resolveToday("America/Los_Angeles", AT);
+    expect(screens).toEqual({
+      today: "2026-11-10",
+      dateBasis: "user_time_zone",
+      timeZone: "America/Los_Angeles",
+    });
+    const opts = figuresOpts();
+    expect(opts.userToday).toEqual(screens);
+    expect((opts.now as Date).getTime()).toBe(AT.getTime());
+    expect(seen.plaidStates).toHaveLength(1);
+    expect(seen.plaidStates[0].userToday).toEqual(screens);
+  });
+
+  it("falls back to the UTC date when the body has no time zone, or one that cannot be used", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(AT);
+    const utc = { today: "2026-11-11", dateBasis: "utc", timeZone: null };
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["absent", {}],
+      ["null", { timeZone: null }],
+      ["a number", { timeZone: 42 }],
+      ["not a zone", { timeZone: "Not/AZone" }],
+      ["too long", { timeZone: "x".repeat(65) }],
+      ["a shell character", { timeZone: "America/Los_Angeles;rm" }],
+    ];
+    for (const [name, extra] of cases) {
+      seen.figures = [];
+      seen.plaidStates = [];
+      expect(await postWith(extra), name).toBe(200);
+      expect(figuresOpts().userToday, name).toEqual(utc);
+      expect(seen.plaidStates[0].userToday, name).toEqual(utc);
+    }
+  });
+
+  it("is decided once: both bank reads are handed the same date, and neither decides one of its own", async () => {
+    expect(await postWith({ timeZone: "Asia/Seoul" })).toBe(200);
+    expect(seen.plaidStates).toHaveLength(1);
+    expect(seen.plaidStates[0].userToday).toBe(figuresOpts().userToday);
+
+    // The route decides it in one place.
+    const route = readFileSync(
+      fileURLToPath(new URL("../../app/api/chat/route.ts", import.meta.url)),
+      "utf8"
+    );
+    expect(route.match(/\bresolveToday\(/g) ?? []).toHaveLength(1);
+    expect(route).toContain("resolveToday(bodyObj.timeZone, now)");
+    expect(route.match(/\bnew Date\(\)/g) ?? []).toHaveLength(1);
+
+    // The two reads of the user's own banks decide none.
+    const chatState = readFileSync(
+      fileURLToPath(new URL("../plaidChatState.ts", import.meta.url)),
+      "utf8"
+    );
+    const start = chatState.indexOf("export async function getPlaidChatState(");
+    const end = chatState.indexOf("export interface SharedChatSource");
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const ownReads = chatState.slice(start, end);
+    expect(ownReads).toContain("bankWindow(opts.userToday.today, 1)");
+    expect(ownReads).toContain("bankWindow(userToday.today, READ_WINDOW_DAYS)");
+    expect(ownReads).not.toMatch(/\bresolveToday\(/);
+    expect(ownReads).not.toMatch(/\bnew Date\(/);
+    expect(ownReads).not.toContain("toISOString().slice(0, 10)");
+  });
+});
+
+describe("the date basis line", () => {
+  const AT = new Date("2026-11-11T05:00:00.000Z");
+
+  async function postWith(text: string, extra: Record<string, unknown>): Promise<number> {
+    const res = await POST(
+      new Request("https://noor.test/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer test" },
+        body: JSON.stringify({ messages: [{ role: "user", content: text }], ...extra }),
+      }) as unknown as NextRequest
+    );
+    return res.status;
+  }
+
+  function basisLines(): string[] {
+    return lines().filter((l) => l.indexOf("[fin-state] date_basis=") === 0);
+  }
+
+  it("names the date basis and the engine version, once, on every turn with the channel open", async () => {
+    expect(typeof ENGINE_VERSION).toBe("string");
+    expect(ENGINE_VERSION).not.toBe("");
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["user", { timeZone: "America/Los_Angeles" }],
+      ["utc_fallback", { timeZone: "Not/AZone" }],
+      ["utc_fallback", { timeZone: "" }],
+      ["utc", {}],
+      ["utc", { timeZone: null }],
+      ["utc", { timeZone: 42 }],
+    ];
+    for (const [word, extra] of cases) {
+      logged = [];
+      expect(await postWith(FINANCIAL, extra)).toBe(200);
+      expect(basisLines(), JSON.stringify(extra)).toEqual([
+        `[fin-state] date_basis=${word} engine_pkg=${ENGINE_VERSION}`,
+      ]);
+    }
+    // Not written when the channel is closed.
+    logged = [];
+    expect(await postWith(GENERAL, { timeZone: "America/Los_Angeles" })).toBe(200);
+    expect(basisLines()).toEqual([]);
+  });
+
+  it("holds nothing else: no zone, date, amount or id, and is exactly one of three lines", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(AT);
+    expect(await postWith(FINANCIAL, { timeZone: "America/Los_Angeles" })).toBe(200);
+    const allowed = ["user", "utc_fallback", "utc"].map(
+      (w) => `[fin-state] date_basis=${w} engine_pkg=${ENGINE_VERSION}`
+    );
+    expect(basisLines()).toHaveLength(1);
+    expect(allowed).toContain(basisLines()[0]);
+    const all = lines().join("\n");
+    for (const secret of ["America/Los_Angeles", "Los_Angeles", "2026-11-10", USER_ID]) {
+      expect(all, secret).not.toContain(secret);
+    }
+  });
+
+  it("leaves the line above as it was: one line of fixed words and whole numbers", async () => {
+    expect(await postWith(FINANCIAL, { timeZone: "America/Los_Angeles" })).toBe(200);
+    expect(finStateLines()).toHaveLength(1);
+    expect(finStateLines()[0]).toMatch(
+      /^\[fin-state\] mode=balances outcome=ok attached=1 connections=2 read=2 months=1 missing=0 recurring=7 read_ms=1840 engine_ms=35 block_ms=\d+$/
+    );
+    expect(finStateLines()[0]).not.toContain("date_basis");
+    expect(finStateLines()[0]).not.toContain("engine_pkg");
   });
 });
 

@@ -61,6 +61,13 @@ import {
   type SharedChatList,
   type SharedChatRead,
 } from "@/lib/plaidChatState";
+// The engine package's version, for the log line that says which engine and
+// which date basis a turn's figures came from; the summary route logs the same.
+import { ENGINE_VERSION } from "@sungwon0162/cf-engine";
+// The one name the route takes from the adapter: the request's calendar date,
+// decided as the summary route decides it. The engine is reached only through
+// plaidChatState.
+import { resolveToday } from "@/lib/plaidEngineAdapter";
 import { isPlaidTokenCryptoError } from "@/lib/plaidTokenCrypto";
 import { logSafeCode } from "@/lib/householdInvite";
 import { errorCodeForLog } from "@/lib/errorCodeForLog";
@@ -1036,8 +1043,10 @@ const OWN_AGGREGATES_DEADLINE_MARGIN_MS = 1_000;
 const OWN_AGGREGATES_MIN_READ_MS = 2_000;
 
 /**
- * The one line a turn with the figures channel open writes. Every value is a
- * fixed word or a whole number: counts and durations, never an amount, a
+ * One of the lines a turn with the figures channel open writes; the
+ * date-basis line (logOwnAggregatesBasis) is another, and a read that did not
+ * end ok also writes an outcome-and-code line. Every value is a fixed word or
+ * a whole number: counts and durations, never an amount, a
  * date, a name or an id (chatRouteAggregates.test.ts holds the line's form).
  */
 function logOwnAggregates(fields: {
@@ -1067,6 +1076,21 @@ function logOwnAggregates(fields: {
     fields.engineMs,
     fields.blockMs
   );
+}
+
+/** Which date a turn's figures were computed on, as the log names it. */
+type DateBasisWord = "user" | "utc_fallback" | "utc";
+
+/**
+ * One of the lines a turn with the figures channel open writes, beside the
+ * mode= line (logOwnAggregates): the date basis and the engine package's
+ * version, each a fixed word or the build's own constant. Never the zone that
+ * was sent, a date, an amount or an id (chatRouteAggregates.test.ts holds the
+ * line's form). It is a line of its own so the mode= line keeps its form of
+ * fixed words and whole numbers.
+ */
+function logOwnAggregatesBasis(dateBasis: DateBasisWord): void {
+  console.info("[fin-state] date_basis=%s engine_pkg=%s", dateBasis, ENGINE_VERSION);
 }
 
 export async function POST(request: NextRequest) {
@@ -1284,6 +1308,26 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // The request's calendar date, decided once from the browser's time zone
+    // in the body, as the summary route decides it for the screens: a missing
+    // or unusable value falls back to the UTC date. Both reads of the user's
+    // own banks below take this one result, the date with the zone it was
+    // taken in; the figures read also writes the engine input's instants and
+    // reads the stored floor's date in that zone. (The read of what a
+    // household member shares is of accounts only, so no date bounds it.)
+    // The value sent is not logged or stored.
+    const now = new Date();
+    const userToday = resolveToday(bodyObj.timeZone, now);
+    // For the log only, one of three fixed words: the user's zone was used, a
+    // zone was sent and could not be used, or none was sent. The summary
+    // route's line uses the first two.
+    const dateBasisWord: DateBasisWord =
+      userToday.dateBasis === "user_time_zone"
+        ? "user"
+        : typeof bodyObj.timeZone === "string"
+          ? "utc_fallback"
+          : "utc";
+
     // Figures the finance engine computes from the user's own banks, for a
     // turn with a financial question (financial_aggregates channel): only
     // while AI_FINANCIAL_AGGREGATES_STATE is exactly "on" and AI_PLAID_STATE
@@ -1322,6 +1366,8 @@ export async function POST(request: NextRequest) {
           return getOwnAggregatesForChat(authUserId, {
             signal: ownAggregatesAbort.signal,
             timeoutMs: ownAggregatesTimeoutMs,
+            now,
+            userToday,
           });
         }).then(
           (read): { read: OwnAggregatesRead | null; error: unknown } => ({
@@ -1633,6 +1679,7 @@ export async function POST(request: NextRequest) {
             await getPlaidChatState(authUserId, {
               depth: effectiveDepth,
               signal,
+              userToday,
             })
         );
         // The figures block follows only a block that says a bank is
@@ -1715,6 +1762,7 @@ export async function POST(request: NextRequest) {
           // figure. No amount, month or date.
           console.debug("[fin-block] %s", maskPlaidBlockForLog(figuresBlock));
         }
+        logOwnAggregatesBasis(dateBasisWord);
         logOwnAggregates({
           mode: plaidStateMode,
           outcome: ownOutcome,

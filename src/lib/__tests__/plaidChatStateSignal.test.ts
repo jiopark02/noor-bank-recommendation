@@ -56,6 +56,9 @@ import { getPlaidChatState } from "../plaidChatState";
 
 const TIMEOUT = { timeout: 10_000 };
 
+/** The request's date, which the caller decides and hands over. */
+const UTC_TODAY = { today: "2026-11-11", dateBasis: "utc" as const, timeZone: null };
+
 const ROWS = [
   { institution_name: "Test Bank", status: "active", access_token: "v1:a", item_id: "item-a" },
   { institution_name: "Second Bank", status: "active", access_token: "v1:b", item_id: "item-b" },
@@ -114,7 +117,7 @@ describe("getPlaidChatState — the optional signal", () => {
       accountsResponse(`acc-${req.access_token}`)
     );
 
-    const state = await getPlaidChatState("user_1", { depth: "balances" });
+    const state = await getPlaidChatState("user_1", { depth: "balances", userToday: UTC_TODAY });
 
     expect(stub.abortSignal).not.toHaveBeenCalled();
     expect(accountsGetMock.mock.calls).toStrictEqual([
@@ -129,7 +132,7 @@ describe("getPlaidChatState — the optional signal", () => {
     createServerClientMock.mockReturnValue(stub.client);
     const { signal } = new AbortController();
 
-    await getPlaidChatState("user_1", { depth: "connection", signal });
+    await getPlaidChatState("user_1", { depth: "connection", signal, userToday: UTC_TODAY });
 
     expect(stub.abortSignal.mock.calls).toEqual([[signal]]);
     expect(accountsGetMock).not.toHaveBeenCalled();
@@ -143,7 +146,7 @@ describe("getPlaidChatState — the optional signal", () => {
     );
     const { signal } = new AbortController();
 
-    await getPlaidChatState("user_1", { depth: "balances", signal });
+    await getPlaidChatState("user_1", { depth: "balances", signal, userToday: UTC_TODAY });
 
     expect(accountsGetMock.mock.calls).toStrictEqual([
       [{ access_token: "plain:v1:a" }, { ...TIMEOUT, signal }],
@@ -158,7 +161,7 @@ describe("getPlaidChatState — the optional signal", () => {
       accountsResponse(`acc-${req.access_token}`)
     );
 
-    await getPlaidChatState("user_1", { depth: "balances" });
+    await getPlaidChatState("user_1", { depth: "balances", userToday: UTC_TODAY });
 
     expect(itemGetMock).not.toHaveBeenCalled();
   });
@@ -172,7 +175,7 @@ describe("getPlaidChatState — the optional signal", () => {
     const { signal } = new AbortController();
 
     await expect(
-      getPlaidChatState("user_1", { depth: "connection", signal })
+      getPlaidChatState("user_1", { depth: "connection", signal, userToday: UTC_TODAY })
     ).rejects.toThrow("failed to read plaid_connections");
   });
 });
@@ -242,6 +245,7 @@ describe("getPlaidChatState — after the signal is aborted", () => {
     await getPlaidChatState("user_1", {
       depth: "balances",
       signal: controller.signal,
+      userToday: UTC_TODAY,
     });
 
     const warned = vi.mocked(console.warn).mock.calls.map((args) => args.map(String).join(" "));
@@ -268,6 +272,7 @@ describe("getPlaidChatState — after the signal is aborted", () => {
     const state = await getPlaidChatState("user_1", {
       depth: "balances",
       signal: controller.signal,
+      userToday: UTC_TODAY,
     });
 
     expect(accountsGetMock).toHaveBeenCalledTimes(2);
@@ -291,6 +296,7 @@ describe("getPlaidChatState — after the signal is aborted", () => {
     await getPlaidChatState("user_1", {
       depth: "balances",
       signal: controller.signal,
+      userToday: UTC_TODAY,
     });
 
     expect(accountsGetMock).not.toHaveBeenCalled();
@@ -305,7 +311,7 @@ describe("getPlaidChatState — after the signal is aborted", () => {
       .mockRejectedValueOnce(cancelError())
       .mockResolvedValueOnce(accountsResponse());
 
-    const state = await getPlaidChatState("user_1", { depth: "balances" });
+    const state = await getPlaidChatState("user_1", { depth: "balances", userToday: UTC_TODAY });
 
     expect(accountsGetMock).toHaveBeenCalledTimes(2);
     expect(state.accounts).toHaveLength(1);

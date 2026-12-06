@@ -9,6 +9,7 @@ import {
   buildJsonAuthorizedHeaders,
 } from "@/lib/supabaseAuthHeaders";
 import { getSupabaseBearerHeaders } from "@/lib/supabase-browser";
+import { browserTimeZone } from "@/lib/bankSummaryView";
 import { asPlainObject, readErrorMessage } from "@/lib/requestJson";
 import {
   CHAT_MAX_LAST_USER_MESSAGE_CHARS,
@@ -157,8 +158,12 @@ export function useChat({
       // Set when the route attached a crisis notice to an error response.
       let crisisNoticeText: string | null = null;
       try {
-        // The body carries messages only. The route builds the user context
-        // from the database and never read a client-sent one.
+        // The body carries the messages and the browser's time zone, sent as
+        // the dashboard sends it, so the route counts "today" in the user's
+        // calendar (null when the browser does not say; the route then uses
+        // the UTC date). The route builds the user context from the database
+        // and never read a client-sent one.
+        const timeZone = browserTimeZone();
         const response = await fetch("/api/chat", {
           method: "POST",
           headers: buildJsonAuthorizedHeaders(
@@ -166,6 +171,7 @@ export function useChat({
           ),
           body: JSON.stringify({
             messages: apiMessages,
+            timeZone,
           }),
         });
 

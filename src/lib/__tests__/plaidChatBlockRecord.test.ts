@@ -238,6 +238,9 @@ const SCENARIOS: Array<{ name: string; banks: Bank[]; dbError?: boolean }> = [
 
 const DEPTHS: PlaidChatDepth[] = ["connection", "balances"];
 
+/** The request's date, which the caller decides and hands over. */
+const UTC_TODAY = { today: "2026-11-11", dateBasis: "utc" as const, timeZone: null };
+
 function storedRows(banks: Bank[]): Array<Record<string, unknown>> {
   return banks.map((bank, i) => ({
     id: i + 1,
@@ -263,7 +266,7 @@ async function blockAsTheRouteBuildsIt(depth: PlaidChatDepth): Promise<Recorded>
   let outcome: Recorded["outcome"];
   let block: string;
   try {
-    const state = await getPlaidChatState(USER_ID, { depth });
+    const state = await getPlaidChatState(USER_ID, { depth, userToday: UTC_TODAY });
     outcome = "state";
     block = buildPlaidCapabilityBlock(state);
   } catch {

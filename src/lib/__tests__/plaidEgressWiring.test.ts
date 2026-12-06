@@ -21,10 +21,23 @@ import { describe, it, expect } from "vitest";
  * ⚠️ A SOURCE PROBE, NOT AN EXECUTED TEST. The decisions themselves are
  * executed in plaidEgressPolicy.test.ts, and the depth they lead to in
  * plaidChatContext.test.ts (resolvePlaidChatDepth).
+ *
+ * The route takes one value from the bank adapter itself, resolveToday, for
+ * the request's calendar date; everything else of the adapter, the engine
+ * included, is reached through plaidChatState.
+ *
+ * Mutations and the test each one turns red:
+ *   the route takes a value from the adapter besides resolveToday
+ *                                   -> "takes one value from the adapter, resolveToday, ..."
  */
 
 const CHAT = readFileSync(
   fileURLToPath(new URL("../../app/api/chat/route.ts", import.meta.url)),
+  "utf8"
+).replace(/\r\n?/g, "\n");
+
+const ADAPTER = readFileSync(
+  fileURLToPath(new URL("../plaidEngineAdapter.ts", import.meta.url)),
   "utf8"
 ).replace(/\r\n?/g, "\n");
 
@@ -176,7 +189,45 @@ describe("financialAggregatesDecision", () => {
 
   it("the engine is not reached from the route itself", () => {
     expect(occurrences(CHAT, "runCashFlowEngine")).toBe(0);
-    expect(occurrences(CHAT, "plaidEngineAdapter")).toBe(0);
+  });
+
+  it("takes one value from the adapter, resolveToday, in one import statement, and names nothing else of it", () => {
+    // Every named import from the adapter, with whether it is type-only.
+    const statements: Array<{ typeOnly: boolean; names: string[] }> = [];
+    const re = /\nimport\s+(type\s+)?\{([^}]*)\}\s*from\s*["']([^"']+)["']/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(CHAT)) !== null) {
+      if (!/(?:^|\/)plaidEngineAdapter$/.test(m[3])) continue;
+      statements.push({
+        typeOnly: m[1] !== undefined,
+        names: m[2]
+          .split(",")
+          .map((n) => n.trim())
+          .filter((n) => n !== ""),
+      });
+    }
+    const values = statements.filter((s) => !s.typeOnly);
+    const types = statements.filter((s) => s.typeOnly);
+    expect(values).toHaveLength(1);
+    expect(values[0].names).toEqual(["resolveToday"]);
+    for (const t of types) expect(t.names).toEqual(["UserToday"]);
+    // No other way of reaching the module: a default or namespace import, a
+    // require, a dynamic import, or a second mention of its name.
+    expect(occurrences(CHAT, "plaidEngineAdapter")).toBe(statements.length);
+
+    // No other name the adapter exports appears in the route.
+    const exported: string[] = [];
+    const ex = /\bexport\s+(?:async\s+)?(?:function\*?|const|let|var|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/g;
+    while ((m = ex.exec(ADAPTER)) !== null) exported.push(m[1]);
+    expect(exported).toContain("resolveToday");
+    expect(exported).toContain("readBankData");
+    const named = exported.filter(
+      (name) =>
+        name !== "resolveToday" &&
+        name !== "UserToday" &&
+        new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`).test(CHAT)
+    );
+    expect(named).toEqual([]);
   });
 });
 
