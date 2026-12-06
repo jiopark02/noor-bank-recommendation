@@ -488,6 +488,31 @@ describe("adapter -> engine package -> summary", () => {
     });
     expect(summary.safeToSpend).not.toHaveProperty("assumptions");
     expect(Object.keys(summary.safeToSpend.inputs!).sort()).toEqual(["cushionFloor", "discretionary", "essential"]);
+
+    // The relations the dashboard's breakdown draws, held on the real
+    // engine's answer: the figure is the cash less the approved moves less
+    // what is kept back, exactly.
+    const safe = summary.safeToSpend;
+    const t = safe.totals!;
+    expect(safe.status).toBe("computed");
+    expect(t.spendableCashCents - t.pendingMovesCents - safe.keepCents!).toBe(safe.amountCents);
+    // The parts of what is kept back add up to keepCents within 2 cents: the
+    // buffer, essential and discretionary totals are each rounded to the cent
+    // on their own (at most half a cent off each), while keepCents rounds the
+    // sum of those three up once (less than a cent off), so the two can differ
+    // by under two and a half cents, that is by 2 cents at most.
+    const parts =
+      t.upcomingRecurringCents +
+      t.reservedCreditCents +
+      t.essentialCents +
+      t.discretionaryCents +
+      t.bufferCents +
+      t.lastYearReserveCents +
+      t.plannedExpensesCents +
+      t.nextCycleDeficitCents +
+      t.detectedTransfersCents +
+      t.cushionFloorCents;
+    expect(Math.abs(parts - safe.keepCents!)).toBeLessThanOrEqual(2);
   });
 
   // "installed". Red if: node_modules holds another version than package.json

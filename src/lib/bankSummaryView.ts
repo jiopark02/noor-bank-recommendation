@@ -615,11 +615,10 @@ export const ENGINE_SUMMARY_FIELDS = {
     // computed.
     keepCents: "number|null",
     // All three are null when the figure could not be computed. The screens
-    // read only the horizon's end and rule and, of the totals, the cash the
-    // figure starts from and the cushion it leaves in the account. keepCents,
-    // the other totals, the horizon's start and length, and the cushion,
-    // essential and discretionary inputs are sent, but the screens do not
-    // read them yet.
+    // read the horizon's end and rule, keepCents and every total (the
+    // dashboard's breakdown of the figure draws them). The horizon's start
+    // and length, and the cushion, essential and discretionary inputs are
+    // sent, but the screens do not read them yet.
     // The totals are each rounded to the cent on their own, while keepCents
     // rounds the sum of the buffer, essential and discretionary amounts up
     // once, so the totals other than spendableCashCents and pendingMovesCents
@@ -1417,6 +1416,144 @@ export interface DashboardLink {
 /** The one place the dashboard sends a bank that needs signing in again. */
 export const DASHBOARD_RECONNECT: DashboardLink = { href: "/money", label: "Reconnect" };
 
+/** One line of the keep-back breakdown: its words, and an amount the summary sent. */
+export interface BreakdownLine {
+  label: string;
+  /** The amount as the summary sent it, sign included. */
+  cents: number;
+  /** `cents`, formatted once; the bottom line of a figure below 0 formats its absolute value. */
+  amount: string;
+  /** Present only on a line whose amount is taken away: what to draw before the amount. */
+  takenAway?: TakenAwayMark;
+}
+
+/** Drawn before an amount that is taken away: the mark shown, and the words a screen reader says instead. */
+export interface TakenAwayMark {
+  shown: string;
+  spoken: string;
+}
+
+export const TAKEN_AWAY: TakenAwayMark = { shown: "− ", spoken: "minus " };
+
+/** A breakdown line whose amount is taken away. */
+export type TakenAwayLine = BreakdownLine & { takenAway: TakenAwayMark };
+
+/**
+ * How the safe-to-spend figure was reached, from amounts the summary sent:
+ *   spendable     - the cash the figure starts from
+ *   approvedMoves - taken away: moves the user approved; null when 0
+ *   keptBack      - taken away: what the figure keeps back. Its amount is
+ *                   keepCents, never the sum of `kept`
+ *   kept          - the parts of what is kept back, each one of the summary's
+ *                   totals; a part of 0 is left out, except the safety floor
+ *   result        - the safe-to-spend amount: "Free to spend" and the amount
+ *                   when it is 0 or more, "Short by" and its absolute value
+ *                   below 0. `cents` keeps the amount as sent, sign included
+ *   note          - said under the lines whenever they are drawn: each part
+ *                   is rounded on its own, so the parts need not add up to
+ *                   keptBack to the cent
+ * spendable less approvedMoves less keptBack is result, as the engine
+ * computed it; nothing here is added up. The lines taken away carry
+ * `takenAway`, and no other line does, so a screen draws the mark from the
+ * line and decides nothing itself.
+ */
+export interface KeepBreakdown {
+  spendable: BreakdownLine;
+  approvedMoves: TakenAwayLine | null;
+  keptBack: TakenAwayLine;
+  kept: BreakdownLine[];
+  result: BreakdownLine;
+  note: string;
+}
+
+export const KEEP_BREAKDOWN_NOTE =
+  "Each line is rounded on its own, so the lines can add up to a few cents more or less than the total.";
+
+/** The parts of what is kept back, in the order they are drawn. */
+const KEPT_PARTS: ReadonlyArray<{ cents: (t: KeptTotals) => number; label: string; always: boolean }> = [
+  { cents: (t) => t.upcomingRecurringCents, label: "Upcoming recurring bills", always: false },
+  { cents: (t) => t.reservedCreditCents, label: "Credit cards", always: false },
+  {
+    cents: (t) => t.essentialCents,
+    label: "Essential spending, including a share of taxes and insurance",
+    always: false,
+  },
+  { cents: (t) => t.discretionaryCents, label: "Your usual other spending", always: false },
+  { cents: (t) => t.bufferCents, label: "Extra for a heavier-than-usual stretch", always: false },
+  { cents: (t) => t.lastYearReserveCents, label: "Costs you had around this time last year", always: false },
+  { cents: (t) => t.plannedExpensesCents, label: "Planned expenses", always: false },
+  { cents: (t) => t.nextCycleDeficitCents, label: "What your next paycheck won't cover", always: false },
+  { cents: (t) => t.detectedTransfersCents, label: "Transfers that look like they repeat", always: false },
+  { cents: (t) => t.cushionFloorCents, label: "Safety floor", always: true },
+];
+
+type KeptTotals = NonNullable<ScreenSummary["safeToSpend"]["totals"]>;
+
+function breakdownLine(label: string, cents: number): BreakdownLine {
+  return { label, cents, amount: formatCents(cents) };
+}
+
+function takenAwayLine(label: string, cents: number): TakenAwayLine {
+  return { label, cents, amount: formatCents(cents), takenAway: TAKEN_AWAY };
+}
+
+/**
+ * The engine's pick when it is a shortfall in checking with an amount above
+ * zero (cover_bills or move_to_checking), or null.
+ */
+function shortfallPick(
+  next: ScreenNextAction | null
+): { kind: "cover_bills" | "move_to_checking"; amountCents: number } | null {
+  const pick = next === null ? null : next.pick;
+  if (
+    pick !== null &&
+    (pick.kind === "cover_bills" || pick.kind === "move_to_checking") &&
+    pick.amountCents !== null &&
+    pick.amountCents > 0
+  ) {
+    return { kind: pick.kind, amountCents: pick.amountCents };
+  }
+  return null;
+}
+
+/**
+ * The keep-back breakdown under the status line, or null when none is drawn:
+ * the figure was not computed, the engine does not allow it to be shown, any
+ * amount it needs was not sent, or the engine picked a shortfall in checking
+ * (the card then states the shortfall, which the breakdown does not explain).
+ */
+export function keepBreakdown(
+  summary: ScreenSummary,
+  next: ScreenNextAction | null
+): KeepBreakdown | null {
+  const s = summary.safeToSpend;
+  if (s.status !== "computed" || !summary.coverage.safeToSpendShowable) return null;
+  if (s.amountCents === null || s.keepCents === null || s.totals === null) return null;
+  if (shortfallPick(next) !== null) return null;
+  const totals = s.totals;
+  const kept: BreakdownLine[] = [];
+  for (let i = 0; i < KEPT_PARTS.length; i++) {
+    const part = KEPT_PARTS[i];
+    const cents = part.cents(totals);
+    if (cents === 0 && !part.always) continue;
+    kept.push(breakdownLine(part.label, cents));
+  }
+  return {
+    spendable: breakdownLine("Spendable cash", totals.spendableCashCents),
+    approvedMoves:
+      totals.pendingMovesCents === 0
+        ? null
+        : takenAwayLine("Moves you've approved", totals.pendingMovesCents),
+    keptBack: takenAwayLine("Kept back", s.keepCents),
+    kept,
+    result:
+      s.amountCents >= 0
+        ? breakdownLine("Free to spend", s.amountCents)
+        : { label: "Short by", cents: s.amountCents, amount: formatCents(-s.amountCents) },
+    note: KEEP_BREAKDOWN_NOTE,
+  };
+}
+
 /**
  * The status card at the top of the dashboard. Every amount in it is one
  * amount the summary sent, formatted once; nothing is added or taken away.
@@ -1424,18 +1561,12 @@ export const DASHBOARD_RECONNECT: DashboardLink = { href: "/money", label: "Reco
  *               link row under it to where the move can be made
  *   free      - draw a status dot and `line`
  *   held_back - draw a grey dot and `line`, which names no amount
- * `cushion`, when not null, is the one line the status line opens to.
+ * `breakdown`, when not null, is what the status line opens to (keepBreakdown).
  */
 export type DashboardStatus =
-  | { kind: "short"; line: string; action: DashboardLink | null; cushion: string | null }
-  | { kind: "free"; line: string; cushion: string | null }
+  | { kind: "short"; line: string; action: DashboardLink | null; breakdown: KeepBreakdown | null }
+  | { kind: "free"; line: string; breakdown: KeepBreakdown | null }
   | { kind: "held_back"; line: string };
-
-/** The cushion line under a figure the cushion was kept out of. */
-export function cushionLine(cushionFloorCents: number | null): string | null {
-  if (cushionFloorCents === null || cushionFloorCents <= 0) return null;
-  return `Your ${formatCents(cushionFloorCents)} cushion isn't counted as spendable.`;
-}
 
 /**
  * The status, decided in this order:
@@ -1468,13 +1599,8 @@ export function dashboardStatus(
     return { kind: "held_back", line: HIDDEN_SAFE_TO_SPEND_ANSWER.other };
   }
   const day = formatCalendarDay(s.horizon.to);
-  const pick = next === null ? null : next.pick;
-  if (
-    pick !== null &&
-    (pick.kind === "cover_bills" || pick.kind === "move_to_checking") &&
-    pick.amountCents !== null &&
-    pick.amountCents > 0
-  ) {
+  const pick = shortfallPick(next);
+  if (pick !== null) {
     const amount = formatCents(pick.amountCents);
     return {
       kind: "short",
@@ -1483,16 +1609,17 @@ export function dashboardStatus(
         href: "/money",
         label: pick.kind === "move_to_checking" ? `Move ${amount} from savings` : `Add ${amount} to checking`,
       },
-      // The shortfall is bills against the cash in checking; no cushion is in it.
-      cushion: null,
+      // The shortfall is bills against the cash in checking; the breakdown
+      // of what safe-to-spend keeps back does not explain it.
+      breakdown: null,
     };
   }
-  const cushion = cushionLine(s.totals.cushionFloorCents);
+  const breakdown = keepBreakdown(summary, next);
   if (s.amountCents < 0) {
-    return { kind: "short", line: `${formatCents(-s.amountCents)} short by ${day}`, action: null, cushion };
+    return { kind: "short", line: `${formatCents(-s.amountCents)} short by ${day}`, action: null, breakdown };
   }
   const word = s.horizon.rule === "next_income_date" ? "until" : "through";
-  return { kind: "free", line: `${formatCents(s.amountCents)} free to spend ${word} ${day}`, cushion };
+  return { kind: "free", line: `${formatCents(s.amountCents)} free to spend ${word} ${day}`, breakdown };
 }
 
 /** One charge coming up: its first letter, name, expected date and amount. */
