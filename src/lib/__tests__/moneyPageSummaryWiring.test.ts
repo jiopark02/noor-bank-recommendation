@@ -371,26 +371,14 @@ describe("money screen: checked fields and the incomplete-period line", () => {
  */
 
 /*
- * Fields sent ahead of the screen that will read them: what safe-to-spend
- * keeps back, its itemized totals, the horizon's start and length, and its
- * aggregate inputs.
+ * Fields sent ahead of the screen that will read them: the horizon's start
+ * and length, and safe-to-spend's aggregate inputs.
  * Exempt by full path, so the same name listed anywhere else is still
  * checked. Every path here must be a listed field.
  */
 const SENT_AHEAD_OF_SCREENS = [
-  "summary.safeToSpend.keepCents",
   "summary.safeToSpend.horizon.from",
   "summary.safeToSpend.horizon.days",
-  "summary.safeToSpend.totals.upcomingRecurringCents",
-  "summary.safeToSpend.totals.reservedCreditCents",
-  "summary.safeToSpend.totals.bufferCents",
-  "summary.safeToSpend.totals.essentialCents",
-  "summary.safeToSpend.totals.discretionaryCents",
-  "summary.safeToSpend.totals.lastYearReserveCents",
-  "summary.safeToSpend.totals.plannedExpensesCents",
-  "summary.safeToSpend.totals.pendingMovesCents",
-  "summary.safeToSpend.totals.nextCycleDeficitCents",
-  "summary.safeToSpend.totals.detectedTransfersCents",
   "summary.safeToSpend.inputs",
   "summary.safeToSpend.inputs.cushionFloor",
   "summary.safeToSpend.inputs.cushionFloor.cents",

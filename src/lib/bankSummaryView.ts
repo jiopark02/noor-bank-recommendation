@@ -1537,18 +1537,12 @@ export function keepBreakdown(
  *               link row under it to where the move can be made
  *   free      - draw a status dot and `line`
  *   held_back - draw a grey dot and `line`, which names no amount
- * `cushion`, when not null, is the one line the status line opens to.
+ * `breakdown`, when not null, is what the status line opens to (keepBreakdown).
  */
 export type DashboardStatus =
-  | { kind: "short"; line: string; action: DashboardLink | null; cushion: string | null }
-  | { kind: "free"; line: string; cushion: string | null }
+  | { kind: "short"; line: string; action: DashboardLink | null; breakdown: KeepBreakdown | null }
+  | { kind: "free"; line: string; breakdown: KeepBreakdown | null }
   | { kind: "held_back"; line: string };
-
-/** The cushion line under a figure the cushion was kept out of. */
-export function cushionLine(cushionFloorCents: number | null): string | null {
-  if (cushionFloorCents === null || cushionFloorCents <= 0) return null;
-  return `Your ${formatCents(cushionFloorCents)} cushion isn't counted as spendable.`;
-}
 
 /**
  * The status, decided in this order:
@@ -1591,16 +1585,17 @@ export function dashboardStatus(
         href: "/money",
         label: pick.kind === "move_to_checking" ? `Move ${amount} from savings` : `Add ${amount} to checking`,
       },
-      // The shortfall is bills against the cash in checking; no cushion is in it.
-      cushion: null,
+      // The shortfall is bills against the cash in checking; the breakdown
+      // of what safe-to-spend keeps back does not explain it.
+      breakdown: null,
     };
   }
-  const cushion = cushionLine(s.totals.cushionFloorCents);
+  const breakdown = keepBreakdown(summary, next);
   if (s.amountCents < 0) {
-    return { kind: "short", line: `${formatCents(-s.amountCents)} short by ${day}`, action: null, cushion };
+    return { kind: "short", line: `${formatCents(-s.amountCents)} short by ${day}`, action: null, breakdown };
   }
   const word = s.horizon.rule === "next_income_date" ? "until" : "through";
-  return { kind: "free", line: `${formatCents(s.amountCents)} free to spend ${word} ${day}`, cushion };
+  return { kind: "free", line: `${formatCents(s.amountCents)} free to spend ${word} ${day}`, breakdown };
 }
 
 /** One charge coming up: its first letter, name, expected date and amount. */

@@ -9,6 +9,7 @@ import {
   SAFE_TO_SPEND_BANKS_NOT_READ,
   connectionsUpdatedLine,
   decideBankView,
+  keepBreakdown,
   type BankView,
   type ScreenNextAction,
   type ScreenSummary,
@@ -112,8 +113,23 @@ function summary(over: Partial<ScreenSummary> = {}): ScreenSummary {
       status: "computed",
       reason: null,
       amountCents: 75000,
+      // The parts add up to 45002, two cents over: each is rounded on its own.
+      keepCents: 45000,
       horizon: { to: "2026-11-30", rule: "end_of_calendar_month" },
-      totals: { spendableCashCents: 100000, cushionFloorCents: 30000 },
+      totals: {
+        spendableCashCents: 120000,
+        upcomingRecurringCents: 1599,
+        reservedCreditCents: 0,
+        bufferCents: 0,
+        essentialCents: 8701,
+        discretionaryCents: 4702,
+        lastYearReserveCents: 0,
+        plannedExpensesCents: 0,
+        pendingMovesCents: 0,
+        cushionFloorCents: 30000,
+        nextCycleDeficitCents: 0,
+        detectedTransfersCents: 0,
+      },
     },
     recurring: { totalMonthlyCents: 1599, items: [charge("Netflix", "2026-11-20")] },
     creditUtilization: { accounts: [{ accountId: "visa", balanceCents: 25000, ratioBasisPoints: 5000 }] },
@@ -226,13 +242,21 @@ describe("the status card is dashboardStatus's", () => {
     expect(ready(readyInput()).status).toEqual({
       kind: "free",
       line: "$750.00 free to spend through Nov 30",
-      cushion: "Your $300.00 cushion isn't counted as spendable.",
+      breakdown: keepBreakdown(summary(), picked("pay_card")),
+    });
+    expect(ready(readyInput()).status).toMatchObject({
+      breakdown: {
+        spendable: { amount: "$1,200.00" },
+        approvedMoves: null,
+        keptBack: { amount: "$450.00" },
+        result: { amount: "$750.00" },
+      },
     });
     expect(ready(readyInput({ nextAction: picked("move_to_checking") })).status).toEqual({
       kind: "short",
       line: "$123.45 short by Nov 30",
       action: { href: "/money", label: "Move $123.45 from savings" },
-      cushion: null,
+      breakdown: null,
     });
     const notRead = response({ connections: [ok(1), failed(2)], summary: summary({ coverage: { safeToSpendShowable: false } }) });
     expect(ready(readyInput({ response: notRead })).status).toEqual({ kind: "held_back", line: SAFE_TO_SPEND_BANKS_NOT_READ });
