@@ -4,12 +4,17 @@ import { describe, it, expect } from "vitest";
 
 /**
  * useChat builds the /api/chat request through buildChatRequestMessages and
- * sends messages only.
+ * sends the messages and the browser's time zone, nothing else.
  *
  * ⚠️ A SOURCE PROBE, NOT AN EXECUTED TEST. There is no React test setup, so
  * nothing here runs the hook. What executes is chatInputLimits.test.ts, which
- * runs buildChatRequestMessages itself. This file only proves the hook calls
- * it and that the request body names no field other than messages.
+ * runs buildChatRequestMessages itself, and bankSummaryView.test.ts, which
+ * runs browserTimeZone. This file only proves the hook calls them and that
+ * the request body names no field other than messages and timeZone.
+ *
+ * Mutation that turns "the only fetch with a body ..." red: the time zone
+ * left out of the body, read some other way than browserTimeZone(), or read
+ * more than once.
  */
 
 const source = readFileSync(
@@ -27,13 +32,20 @@ describe("useChat request wiring", () => {
     expect(occurrences("[...messages, userMessage]")).toBe(0);
   });
 
-  it("the only fetch with a body sends { messages } and no userContext", () => {
+  it("the only fetch with a body sends { messages, timeZone } from browserTimeZone(), and no userContext", () => {
     expect(occurrences("body: JSON.stringify(")).toBe(1);
     const start = source.indexOf("body: JSON.stringify(");
     const end = source.indexOf("})", start);
     const bodyExpression = source.slice(start, end + 2);
     expect(bodyExpression.replace(/\s+/g, " ")).toBe(
-      "body: JSON.stringify({ messages: apiMessages, })"
+      "body: JSON.stringify({ messages: apiMessages, timeZone, })"
+    );
+    // The zone is the dashboard's, read once, before the request is sent.
+    expect(occurrences("browserTimeZone()")).toBe(1);
+    expect(occurrences("const timeZone = browserTimeZone();")).toBe(1);
+    expect(source).toContain('import { browserTimeZone } from "@/lib/bankSummaryView";');
+    expect(source.indexOf("const timeZone = browserTimeZone();")).toBeLessThan(
+      source.indexOf('fetch("/api/chat"')
     );
   });
 

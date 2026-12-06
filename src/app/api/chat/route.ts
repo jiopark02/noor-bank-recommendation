@@ -61,6 +61,10 @@ import {
   type SharedChatList,
   type SharedChatRead,
 } from "@/lib/plaidChatState";
+// The one name the route takes from the adapter: the request's calendar date,
+// decided as the summary route decides it. The engine is reached only through
+// plaidChatState.
+import { resolveToday } from "@/lib/plaidEngineAdapter";
 import { isPlaidTokenCryptoError } from "@/lib/plaidTokenCrypto";
 import { logSafeCode } from "@/lib/householdInvite";
 import { errorCodeForLog } from "@/lib/errorCodeForLog";
@@ -1284,6 +1288,15 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // The request's calendar date, decided once from the browser's time zone
+    // in the body, as the summary route decides it for the screens: a missing
+    // or unusable value falls back to the UTC date. Both reads of the user's
+    // own banks below take this one date. (The read of what a household
+    // member shares is of accounts only, so no date bounds it.) The value
+    // sent is not logged or stored.
+    const now = new Date();
+    const userToday = resolveToday(bodyObj.timeZone, now);
+
     // Figures the finance engine computes from the user's own banks, for a
     // turn with a financial question (financial_aggregates channel): only
     // while AI_FINANCIAL_AGGREGATES_STATE is exactly "on" and AI_PLAID_STATE
@@ -1322,6 +1335,8 @@ export async function POST(request: NextRequest) {
           return getOwnAggregatesForChat(authUserId, {
             signal: ownAggregatesAbort.signal,
             timeoutMs: ownAggregatesTimeoutMs,
+            now,
+            userToday,
           });
         }).then(
           (read): { read: OwnAggregatesRead | null; error: unknown } => ({
@@ -1633,6 +1648,7 @@ export async function POST(request: NextRequest) {
             await getPlaidChatState(authUserId, {
               depth: effectiveDepth,
               signal,
+              userToday,
             })
         );
         // The figures block follows only a block that says a bank is
