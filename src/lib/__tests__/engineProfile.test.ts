@@ -83,6 +83,19 @@ describe("the engine profile built from a stored setting", () => {
     );
   });
 
+  it("a past date that differs between the two calendars is taken on the request's own", () => {
+    // Set at 02:00 UTC on the 11th: the 10th in Los Angeles, the 11th in UTC.
+    // Both dates are before either request's today, so neither is limited to it.
+    const at = "2026-11-11T02:00:00+00:00";
+    // 05:00 UTC on the 12th is the 11th in Los Angeles.
+    const now = new Date("2026-11-12T05:00:00Z");
+    const zoned = resolveToday("America/Los_Angeles", now);
+    expect(zoned.today).toBe("2026-11-11");
+    expect(engineProfileOf(stored(at), zoned).cushionFloorCents?.asOf).toBe("2026-11-10");
+    const utc: UserToday = { today: "2026-11-12", dateBasis: "utc", timeZone: null };
+    expect(engineProfileOf(stored(at), utc).cushionFloorCents?.asOf).toBe("2026-11-11");
+  });
+
   it("P4 a stored value that cannot be used is refused, never read as nothing stored", () => {
     const at = "2026-12-06T02:00:00+00:00";
     const refusedWith = (setting: EngineSetting): string => {

@@ -1034,6 +1034,21 @@ describe("POST /api/finance/summary — the stored safety floor", () => {
     ]);
   });
 
+  it("dates a past setting on the request's calendar when the two calendars give different days", async () => {
+    vi.useFakeTimers();
+    // 05:00 UTC on the 12th: the 11th in Los Angeles.
+    vi.setSystemTime(new Date("2026-11-12T05:00:00Z"));
+    // Set at 02:00 UTC on the 11th: the 10th in Los Angeles, the 11th in UTC.
+    // Both are before either request's today, so neither date is limited to it.
+    state.settingsRows = [stored("user-1", 50000, "2026-11-11T02:00:00.123456+00:00")];
+    expect((await post({ timeZone: "America/Los_Angeles" })).status).toBe(200);
+    expect((await post()).status).toBe(200);
+    expect(state.engineProfiles.map((p) => (p.cushionFloorCents as { asOf: string }).asOf)).toEqual([
+      "2026-11-10",
+      "2026-11-11",
+    ]);
+  });
+
   it("a failed read is a fixed 503 with no bank read and no engine run", async () => {
     state.settingsError = { code: "42501", message: "permission denied for table: SECRET-DETAIL" };
     const res = await post();
