@@ -49,6 +49,11 @@ const state = vi.hoisted(() => ({
   engineAnswer: undefined as unknown,
   sharedStoreMade: 0,
   adminClients: 0,
+  /** The rows of user_engine_settings, and the error its read answers with. */
+  settingsRows: [] as Array<Record<string, unknown>>,
+  settingsError: null as null | { code?: string; message: string },
+  /** The profile of every engine run, in order. */
+  engineProfiles: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock("@sungwon0162/cf-engine", async (importOriginal) => {
@@ -57,6 +62,7 @@ vi.mock("@sungwon0162/cf-engine", async (importOriginal) => {
     ...real,
     analyzeCashFlow: (input: Obj, profile: Obj) => {
       state.engineRuns += 1;
+      state.engineProfiles.push(profile);
       if (state.engineRefuses !== null) throw new real.EngineInputError(state.engineRefuses);
       if (state.engineAnswer !== undefined) return state.engineAnswer;
       return real.analyzeCashFlow(input as never, profile as never);
@@ -70,7 +76,8 @@ vi.mock("../supabase", () => ({
   createServerClient: () => ({
     from(table: string) {
       state.tables.push(table);
-      let rows = state.rows.slice();
+      const settings = table === "user_engine_settings";
+      let rows = (settings ? state.settingsRows : state.rows).slice();
       let columns: string[] = [];
       const builder: Obj = {
         select(list: string) {
@@ -87,7 +94,8 @@ vi.mock("../supabase", () => ({
         },
         abortSignal(signal: unknown) {
           state.querySignals.push(signal);
-          if (state.dbError) return Promise.resolve({ data: null, error: state.dbError });
+          const failure = settings ? state.settingsError : state.dbError;
+          if (failure) return Promise.resolve({ data: null, error: failure });
           return Promise.resolve({
             data: rows.map((r) => {
               const out: Obj = {};
@@ -315,6 +323,9 @@ beforeEach(() => {
   state.engineAnswer = undefined;
   state.sharedStoreMade = 0;
   state.adminClients = 0;
+  state.settingsRows = [];
+  state.settingsError = null;
+  state.engineProfiles = [];
   lines = [];
   for (const method of ["log", "info", "warn", "error", "debug"] as const) {
     vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
@@ -334,11 +345,14 @@ function oneBankOfTheUser(): void {
 }
 
 describe("only the user's own rows", () => {
-  it("reads the connections by the user's id alone, and no other table", async () => {
+  it("reads the connections and the stored setting by the user's id alone, and no other table", async () => {
     oneBankOfTheUser();
     await getOwnAggregatesForChat(USER, { now: NOW });
-    expect(state.tables).toEqual(["plaid_connections"]);
-    expect(state.eqCalls).toEqual([["user_id", USER]]);
+    expect(state.tables).toEqual(["plaid_connections", "user_engine_settings"]);
+    expect(state.eqCalls).toEqual([
+      ["user_id", USER],
+      ["user_id", USER],
+    ]);
   });
 
   it("makes no bank call with a row of another person, and decrypts with the user's id only", async () => {
@@ -433,8 +447,8 @@ describe("one engine run", () => {
       readWindow,
       liveAdapterDeps()
     );
-    const forChat = runCashFlowEngineForChat(read, dates);
-    const forScreens = runCashFlowEngineWithInsights(read, dates);
+    const forChat = runCashFlowEngineForChat(read, dates, {});
+    const forScreens = runCashFlowEngineWithInsights(read, dates, {});
     expect(forChat.summary).toEqual(forScreens.summary);
     expect(forChat.insights).toEqual(forScreens.insights);
     expect(result.state).toEqual(
@@ -450,6 +464,117 @@ describe("one engine run", () => {
     expect(result.state.recurring.value?.next).toEqual({ date: "2026-12-09", cents: 1599 });
     expect(result.readMs).toBeGreaterThanOrEqual(0);
     expect(result.engineMs).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("the stored safety floor", () => {
+  function settingsRow(owner: string, cents: unknown, updatedAt: unknown = "2026-11-10T08:00:00+00:00"): Obj {
+    return { user_id: owner, cushion_floor_cents: cents, updated_at: updatedAt };
+  }
+
+  it("runs the engine on no floor of its own when the user stored none", async () => {
+    oneBankOfTheUser();
+    // Another person's row is not the user's.
+    state.settingsRows = [settingsRow(OTHER, 30000)];
+    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    expect(result.outcome).toBe("ok");
+    expect(state.engineProfiles).toEqual([{}]);
+    expect("cushionFloorCents" in state.engineProfiles[0]).toBe(false);
+  });
+
+  it("hands the engine the floor the user stored, and gives the figures of that run", async () => {
+    oneBankOfTheUser();
+    state.settingsRows = [settingsRow(OTHER, 99900), settingsRow(USER, 30000)];
+    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    expect(result.outcome).toBe("ok");
+    expect(state.engineRuns).toBe(1);
+    const profile = { cushionFloorCents: { value: 30000, source: "user", asOf: "2026-11-10" } };
+    expect(state.engineProfiles).toEqual([profile]);
+    // The settings read is cancelled with the rest: it is given the signal.
+    expect(state.querySignals).toHaveLength(2);
+    expect(state.querySignals[1]).toBeInstanceOf(AbortSignal);
+    expect(state.querySignals[1]).toBe(state.querySignals[0]);
+
+    // The same read, dates and profile through the reader the screens use.
+    const readWindow = bankWindow(TODAY, 397);
+    const dates: EngineInputDates = {
+      nowIso: NOW.toISOString(),
+      today: TODAY,
+      dateBasis: "utc",
+      timeZone: null,
+      readWindow,
+      period: bankWindow(TODAY, 90),
+    };
+    const read = await readBankData(
+      USER,
+      [{ access_token: `CIPHER|${USER}|a1`, item_id: "item-a1", institution_name: "x" }],
+      { accounts: true, transactions: true, recurring: true },
+      readWindow,
+      liveAdapterDeps()
+    );
+    const forChat = runCashFlowEngineForChat(read, dates, profile as never);
+    const forScreens = runCashFlowEngineWithInsights(read, dates, profile as never);
+    expect(forChat.summary.safeToSpend).toEqual(forScreens.summary.safeToSpend);
+    expect(result.state).toEqual(
+      ownAggregatesOf(forChat.summary, forChat.insights, forChat.nextRecurring, read)
+    );
+  });
+
+  it("a set moment later than today's date is handed over as today", async () => {
+    oneBankOfTheUser();
+    state.settingsRows = [settingsRow(USER, 30000, "2026-11-12T00:10:00+00:00")];
+    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    expect(result.outcome).toBe("ok");
+    expect(state.engineProfiles).toEqual([
+      { cushionFloorCents: { value: 30000, source: "user", asOf: TODAY } },
+    ]);
+  });
+
+  it("a failed read gives every figure as not available, with no bank read and no engine run", async () => {
+    oneBankOfTheUser();
+    state.settingsError = { code: "42501", message: "permission denied: secret detail" };
+    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    expect(result.outcome).toBe("settings_read_failed");
+    expect(result.code).toBe("42501");
+    expect(result.state).toEqual(unavailableOwnAggregates());
+    expect(result.connections).toBe(1);
+    expect(result.read).toBe(0);
+    expect(state.plaidCalls).toEqual([]);
+    expect(state.decrypts).toEqual([]);
+    expect(state.engineRuns).toBe(0);
+    expect(lines.join("\n")).not.toContain("secret detail");
+  });
+
+  it("a stored row that cannot be used is a failed read, never the default", async () => {
+    const unusable: Array<[Obj, string]> = [
+      [settingsRow(USER, -1), "bad_row"],
+      [settingsRow(USER, 1.5), "bad_row"],
+      [settingsRow(USER, 1000000001), "bad_row"],
+      [settingsRow(USER, "30000"), "bad_row"],
+      [settingsRow(USER, null), "bad_row"],
+      [settingsRow(USER, 30000, null), "bad_row"],
+      [settingsRow(USER, 30000, ""), "bad_row"],
+      [settingsRow(USER, 30000, "not a time"), "updated_at"],
+    ];
+    for (const [bad, code] of unusable) {
+      oneBankOfTheUser();
+      state.settingsRows = [bad];
+      state.plaidCalls = [];
+      state.engineRuns = 0;
+      const result = await getOwnAggregatesForChat(USER, { now: NOW });
+      expect(result.outcome, JSON.stringify(bad)).toBe("settings_read_failed");
+      expect(result.code, JSON.stringify(bad)).toBe(code);
+      expect(result.state).toEqual(unavailableOwnAggregates());
+      expect(state.plaidCalls).toEqual([]);
+      expect(state.engineRuns).toBe(0);
+    }
+  });
+
+  it("is not read for a user with no active connection", async () => {
+    state.rows = [row(USER, "a1", { status: "error" })];
+    const result = await getOwnAggregatesForChat(USER, { now: NOW });
+    expect(result.outcome).toBe("no_connection");
+    expect(state.tables).toEqual(["plaid_connections"]);
   });
 });
 

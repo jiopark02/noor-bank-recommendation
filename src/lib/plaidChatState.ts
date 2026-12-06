@@ -36,11 +36,14 @@
 
 import { isPlaidConfigured } from "@/lib/plaid";
 import { createAdminClient, createServerClient } from "@/lib/supabase";
+import { readEngineSetting } from "@/lib/engineSettingsStore";
 import {
   EngineContractBreach,
   EngineOutputUnexpected,
+  EngineSettingUnusable,
   READ_WINDOW_DAYS,
   bankWindow,
+  engineProfileOf,
   everyConnectionRead,
   liveAdapterDeps,
   loggedErrorName,
@@ -269,7 +272,8 @@ export async function getPlaidChatState(
 // screens (accounts, transactions, recurring streams and the Item read of
 // every active connection, then one engine run), for the verified user's own
 // connections only: the rows come from one plaid_connections read filtered by
-// that id, and nothing here asks what another household member shares.
+// that id, and nothing here asks what another household member shares. The
+// engine is given the safety floor the same user stored, read by the same id.
 // Nothing is stored or cached; every call reads and computes again.
 //
 // What leaves this function is an OwnAggregatesState: amounts, counts, months
@@ -290,6 +294,9 @@ export const OWN_AGGREGATES_READ_TIMEOUT_MS = 12_000;
  *   no_connection           the user has no active connection
  *   not_configured          Plaid or the token key is not configured
  *   read_failed             the connection read or the bank read failed
+ *   settings_read_failed    the user's stored engine setting could not be
+ *                           read or used; no bank is read and no engine run
+ *                           is made with the default in its place
  *   no_bank_read            no connection could be read
  *   timeout                 the time limit passed first
  *   cancelled               the caller cancelled
@@ -302,6 +309,7 @@ export type OwnAggregatesOutcome =
   | "no_connection"
   | "not_configured"
   | "read_failed"
+  | "settings_read_failed"
   | "no_bank_read"
   | "timeout"
   | "cancelled"
@@ -511,6 +519,27 @@ async function readAndComputeOwnAggregates(
   const readWindow = bankWindow(userToday.today, READ_WINDOW_DAYS);
   const period = bankWindow(userToday.today, DISPLAY_WINDOW_DAYS);
 
+  // What the user chose for the engine, read once and before any bank is
+  // read, under the same signal and so inside the same time limit. A read
+  // that fails ends here with every figure not available: a figure computed
+  // with the engine's default instead would not be the one the screens show.
+  const settingRead = await readEngineSetting(supabase, userId, signal);
+  if (!settingRead.ok) {
+    return ownAggregatesFailure(
+      signal.aborted ? "cancelled" : "settings_read_failed",
+      signal.aborted ? "cancelled" : settingRead.code,
+      { connections }
+    );
+  }
+  let profile: ReturnType<typeof engineProfileOf>;
+  try {
+    profile = engineProfileOf(settingRead.setting, userToday);
+  } catch (error: unknown) {
+    if (!(error instanceof EngineSettingUnusable)) throw error;
+    return ownAggregatesFailure("settings_read_failed", error.code, { connections });
+  }
+  if (signal.aborted) return ownAggregatesFailure("cancelled", "cancelled", { connections });
+
   const readStartedAtMs = Date.now();
   let read: BankRead;
   try {
@@ -544,12 +573,18 @@ async function readAndComputeOwnAggregates(
 
   const engineStartedAtMs = Date.now();
   try {
-    const computed = runCashFlowEngineForChat(read, {
-      ...userToday,
-      nowIso: now.toISOString(),
-      readWindow,
-      period,
-    });
+    // The profile carries the floor the user stored, or no floor at all when
+    // nothing is stored, in which case the engine applies its own default.
+    const computed = runCashFlowEngineForChat(
+      read,
+      {
+        ...userToday,
+        nowIso: now.toISOString(),
+        readWindow,
+        period,
+      },
+      profile
+    );
     return {
       outcome: "ok",
       code: "none",

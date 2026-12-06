@@ -1425,6 +1425,19 @@ export interface BreakdownLine {
   amount: string;
   /** Present only on a line whose amount is taken away: what to draw before the amount. */
   takenAway?: TakenAwayMark;
+  /**
+   * Present only on the safety floor's line, and only when the summary sent
+   * the floor the figure was computed with: that floor, and whether the user
+   * chose it or it is the engine's default. A screen offers the choice of
+   * floor on the line that carries this, and on no other.
+   */
+  floor?: FloorInUse;
+}
+
+/** The safety floor a figure was computed with, as the summary sent it. */
+export interface FloorInUse {
+  cents: number;
+  source: "user" | "default";
 }
 
 /** Drawn before an amount that is taken away: the mark shown, and the words a screen reader says instead. */
@@ -1445,7 +1458,10 @@ export type TakenAwayLine = BreakdownLine & { takenAway: TakenAwayMark };
  *   keptBack      - taken away: what the figure keeps back. Its amount is
  *                   keepCents, never the sum of `kept`
  *   kept          - the parts of what is kept back, each one of the summary's
- *                   totals; a part of 0 is left out, except the safety floor
+ *                   totals; a part of 0 is left out, except the safety floor.
+ *                   The safety floor's line also carries `floor`, the floor
+ *                   in use and its source, when the summary sent the
+ *                   figure's inputs
  *   result        - the safe-to-spend amount: "Free to spend" and the amount
  *                   when it is 0 or more, "Short by" and its absolute value
  *                   below 0. `cents` keeps the amount as sent, sign included
@@ -1470,7 +1486,13 @@ export const KEEP_BREAKDOWN_NOTE =
   "Each line is rounded on its own, so the lines can add up to a few cents more or less than the total.";
 
 /** The parts of what is kept back, in the order they are drawn. */
-const KEPT_PARTS: ReadonlyArray<{ cents: (t: KeptTotals) => number; label: string; always: boolean }> = [
+const KEPT_PARTS: ReadonlyArray<{
+  cents: (t: KeptTotals) => number;
+  label: string;
+  always: boolean;
+  /** True on the safety floor's part: its line carries the floor in use. */
+  floor?: true;
+}> = [
   { cents: (t) => t.upcomingRecurringCents, label: "Upcoming recurring bills", always: false },
   { cents: (t) => t.reservedCreditCents, label: "Credit cards", always: false },
   {
@@ -1484,7 +1506,7 @@ const KEPT_PARTS: ReadonlyArray<{ cents: (t: KeptTotals) => number; label: strin
   { cents: (t) => t.plannedExpensesCents, label: "Planned expenses", always: false },
   { cents: (t) => t.nextCycleDeficitCents, label: "What your next paycheck won't cover", always: false },
   { cents: (t) => t.detectedTransfersCents, label: "Transfers that look like they repeat", always: false },
-  { cents: (t) => t.cushionFloorCents, label: "Safety floor", always: true },
+  { cents: (t) => t.cushionFloorCents, label: "Safety floor", always: true, floor: true },
 ];
 
 type KeptTotals = NonNullable<ScreenSummary["safeToSpend"]["totals"]>;
@@ -1495,6 +1517,23 @@ function breakdownLine(label: string, cents: number): BreakdownLine {
 
 function takenAwayLine(label: string, cents: number): TakenAwayLine {
   return { label, cents, amount: formatCents(cents), takenAway: TAKEN_AWAY };
+}
+
+/**
+ * The floor the figure was computed with and its source, from the figure's
+ * inputs, or null when they do not carry one in the expected shape. Read
+ * field by field: a summary that reached this far without its inputs draws
+ * the breakdown with no choice of floor, it does not fail the card.
+ */
+function floorInUse(inputs: unknown): FloorInUse | null {
+  if (typeof inputs !== "object" || inputs === null) return null;
+  const sent: unknown = (inputs as { cushionFloor?: unknown }).cushionFloor;
+  if (typeof sent !== "object" || sent === null) return null;
+  const cents: unknown = (sent as { cents?: unknown }).cents;
+  const source: unknown = (sent as { source?: unknown }).source;
+  if (typeof cents !== "number" || !Number.isSafeInteger(cents) || cents < 0) return null;
+  if (source !== "user" && source !== "default") return null;
+  return { cents, source };
 }
 
 /**
@@ -1536,7 +1575,14 @@ export function keepBreakdown(
     const part = KEPT_PARTS[i];
     const cents = part.cents(totals);
     if (cents === 0 && !part.always) continue;
-    kept.push(breakdownLine(part.label, cents));
+    const line = breakdownLine(part.label, cents);
+    // The floor in use is read from the figure's own inputs, which name its
+    // source; without them the line is drawn as before and offers no choice.
+    if (part.floor === true) {
+      const floor = floorInUse(s.inputs);
+      if (floor !== null) line.floor = floor;
+    }
+    kept.push(line);
   }
   return {
     spendable: breakdownLine("Spendable cash", totals.spendableCashCents),

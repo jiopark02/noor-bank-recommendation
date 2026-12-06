@@ -307,7 +307,9 @@ describe("dashboard: the status card", () => {
 
   it("draws only what dashboardMoney returns", () => {
     expect(PAGE).not.toMatch(/\bdashboardStatus\(|\bnextActionCard\(|\bnextStepLink\(|NEXT_STEP_LINKS/);
-    expect(JSX.match(/<StatusCard\b[^>]*\/>/g) ?? []).toEqual(["<StatusCard status={money.status} />"]);
+    expect(JSX.match(/<StatusCard\b[^>]*\/>/g) ?? []).toEqual([
+      "<StatusCard status={money.status} onFloorSaved={fetchLiveMoneyData} />",
+    ]);
     // The page reads no field of the next step itself.
     expect(PAGE).not.toMatch(/\bnextAction\s*\??\.\s*\w/);
     expect(PAGE).not.toMatch(/\.pick\b/);
@@ -316,7 +318,7 @@ describe("dashboard: the status card", () => {
   it("the update line, the status, the charges coming up, the net worth, then the household", () => {
     const order = [
       "{money.updated}",
-      "<StatusCard status={money.status} />",
+      "<StatusCard status={money.status} onFloorSaved={fetchLiveMoneyData} />",
       "{money.comingUp.allLabel}",
       "{money.netWorth.amount}",
       "<HouseholdCard />",

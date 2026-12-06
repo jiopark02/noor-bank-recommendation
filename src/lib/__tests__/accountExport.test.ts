@@ -303,6 +303,7 @@ describe("account export: what each section reads", () => {
     household_invites: "invited_by",
     household_invite_issues: "user_id",
     account_reauth_codes: "user_id",
+    user_engine_settings: "user_id",
     joint_goals_created: "created_by",
     household_invites_received: "invitee_email",
   };
@@ -333,6 +334,7 @@ describe("account export: what each section reads", () => {
     household_invites: "id",
     household_invite_issues: "user_id",
     account_reauth_codes: "user_id",
+    user_engine_settings: "user_id",
   };
 
   it("E5 the file carries exactly these top-level keys", async () => {
@@ -363,6 +365,7 @@ describe("account export: what each section reads", () => {
         "household_invites",
         "household_invite_issues",
         "account_reauth_codes",
+        "user_engine_settings",
         "joint_goals_created",
         "household_invites_received",
       ].sort()
@@ -617,6 +620,7 @@ describe("account export: explicit column lists match the schema", () => {
     "goals",
     "household_invite_issues",
     "account_reauth_codes",
+    "user_engine_settings",
   ];
 
   /**

@@ -505,7 +505,7 @@ describe("layout: titles, empty sentences, frame-end links and the update line",
   });
 
   it("the update line shares one gapless wrapper with the status card and keeps its 44px row", () => {
-    const m = /\{money\.kind === "ready" && \(\s*<div className="([^"]*)">([\s\S]*?)<StatusCard status=\{money\.status\} \/>\s*<\/div>\s*\)\}/.exec(JSX);
+    const m = /\{money\.kind === "ready" && \(\s*<div className="([^"]*)">([\s\S]*?)<StatusCard status=\{money\.status\} onFloorSaved=\{fetchLiveMoneyData\} \/>\s*<\/div>\s*\)\}/.exec(JSX);
     expect(m).not.toBeNull();
     const [, wrapper, inside] = m as RegExpExecArray;
     expect(wrapper.split(/\s+/)).toEqual(["flex", "flex-col"]);
