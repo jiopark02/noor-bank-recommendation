@@ -128,6 +128,9 @@ describe("the choice of safety floor on the dashboard", () => {
     const save = PICKER.slice(PICKER.indexOf("const save = async"), PICKER.indexOf("const ask ="));
     expect(save.indexOf("setSaving(true);")).toBeGreaterThan(-1);
     expect(save.match(/setSaving\(false\);/g) ?? []).toHaveLength(1);
+    // Both ends of the order are present, so a missing one cannot pass as -1.
+    expect(save.indexOf("setSaving(false);")).toBeGreaterThan(-1);
+    expect(save.indexOf('await onSaved("quiet")')).toBeGreaterThan(-1);
     expect(save.indexOf("setSaving(false);")).toBeGreaterThan(save.indexOf('await onSaved("quiet")'));
     // One save at a time, whatever the buttons look like at the moment.
     expect(save).toMatch(/if \(savingRef\.current\) return;\s*savingRef\.current = true;/);
@@ -153,6 +156,9 @@ describe("the choice of safety floor on the dashboard", () => {
     expect(live.match(/setMoneyError\((?!null\))[^)]*\)/g)).toEqual(["setMoneyError(step.message)"]);
     expect(live).toMatch(/\} else if \(step\.kind === "screen_error"\) \{\s*setMoneyError\(step\.message\);/);
     // An answer is drawn only after the decision allowed it.
+    // Both ends of the order are present, so a missing guard cannot pass as -1.
+    expect(live.indexOf("setBank(parsed);")).toBeGreaterThan(-1);
+    expect(live.indexOf('if (step.kind !== "replace") return;')).toBeGreaterThan(-1);
     expect(live.indexOf("setBank(parsed);")).toBeGreaterThan(live.indexOf('if (step.kind !== "replace") return;'));
   });
 
