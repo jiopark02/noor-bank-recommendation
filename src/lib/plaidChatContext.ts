@@ -371,17 +371,42 @@ function hardRules(bankComputedFigures: boolean): string {
 // Rendering
 // -----------------------------------------------------------------------------
 
+/**
+ * The size of an amount, never its sign: the absolute value is formatted, on
+ * the Intl path and on the fallback alike. Which way the amount goes is said
+ * in words by the caller (isBelowZero), so no account line carries a minus
+ * sign the model could miss.
+ */
 function formatAmount(amount: number, currency: string): string {
+  const size = Math.abs(amount);
   try {
     return new Intl.NumberFormat("en-US", {
       style: "currency",
       currency,
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
-    }).format(amount);
+    }).format(size);
   } catch {
-    return `$${amount.toFixed(2)}`;
+    return `$${size.toFixed(2)}`;
   }
+}
+
+/**
+ * Whether an amount is below zero as written: an amount that rounds to zero
+ * is written as zero, with no words for a negative amount, so the words and
+ * the figure never disagree.
+ */
+function isBelowZero(amount: number, currency: string): boolean {
+  return amount < 0 && formatAmount(amount, currency) !== formatAmount(0, currency);
+}
+
+/**
+ * A cash account's balance: below zero it is the amount the account is
+ * overdrawn by, written without a sign.
+ */
+function cashAmount(amount: number, currency: string): string {
+  const size = formatAmount(amount, currency);
+  return isBelowZero(amount, currency) ? `overdrawn by ${size}` : size;
 }
 
 const CONNECTED = "A bank account is connected via Plaid";
@@ -511,14 +536,20 @@ function renderAccountLine(a: PlaidChatAccount): string {
       : `${label} (${kind}): balance unavailable`;
   }
 
-  const currentStr = formatAmount(a.current, currency);
   // A credit or loan account's current balance is a debt: never written in
-  // the words used for money the user has.
+  // the words used for money the user has. Below zero, the lender owes the
+  // account's holder (the user, or the member who shares it), which is said
+  // in words rather than with a minus sign.
   if (a.owed === true) {
-    return `${label} (${kind}): amount owed ${currentStr} ${currency}`;
+    const owedStr = formatAmount(a.current, currency);
+    return isBelowZero(a.current, currency)
+      ? `${label} (${kind}): credit balance in the holder's favor ${owedStr} ${currency}`
+      : `${label} (${kind}): amount owed ${owedStr} ${currency}`;
   }
+  // A cash account below zero is overdrawn; neither figure carries a sign.
+  const currentStr = cashAmount(a.current, currency);
   if (typeof a.available === "number") {
-    const availStr = formatAmount(a.available, currency);
+    const availStr = cashAmount(a.available, currency);
     return `${label} (${kind}): available ${availStr}, current ${currentStr} ${currency}`;
   }
   return `${label} (${kind}): balance ${currentStr} ${currency}`;
