@@ -76,10 +76,28 @@ export interface SafetyFloorStore {
 }
 
 /**
+ * Every way a request that sets the safety floor can end, as its log line
+ * names it:
+ *   saved, reset        the write was made
+ *   invalid, too_large  the request was refused for what it sent
+ *   auth_unavailable, admin_unconfigured
+ *                       the request was refused for what is not available
+ *   failed              a write was attempted and is not known to have been made
+ */
+export type SafetyFloorOutcome =
+  | "saved"
+  | "reset"
+  | "invalid"
+  | "too_large"
+  | "auth_unavailable"
+  | "admin_unconfigured"
+  | "failed";
+
+/**
  * Called once per request with how it ended and, for a failure, a code. It is
  * never given the amount or the user's id, so neither can reach a log line.
  */
-export type SafetyFloorLog = (outcome: string, code?: string) => void;
+export type SafetyFloorLog = (outcome: SafetyFloorOutcome, code?: string) => void;
 
 /**
  * What a request body asks for: a floor to store, or `null` to go back to the

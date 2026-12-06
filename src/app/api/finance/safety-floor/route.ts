@@ -7,6 +7,7 @@ import {
   SAFETY_FLOOR_CODES,
   safetyFloorFailure,
   setSafetyFloor,
+  type SafetyFloorOutcome,
   type SafetyFloorResult,
 } from "@/lib/engineSettings";
 import { makeSafetyFloorStore } from "@/lib/engineSettingsStore";
@@ -28,26 +29,25 @@ function respond(result: SafetyFloorResult): NextResponse {
  *           what is not available (invalid, too_large, auth_unavailable,
  *           admin_unconfigured)
  *   error - a write was attempted and is not known to have been made
- *           (failed), and any outcome not named here
+ *           (failed)
+ * The table names every outcome there is: one added without a level here does
+ * not compile.
  */
-function log(outcome: string, code?: string): void {
-  const line =
-    `[engine-settings] route=safety-floor outcome=${logSafeCode(outcome)}` +
-    (code === undefined ? "" : ` code=${logSafeCode(code)}`);
-  switch (outcome) {
-    case "saved":
-    case "reset":
-      console.info(line);
-      return;
-    case "invalid":
-    case "too_large":
-    case "auth_unavailable":
-    case "admin_unconfigured":
-      console.warn(line);
-      return;
-    default:
-      console.error(line);
-  }
+const LOG_LEVEL: Record<SafetyFloorOutcome, "info" | "warn" | "error"> = {
+  saved: "info",
+  reset: "info",
+  invalid: "warn",
+  too_large: "warn",
+  auth_unavailable: "warn",
+  admin_unconfigured: "warn",
+  failed: "error",
+};
+
+function log(outcome: SafetyFloorOutcome, code?: string): void {
+  console[LOG_LEVEL[outcome]](
+    `[engine-settings] route=safety-floor outcome=${outcome}` +
+      (code === undefined ? "" : ` code=${logSafeCode(code)}`)
+  );
 }
 
 /**
