@@ -234,6 +234,17 @@ export const EXPORT_SECTIONS: readonly ExportSection[] = [
     orderColumn: "user_id",
     orderKeyType: "uuid",
   },
+  // The safety floor the user chose, in cents, and when it was last set. One
+  // row per user, keyed by user_id, which the output leaves out; a user who
+  // chose none has no row.
+  {
+    key: "user_engine_settings",
+    table: "user_engine_settings",
+    columns: "cushion_floor_cents, updated_at",
+    filterColumn: "user_id",
+    orderColumn: "user_id",
+    orderKeyType: "uuid",
+  },
   // One row per user, keyed by user_id, which the output leaves out.
   {
     key: "household_invite_issues",
