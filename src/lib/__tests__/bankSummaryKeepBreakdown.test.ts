@@ -197,8 +197,20 @@ describe("lines", () => {
     expect(floor).toEqual([{ label: "Safety floor", cents: 0, amount: "$0.00" }]);
   });
 
-  it("a negative figure is drawn with its sign", () => {
-    expect(shown(summary({ amountCents: -5000 })).result.amount).toBe("-$50.00");
+  it("a figure below 0 is the amount short, its cents kept as sent", () => {
+    expect(shown(summary({ amountCents: -5000 })).result).toEqual({
+      label: "Short by",
+      cents: -5000,
+      amount: "$50.00",
+    });
+  });
+
+  it("a figure of 0 is free to spend $0.00", () => {
+    expect(shown(summary({ amountCents: 0 })).result).toEqual({
+      label: "Free to spend",
+      cents: 0,
+      amount: "$0.00",
+    });
   });
 });
 
@@ -224,7 +236,12 @@ describe("arithmetic", () => {
       totals: { pendingMovesCents: 0 },
       amountCents: TOTALS.spendableCashCents - KEEP_CENTS,
     });
-    for (const s of [summary(), noMoves]) {
+    const short = summary({
+      totals: { spendableCashCents: 200000 },
+      amountCents: 200000 - TOTALS.pendingMovesCents - KEEP_CENTS,
+    });
+    expect(short.safeToSpend.amountCents).toBeLessThan(0);
+    for (const s of [summary(), noMoves, short]) {
       const b = shown(s);
       const moves = b.approvedMoves === null ? 0 : b.approvedMoves.cents;
       expect(b.spendable.cents - moves - b.keptBack.cents).toBe(b.result.cents);
@@ -233,18 +250,19 @@ describe("arithmetic", () => {
   });
 
   it("every amount drawn is one the summary sent, formatted once", () => {
-    const s = summary();
-    const t = s.safeToSpend.totals!;
-    const sent = [
-      ...Object.keys(t).map((k) => t[k as keyof typeof t]),
-      s.safeToSpend.keepCents!,
-      s.safeToSpend.amountCents!,
-    ];
-    const b = shown(s);
-    const lines = [b.spendable, b.approvedMoves!, b.keptBack, ...b.kept, b.result];
-    for (const line of lines) {
-      expect(sent).toContain(line.cents);
-      expect(line.amount).toBe(formatCents(line.cents));
+    for (const s of [summary(), summary({ amountCents: -5000 })]) {
+      const t = s.safeToSpend.totals!;
+      const sent = [
+        ...Object.keys(t).map((k) => t[k as keyof typeof t]),
+        s.safeToSpend.keepCents!,
+        s.safeToSpend.amountCents!,
+      ];
+      const b = shown(s);
+      const lines = [b.spendable, b.approvedMoves!, b.keptBack, ...b.kept, b.result];
+      for (const line of lines) {
+        expect(sent).toContain(line.cents);
+        expect(line.amount).toBe(formatCents(Math.abs(line.cents)));
+      }
     }
   });
 });
@@ -265,7 +283,9 @@ describe("words", () => {
     );
     expect(b.kept).toHaveLength(10);
     const words = [b.spendable, b.approvedMoves!, b.keptBack, ...b.kept, b.result].map((l) => l.label);
-    words.push(b.note);
+    words.push(b.note, shown(summary({ amountCents: -5000 })).result.label);
+    expect(words).toContain("Free to spend");
+    expect(words).toContain("Short by");
     for (const w of words) expect(w).not.toMatch(/\bsafe(?:ly)?\b|guarantee|\bnever\b/i);
   });
 });

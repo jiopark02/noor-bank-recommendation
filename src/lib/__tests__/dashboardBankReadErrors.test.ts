@@ -336,7 +336,7 @@ describe("dashboard: the status card", () => {
     expect(row).toContain("href={action.href}");
     expect(row).toContain("{action.label}");
     expect(row).not.toMatch(/<button\b|<a\b|<form\b|onClick|onSubmit|onMouse|onPointer|onTouch/);
-    // The only control besides it opens the cushion line, in this file's state.
+    // The only control besides it opens the breakdown, in this file's state.
     expect(CARD.match(/onClick=/g) ?? []).toEqual(["onClick="]);
     expect(CARD).toContain("onClick={() => setOpen((was) => !was)}");
     expect(CARD).not.toMatch(/\bfetch\b|localStorage|sessionStorage|indexedDB|document\.cookie|router\.|useRouter/);

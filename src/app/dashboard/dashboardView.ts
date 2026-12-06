@@ -14,7 +14,8 @@
 //     bank connected only the status card says how to connect one, and the
 //     two blocks share one short sentence, so the ask is not repeated.
 //   - The status card is dashboardStatus's: one amount the summary sent, in
-//     one of three states.
+//     one of three states, and the breakdown of that amount it opens to,
+//     every amount in it one the summary sent.
 //   - The charges coming up are comingUp's, over the figure's period, counted
 //     from today on the calendar of the zone the request carried. When it
 //     lists none, comingUpEmpty says whether there are none, none listed

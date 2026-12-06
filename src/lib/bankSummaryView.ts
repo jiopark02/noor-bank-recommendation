@@ -615,11 +615,10 @@ export const ENGINE_SUMMARY_FIELDS = {
     // computed.
     keepCents: "number|null",
     // All three are null when the figure could not be computed. The screens
-    // read only the horizon's end and rule and, of the totals, the cash the
-    // figure starts from and the cushion it leaves in the account. keepCents,
-    // the other totals, the horizon's start and length, and the cushion,
-    // essential and discretionary inputs are sent, but the screens do not
-    // read them yet.
+    // read the horizon's end and rule, keepCents and every total (the
+    // dashboard's breakdown of the figure draws them). The horizon's start
+    // and length, and the cushion, essential and discretionary inputs are
+    // sent, but the screens do not read them yet.
     // The totals are each rounded to the cent on their own, while keepCents
     // rounds the sum of the buffer, essential and discretionary amounts up
     // once, so the totals other than spendableCashCents and pendingMovesCents
@@ -1420,8 +1419,9 @@ export const DASHBOARD_RECONNECT: DashboardLink = { href: "/money", label: "Reco
 /** One line of the keep-back breakdown: its words, and an amount the summary sent. */
 export interface BreakdownLine {
   label: string;
+  /** The amount as the summary sent it, sign included. */
   cents: number;
-  /** `cents`, formatted once. */
+  /** `cents`, formatted once; the bottom line of a figure below 0 formats its absolute value. */
   amount: string;
 }
 
@@ -1433,7 +1433,9 @@ export interface BreakdownLine {
  *                   keepCents, never the sum of `kept`
  *   kept          - the parts of what is kept back, each one of the summary's
  *                   totals; a part of 0 is left out, except the safety floor
- *   result        - the safe-to-spend amount
+ *   result        - the safe-to-spend amount: "Free to spend" and the amount
+ *                   when it is 0 or more, "Short by" and its absolute value
+ *                   below 0. `cents` keeps the amount as sent, sign included
  *   note          - said under the lines whenever they are drawn: each part
  *                   is rounded on its own, so the parts need not add up to
  *                   keptBack to the cent
@@ -1525,7 +1527,10 @@ export function keepBreakdown(
         : breakdownLine("Moves you've approved", totals.pendingMovesCents),
     keptBack: breakdownLine("Kept back", s.keepCents),
     kept,
-    result: breakdownLine("Free to spend", s.amountCents),
+    result:
+      s.amountCents >= 0
+        ? breakdownLine("Free to spend", s.amountCents)
+        : { label: "Short by", cents: s.amountCents, amount: formatCents(-s.amountCents) },
     note: KEEP_BREAKDOWN_NOTE,
   };
 }
