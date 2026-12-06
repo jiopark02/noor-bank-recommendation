@@ -157,7 +157,12 @@ describe("lines", () => {
         { label: "Your usual other spending", cents: 20001, amount: "$200.01" },
         { label: "Extra for a heavier-than-usual stretch", cents: 10001, amount: "$100.01" },
         { label: "Costs you had around this time last year", cents: 3500, amount: "$35.00" },
-        { label: "Safety floor", cents: 75000, amount: "$750.00" },
+        {
+          label: "Safety floor",
+          cents: 75000,
+          amount: "$750.00",
+          floor: { cents: 75000, source: "default" },
+        },
       ],
       result: { label: "Free to spend", cents: AMOUNT_CENTS, amount: "$364.98" },
       note: KEEP_BREAKDOWN_NOTE,
@@ -198,9 +203,27 @@ describe("lines", () => {
   });
 
   it("a safety floor of 0 is drawn as $0.00", () => {
-    const b = shown(summary({ totals: { cushionFloorCents: 0 } }));
+    // The floor is one value in a real summary: the total kept for it and the
+    // figure's own input name the same amount.
+    const s = summary({ totals: { cushionFloorCents: 0 } });
+    const inputs = s.safeToSpend.inputs;
+    if (inputs === null) throw new Error("expected inputs");
+    const b = shown({
+      ...s,
+      safeToSpend: {
+        ...s.safeToSpend,
+        inputs: { ...inputs, cushionFloor: { ...inputs.cushionFloor, cents: 0 } },
+      },
+    });
     const floor = b.kept.filter((l) => l.label === "Safety floor");
-    expect(floor).toEqual([{ label: "Safety floor", cents: 0, amount: "$0.00" }]);
+    expect(floor).toEqual([
+      {
+        label: "Safety floor",
+        cents: 0,
+        amount: "$0.00",
+        floor: { cents: 0, source: "default" },
+      },
+    ]);
   });
 
   it("a figure below 0 is the amount short, its cents kept as sent", () => {

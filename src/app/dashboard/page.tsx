@@ -426,7 +426,7 @@ export default function HomePage() {
                 )}
               </div>
             )}
-            <StatusCard status={money.status} />
+            <StatusCard status={money.status} onFloorSaved={fetchLiveMoneyData} />
           </div>
         )}
 
