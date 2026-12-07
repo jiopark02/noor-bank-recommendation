@@ -140,9 +140,11 @@ export function floorRequestFor(choice: FloorChoice, customText: string): FloorR
 }
 
 /**
- * Whether to ask once before saving: only when the floor that would be in use
- * is more than the spendable cash the figure starts from, since nothing would
- * then show as free to spend. A floor equal to it is not asked about.
+ * The cash half of the decision to ask before saving: whether the floor that
+ * would be in use is more than the spendable cash the figure starts from, so
+ * that nothing would then show as free to spend. A floor equal to it is not
+ * over. This alone does not decide: the screen calls floorChangeNeedsConfirm,
+ * which also requires the floor to be raised.
  */
 export function floorNeedsConfirm(inUseCents: number, spendableCents: number): boolean {
   return inUseCents > spendableCents;
