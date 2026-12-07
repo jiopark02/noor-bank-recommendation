@@ -1,0 +1,153 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { protectedPrefixesFromMiddleware } from "./protectedPrefixSource";
+
+/**
+ * crossTabSignOut.ts, executed: when a SIGNED_OUT event makes a tab leave a
+ * signed-in page for /login, and how the tab that runs the sign-out itself is
+ * kept out of that.
+ *
+ * The suite has no DOM, so the module's DOM effects are injected and
+ * recorded. Module-scope state (the in-flight mark, the redirected flag) is
+ * reset by loading a fresh copy of the module for each test.
+ */
+
+type Module = typeof import("../crossTabSignOut");
+let mod: Module;
+
+beforeEach(async () => {
+  vi.resetModules();
+  mod = await import("../crossTabSignOut");
+});
+
+const PROTECTED = ["/dashboard", "/money", "/settings", "/chat", "/admin", "/plan"];
+const UNPROTECTED = ["/", "/login", "/welcome", "/survey", "/forgot-password", "/demo", "/planning", "/settingsx"];
+const OTHER_EVENTS = ["INITIAL_SESSION", "SIGNED_IN", "TOKEN_REFRESHED", "USER_UPDATED", "PASSWORD_RECOVERY"];
+
+function recorder(pathname: string) {
+  const calls: string[] = [];
+  return {
+    calls,
+    deps: {
+      pathname,
+      hide: () => {
+        calls.push("hide");
+      },
+      replace: (url: string) => {
+        calls.push(`replace:${url}`);
+      },
+    },
+  };
+}
+
+describe("decideSignedOutAction", () => {
+  it.each(PROTECTED.flatMap((p) => [p, `${p}/nested`]))(
+    "T1 SIGNED_OUT on %s leaves for /login",
+    (pathname) => {
+      expect(
+        mod.decideSignedOutAction({ event: "SIGNED_OUT", pathname, ownSignOut: false })
+      ).toBe("redirect-login");
+    }
+  );
+
+  it.each(OTHER_EVENTS)("T2 %s on a protected page does nothing", (event) => {
+    expect(
+      mod.decideSignedOutAction({ event, pathname: "/dashboard", ownSignOut: false })
+    ).toBe("none");
+  });
+
+  it.each(UNPROTECTED)("T3 SIGNED_OUT on %s does nothing", (pathname) => {
+    expect(
+      mod.decideSignedOutAction({ event: "SIGNED_OUT", pathname, ownSignOut: false })
+    ).toBe("none");
+  });
+
+  it("T4 SIGNED_OUT while this tab is signing out does nothing, even on a protected page", () => {
+    expect(
+      mod.decideSignedOutAction({ event: "SIGNED_OUT", pathname: "/settings", ownSignOut: true })
+    ).toBe("none");
+  });
+});
+
+describe("the protected list is the middleware's list", () => {
+  it("T5 names the same prefixes as PROTECTED_PREFIXES in middleware.ts", () => {
+    expect([...mod.SIGNED_OUT_REDIRECT_PREFIXES].sort()).toEqual(
+      [...protectedPrefixesFromMiddleware()].sort()
+    );
+  });
+});
+
+describe("withOwnSignOut", () => {
+  it("T6 marks the tab only while the sign-out runs, after success and after a throw", async () => {
+    expect(mod.isOwnSignOutInFlight()).toBe(false);
+
+    let seenInside = false;
+    await mod.withOwnSignOut(async () => {
+      seenInside = mod.isOwnSignOutInFlight();
+    });
+    expect(seenInside).toBe(true);
+    expect(mod.isOwnSignOutInFlight()).toBe(false);
+
+    await expect(
+      mod.withOwnSignOut(async () => {
+        throw new Error("boom");
+      })
+    ).rejects.toThrow("boom");
+    expect(mod.isOwnSignOutInFlight()).toBe(false);
+
+    // A SIGNED_OUT delivered inside the call does not navigate; one after it does.
+    const inside = recorder("/settings");
+    await mod.withOwnSignOut(async () => {
+      expect(mod.runSignedOutNavigation("SIGNED_OUT", inside.deps)).toBe(false);
+    });
+    expect(inside.calls).toEqual([]);
+    const after = recorder("/settings");
+    expect(mod.runSignedOutNavigation("SIGNED_OUT", after.deps)).toBe(true);
+  });
+});
+
+describe("runSignedOutNavigation and handlePageShow", () => {
+  it("T9 hides the content before replacing the document, and re-leaves only a restored document that left", () => {
+    // A restored document that never left stays.
+    const before = recorder("/dashboard");
+    expect(mod.handlePageShow(true, before.deps)).toBe(false);
+    expect(before.calls).toEqual([]);
+
+    const nav = recorder("/dashboard");
+    expect(mod.runSignedOutNavigation("SIGNED_OUT", nav.deps)).toBe(true);
+    expect(nav.calls).toEqual(["hide", "replace:/login"]);
+
+    // An ordinary page show is not a restore.
+    const fresh = recorder("/dashboard");
+    expect(mod.handlePageShow(false, fresh.deps)).toBe(false);
+    expect(fresh.calls).toEqual([]);
+
+    const restored = recorder("/dashboard");
+    expect(mod.handlePageShow(true, restored.deps)).toBe(true);
+    expect(restored.calls).toEqual(["replace:/login"]);
+  });
+
+  it("T9 still replaces the document when hiding throws", () => {
+    const calls: string[] = [];
+    expect(() =>
+      mod.runSignedOutNavigation("SIGNED_OUT", {
+        pathname: "/money",
+        hide: () => {
+          throw new Error("hide failed");
+        },
+        replace: (url) => {
+          calls.push(url);
+        },
+      })
+    ).toThrow("hide failed");
+    expect(calls).toEqual(["/login"]);
+  });
+
+  it("T9 does nothing off the protected pages or on other events", () => {
+    const off = recorder("/login");
+    expect(mod.runSignedOutNavigation("SIGNED_OUT", off.deps)).toBe(false);
+    const other = recorder("/dashboard");
+    expect(mod.runSignedOutNavigation("SIGNED_IN", other.deps)).toBe(false);
+    expect(off.calls).toEqual([]);
+    expect(other.calls).toEqual([]);
+  });
+});
