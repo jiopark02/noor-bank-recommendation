@@ -20,7 +20,7 @@
 // SECURITY NOTE: All functions use the admin client (createAdminClient), which
 // BYPASSES Row Level Security. Every query MUST filter by user_id explicitly.
 // Never trust user_id values that come from request bodies — always use the
-// authenticated user_id from getAuthenticatedUserIdFromRequest().
+// authenticated user_id from the verified token (resolveRequestAuth()).
 //
 // ERROR HANDLING: Functions throw on failure (fail-fast). Original Supabase /
 // PostgrestError objects are preserved via Error.cause so that callers (and

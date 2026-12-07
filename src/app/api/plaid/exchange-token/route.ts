@@ -57,9 +57,12 @@ export async function POST(request: NextRequest) {
       // Refuse BEFORE the exchange, not after. Without
       // PLAID_TOKEN_ENCRYPTION_KEY the token cannot be stored, so every
       // exchange would mint an Item only to revoke it again. Checking here
-      // means the failure costs nothing.
+      // means the failure costs nothing. The same body and code
+      // /api/plaid/disconnect sends for the same condition; the name of the
+      // missing setting reaches no one. The connect flow reads this code as
+      // an answer sent before the token was used, so the token is kept.
       return NextResponse.json(
-        { error: "Plaid is not configured" },
+        { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
         { status: 503 }
       );
     }
@@ -67,8 +70,9 @@ export async function POST(request: NextRequest) {
     // The service-role key must exist before the token is verified: verifying
     // builds a server client, which cannot be built without the key, and that
     // would come back as "no user" — a 401 that blames the caller's session
-    // for our configuration. Same status, code and message as the same gate in
-    // /api/plaid/relink. It reads configuration only.
+    // for our configuration. The same status, code and message
+    // /api/plaid/relink sends when its verification fails for want of the key.
+    // It reads configuration only.
     if (!isSupabaseAdminConfigured()) {
       return NextResponse.json(
         { error: SERVER_FAULT_MESSAGE, code: "ADMIN_UNCONFIGURED" },

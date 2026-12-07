@@ -75,6 +75,19 @@ const ROUTES: RouteCase[] = [
     error: SERVER_FAULT,
     load: async () => (await import("../../app/api/plaid/relink/route")).POST as Handler,
   },
+  {
+    name: "plaid/exchange-token",
+    code: "PLAID_CRYPTO_UNCONFIGURED",
+    error: SERVER_FAULT,
+    load: async () => (await import("../../app/api/plaid/exchange-token/route")).POST as Handler,
+  },
+  {
+    name: "plaid/create-link-token",
+    code: "PLAID_UNCONFIGURED",
+    error: "Bank connections aren't available right now. Please try again later.",
+    load: async () =>
+      (await import("../../app/api/plaid/create-link-token/route")).POST as Handler,
+  },
 ];
 
 beforeEach(() => {
