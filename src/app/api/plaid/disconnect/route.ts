@@ -85,8 +85,9 @@ export async function POST(request: NextRequest) {
     // ADMIN_UNCONFIGURED with the general sentence, the same code
     // /api/account/delete uses for this fault (one fault, one name in the
     // logs), never a 401 that blames the caller's session. A request with no
-    // usable Authorization header is refused before any client is built and
-    // gets the 401 whatever the configuration.
+    // usable Authorization header still gets the 401 when only the service-role
+    // key is missing; a missing Supabase URL or anon key is checked before the
+    // header is read, so every request then gets the 503.
     //
     // Why the key matters here: a client built on the anon key attaches no user
     // JWT, so `auth.uid()` is NULL. Under per-user policies on plaid_connections

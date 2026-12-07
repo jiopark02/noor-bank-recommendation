@@ -78,8 +78,11 @@ export async function POST(request: NextRequest) {
   try {
     // Authentication first: whether Plaid is configured is told only to a
     // verified user. A verification that fails on our side (no service-role
-    // key, or no usable answer from the auth server) is a 503 to anyone who
-    // sent a token, since it says only that the service is unavailable.
+    // key, or no usable answer from the auth server) is a 503, since it says
+    // only that the service is unavailable. A request with no usable
+    // Authorization header still gets the 401 when only the service-role key
+    // is missing; a missing Supabase URL or anon key is checked before the
+    // header is read, so every request then gets the 503.
     const auth = await authenticateWithCause(request);
     if (!auth.ok) {
       return authRefusalResponse("finance-summary", auth.cause);

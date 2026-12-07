@@ -26,8 +26,9 @@ export type AuthRefusalRoute =
  *   - auth_unreachable: 503 AUTH_UNAVAILABLE.
  * Every other cause is about the request itself and keeps the plain 401.
  *
- * A request with no usable Authorization header is refused before any client
- * is built, so it gets the 401 whatever the configuration is.
+ * A request with no usable Authorization header still gets the 401 when only
+ * the service-role key is missing; a missing Supabase URL or anon key is
+ * checked before the header is read, so every request then gets the 503.
  *
  * Only a 503 is logged, as one line built from two code-defined constants. This
  * function is not given the request, so no header, token, body or user id can
