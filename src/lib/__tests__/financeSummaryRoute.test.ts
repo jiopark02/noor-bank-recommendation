@@ -105,6 +105,10 @@ function plaidError(code: string): Error {
 
 vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: async () => state.userId,
+  resolveRequestAuth: async () =>
+    state.userId
+      ? { ok: true, user: { id: state.userId } }
+      : { ok: false, cause: "token_rejected" },
 }));
 
 // The server client answers one table, the stored engine settings, and

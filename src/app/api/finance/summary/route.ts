@@ -2,10 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { ENGINE_VERSION } from "@sungwon0162/cf-engine";
 import { isPlaidConfigured } from "@/lib/plaid";
 import {
-  authenticate,
+  authenticateWithCause,
   getAllPlaidConnections,
   handlePlaidError,
 } from "@/lib/plaidApiUtils";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
+import { SERVER_FAULT_MESSAGE } from "@/lib/householdCopy";
 import { isPlaidTokenCryptoConfigured } from "@/lib/plaidTokenCrypto";
 import { DISPLAY_WINDOW_DAYS } from "@/lib/bankSummaryView";
 import { readEngineSettingForUser } from "@/lib/engineSettingsStore";
@@ -74,15 +76,21 @@ export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
   try {
-    // Authentication first, before anything about configuration is revealed.
-    const auth = await authenticate(request);
-    if (!auth) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    // Authentication first: whether Plaid is configured is told only to a
+    // verified user. A verification that fails on our side (no service-role
+    // key, or no usable answer from the auth server) is a 503 to anyone who
+    // sent a token, since it says only that the service is unavailable.
+    const auth = await authenticateWithCause(request);
+    if (!auth.ok) {
+      return authRefusalResponse("finance-summary", auth.cause);
     }
 
+    // The same body and code /api/plaid/disconnect sends for the same
+    // condition. What is missing goes to no one: the screens show their own
+    // fixed sentence for a failed load.
     if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
       return NextResponse.json(
-        { error: "Plaid is not configured" },
+        { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
         { status: 503 }
       );
     }

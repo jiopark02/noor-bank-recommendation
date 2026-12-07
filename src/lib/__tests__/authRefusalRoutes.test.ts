@@ -87,6 +87,11 @@ const ROUTES: RouteCase[] = [
     method: "POST",
     load: async () => (await import("../../app/api/account/delete/route")).POST as Handler,
   },
+  {
+    name: "finance/summary POST",
+    method: "POST",
+    load: async () => (await import("../../app/api/finance/summary/route")).POST as Handler,
+  },
 ];
 
 async function call(
