@@ -12,6 +12,7 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
 import { parseAnswerBlocks } from "@/lib/chatAnswerBlocks";
 import {
   composerHeight,
+  draftAfterPaste,
   draftRemainingNotice,
   isAtConversationEnd,
   isDraftSendable,
@@ -30,6 +31,7 @@ import {
   focusAfterSend,
   shouldFocusOnOpen,
   shouldMoveTypingFromScreen,
+  shouldTakePasteIntoBox,
 } from "@/lib/chatTypeToFocus";
 import { renderInlineBold } from "@/lib/inlineBold";
 import { STARTER_PROMPT_LIMIT, type StarterPrompt } from "@/lib/chatStarterPrompts";
@@ -420,6 +422,28 @@ export function ChatComposer({
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Text pasted while no other field has focus and no dialog is open goes
+  // after the draft and focus moves to the box. It is read from the paste
+  // event itself, so no permission is asked and the text goes nowhere else.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData("text/plain") ?? null;
+      const focused = document.activeElement as HTMLElement | null;
+      if (
+        !shouldTakePasteIntoBox({ text, defaultPrevented: e.defaultPrevented }, focused, {
+          isDialogOpen: () => document.querySelector(OPEN_DIALOG_SELECTOR) !== null,
+        })
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setDraft((current) => draftAfterPaste(current, text as string));
+      boxRef.current?.focus();
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
   }, []);
 
   const send = () => {
