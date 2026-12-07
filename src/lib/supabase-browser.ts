@@ -25,10 +25,16 @@ const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
 // behind the never-released lock and hangs forever — the user sees an infinite
 // spinner on opening chat or signing out until a full reload recreates the
 // client. Known upstream issue, unfixed as of supabase-js 2.91. A no-op lock
-// disables the cross-tab serialization; NOOR is used in a single tab/session in
-// practice, and the server already reconciles concurrent token refresh via
-// refresh-token rotation, so the worst case is one tab re-authenticating
-// (handled by getSessionSafe) rather than a deadlock.
+// disables the serialization of auth calls across tabs; the server already
+// reconciles concurrent token refresh via refresh-token rotation, so the worst
+// case when several tabs are open is one tab re-authenticating (handled by
+// getSessionSafe) rather than a deadlock.
+//
+// The lock is not what carries auth events between tabs. auth-js opens a
+// BroadcastChannel named after the storage key (the default here, since no
+// storageKey is set) and passes every auth event it emits to the other tabs'
+// subscribers, so a SIGNED_OUT in one tab reaches ClientLayout in the others
+// whatever this lock does. See crossTabSignOut.ts.
 const noOpLock: LockFunc = async (_name, _acquireTimeout, fn) => fn();
 
 // Cookie methods for the browser client. They read and write document.cookie
