@@ -211,3 +211,34 @@ describe("sign-out call sites", () => {
     });
   });
 });
+
+/**
+ * Source probe: ClientLayout clears storage and then hands the same event to
+ * the navigation, and listens for a page restored from the back-forward
+ * cache. It cannot show that the subscription fires at runtime.
+ */
+describe("ClientLayout wiring for the sign-out navigation", () => {
+  const LAYOUT = readFileSync(
+    fileURLToPath(new URL("../../components/layout/ClientLayout.tsx", import.meta.url)),
+    "utf8"
+  ).replace(/\s+/g, " ");
+
+  it("T8 clears storage, then runs the navigation, with the live pathname and a whole-document replace", () => {
+    expect(LAYOUT).toContain(
+      "handleAuthEventForLocalState(event); runSignedOutNavigation(event, { pathname: window.location.pathname, hide: () => setHidden(true), replace: (url) => window.location.replace(url), });"
+    );
+  });
+
+  it("T8 registers and removes the pageshow listener, and renders nothing once hidden", () => {
+    expect(LAYOUT).toContain('window.addEventListener("pageshow", onPageShow);');
+    expect(LAYOUT).toContain('window.removeEventListener("pageshow", onPageShow);');
+    expect(LAYOUT).toContain("handlePageShow(e.persisted, {");
+    expect(LAYOUT).toContain("if (hidden) return null;");
+  });
+
+  it("T8 takes both functions from crossTabSignOut", () => {
+    expect(LAYOUT).toMatch(
+      /import \{[^}]*\bhandlePageShow\b[^}]*\brunSignedOutNavigation\b[^}]*\} from "@\/lib\/crossTabSignOut"/
+    );
+  });
+});

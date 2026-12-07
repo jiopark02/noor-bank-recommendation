@@ -330,6 +330,7 @@ export function replaceLocalIdentity(sessionUserId: string): void {
  * the server refused, a sign-out the library performed itself) still clears
  * the local auth state. Only SIGNED_OUT clears; every other event leaves
  * local state alone. Returns whether it cleared, for the test suite.
+ * Leaving a signed-in page after SIGNED_OUT is decided in crossTabSignOut.ts.
  */
 export function handleAuthEventForLocalState(event: string): boolean {
   if (event !== 'SIGNED_OUT') return false;
