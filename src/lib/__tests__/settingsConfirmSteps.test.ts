@@ -173,7 +173,7 @@ describe("the other account actions", () => {
     expect(count(SETTINGS, 'label="Log Out" onClick={handleLogout} />')).toBe(1);
     expect(LOGOUT_HANDLER).not.toContain("setActiveModal");
     expect(
-      LOGOUT_HANDLER.startsWith("const handleLogout = async () => { const client = supabase; await runSignOut('local', {")
+      LOGOUT_HANDLER.startsWith("const handleLogout = async () => { const client = supabase; await withOwnSignOut(async () => { await runSignOut('local', {")
     ).toBe(true);
     expect(SETTINGS).not.toMatch(/\b(?:confirm|alert|prompt)\s*\(/);
   });

@@ -22,6 +22,7 @@ import {
   shouldRetrySessionRead,
   waitMs,
 } from '@/lib/sessionFlow';
+import { withOwnSignOut } from '@/lib/crossTabSignOut';
 import { settingsBackTarget } from '@/lib/settingsBackTarget';
 import { buildJsonAuthorizedHeaders, buildBearerOnlyHeaders } from '@/lib/supabaseAuthHeaders';
 import { HOUSEHOLD_UI } from '@/lib/householdCopy';
@@ -451,49 +452,57 @@ export default function SettingsPage() {
         return;
       }
 
-      const res = await fetch('/api/account/delete', {
-        method: 'POST',
-        headers: buildJsonAuthorizedHeaders(rawAuth),
-      });
+      // Marked as this tab's own sign-out from the deletion request on, not
+      // only around the sign-out: deleting the Auth user ends its sessions, so
+      // another tab can report SIGNED_OUT while the request is still out, and
+      // that event must not send this tab to /login before the full purge and
+      // the move to /welcome below have run. A SIGNED_OUT ignored this way
+      // still clears the local auth state in ClientLayout.
+      await withOwnSignOut(async () => {
+        const res = await fetch('/api/account/delete', {
+          method: 'POST',
+          headers: buildJsonAuthorizedHeaders(rawAuth),
+        });
 
-      if (!res.ok) {
-        // Surface the server's explicit error — never let the user believe the
-        // account was deleted when it was not (or was only half-deleted).
-        // The stage is kept unless the server asks for a new verification, so
-        // retrying a deletion that stopped part-way goes straight to it.
-        // A modal closed while the request was out has already started over.
-        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-        if (answerStillCurrent(sentAt, modalCloses.current)) {
-          // An unconfirmed code the check did not accept: back to the code
-          // stage with its own words.
-          const unconfirmed = afterFailedAction(ready.stage, res.status, errBody);
-          if (unconfirmed) {
-            applyReauthOutcome(unconfirmed);
-          } else {
-            const nextStage = stageAfterFailedAction(ready.stage, res.status, errBody);
-            if (nextStage === 'idle') resetReauth();
-            else setReauthStage(nextStage);
-            setError(errBody.error || 'Failed to delete account. Please try again.');
+        if (!res.ok) {
+          // Surface the server's explicit error — never let the user believe the
+          // account was deleted when it was not (or was only half-deleted).
+          // The stage is kept unless the server asks for a new verification, so
+          // retrying a deletion that stopped part-way goes straight to it.
+          // A modal closed while the request was out has already started over.
+          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+          if (answerStillCurrent(sentAt, modalCloses.current)) {
+            // An unconfirmed code the check did not accept: back to the code
+            // stage with its own words.
+            const unconfirmed = afterFailedAction(ready.stage, res.status, errBody);
+            if (unconfirmed) {
+              applyReauthOutcome(unconfirmed);
+            } else {
+              const nextStage = stageAfterFailedAction(ready.stage, res.status, errBody);
+              if (nextStage === 'idle') resetReauth();
+              else setReauthStage(nextStage);
+              setError(errBody.error || 'Failed to delete account. Please try again.');
+            }
           }
+          setReauthBusy(null);
+          setIsLoading(false);
+          return;
         }
-        setReauthBusy(null);
-        setIsLoading(false);
-        return;
-      }
 
-      // Server returned 200 = deletion is complete. Nothing after this point
-      // may surface as a deletion failure. Signing out this device only
-      // ('local'): the Auth user is gone, so the server call is normally
-      // refused, which auth-js treats as signed out; any other failure is
-      // handled inside runSignOut. Local purge and navigation always run.
-      const client = supabase;
-      await runSignOut('local', {
-        signOut: client
-          ? (scope) => client.auth.signOut({ scope })
-          : null,
-        removeAuthCookies: removeSupabaseAuthCookies,
-        clearLocal: purgeAllNoorLocalState,
-        navigate: () => router.push('/welcome'),
+        // Server returned 200 = deletion is complete. Nothing after this point
+        // may surface as a deletion failure. Signing out this device only
+        // ('local'): the Auth user is gone, so the server call is normally
+        // refused, which auth-js treats as signed out; any other failure is
+        // handled inside runSignOut. Local purge and navigation always run.
+        const client = supabase;
+        await runSignOut('local', {
+          signOut: client
+            ? (scope) => client.auth.signOut({ scope })
+            : null,
+          removeAuthCookies: removeSupabaseAuthCookies,
+          clearLocal: purgeAllNoorLocalState,
+          navigate: () => router.push('/welcome'),
+        });
       });
     } catch {
       if (answerStillCurrent(sentAt, modalCloses.current)) {
@@ -604,16 +613,20 @@ export default function SettingsPage() {
   };
 
   // Signs out this device only ('local'); other devices stay signed in. The
-  // local clean-up and navigation run whatever the server answers.
+  // local clean-up and navigation run whatever the server answers. Marked as
+  // this tab's own sign-out, so its SIGNED_OUT event does not also send this
+  // tab to /login.
   const handleLogout = async () => {
     const client = supabase;
-    await runSignOut('local', {
-      signOut: client
-        ? (scope) => client.auth.signOut({ scope })
-        : null,
-      removeAuthCookies: removeSupabaseAuthCookies,
-      clearLocal: clearLocalAuthState,
-      navigate: () => router.push('/welcome'),
+    await withOwnSignOut(async () => {
+      await runSignOut('local', {
+        signOut: client
+          ? (scope) => client.auth.signOut({ scope })
+          : null,
+        removeAuthCookies: removeSupabaseAuthCookies,
+        clearLocal: clearLocalAuthState,
+        navigate: () => router.push('/welcome'),
+      });
     });
   };
 
