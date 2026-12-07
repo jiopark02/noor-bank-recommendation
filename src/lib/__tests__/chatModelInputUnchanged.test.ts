@@ -96,6 +96,7 @@ vi.mock("@/lib/crisisNoticeTally", () => ({
 
 vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: async () => USER_ID,
+  resolveRequestAuth: async () => ({ ok: true, user: { id: USER_ID } }),
 }));
 
 vi.mock("@/lib/supabase", () => ({

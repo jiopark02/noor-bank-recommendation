@@ -147,7 +147,7 @@ describe("financialAggregatesDecision", () => {
 
   it("starts the read after authentication and the usage reservation, never before", () => {
     const read = CHAT.indexOf("getOwnAggregatesForChat(authUserId, {");
-    const auth = CHAT.indexOf("getAuthenticatedUserIdFromRequest(request)\n    );\n    if (!authUserId) {");
+    const auth = CHAT.indexOf("resolveRequestAuth(request)\n    );\n    if (!auth.ok) {");
     const reserve = CHAT.indexOf("usageDecision = await reserveChatUsage({");
     const refusal = CHAT.indexOf("buildUsageLimitBody(usageDecision.limit, usageDecision.retryAt)");
     expect(auth).toBeGreaterThan(-1);

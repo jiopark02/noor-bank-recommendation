@@ -60,6 +60,7 @@ vi.mock("@/lib/chatUsageLedger", async (importOriginal) => ({
 
 vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: async () => USER_ID,
+  resolveRequestAuth: async () => ({ ok: true, user: { id: USER_ID } }),
 }));
 
 vi.mock("@/lib/supabase", () => ({
