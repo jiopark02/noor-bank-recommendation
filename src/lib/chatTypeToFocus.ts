@@ -123,3 +123,28 @@ export function shouldMoveTypingFromScreen(
   if (!screen.pointerIsFine) return false;
   return !screen.isDialogOpen();
 }
+
+export interface PastedText {
+  /** The plain text the clipboard carried, or null when it carried none. */
+  text: string | null;
+  defaultPrevented: boolean;
+}
+
+/**
+ * True when text pasted anywhere on the chat screen should go into the
+ * message box: the clipboard carried plain text, nothing else handled the
+ * event, no field that takes typing has focus (a paste there belongs to that
+ * field) and no dialog is open (the dialog is asked last, since it searches
+ * the page). Unlike typing, a paste is not held back on a touch screen: it is
+ * an explicit act, and the box takes focus only after it.
+ */
+export function shouldTakePasteIntoBox(
+  paste: PastedText,
+  focused: FocusedElementShape | null,
+  screen: Pick<TypingScreenState, "isDialogOpen">
+): boolean {
+  if (paste.defaultPrevented) return false;
+  if (paste.text === null || paste.text === "") return false;
+  if (isEditableElement(focused)) return false;
+  return !screen.isDialogOpen();
+}

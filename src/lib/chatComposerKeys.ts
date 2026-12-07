@@ -163,3 +163,14 @@ export function composerHeight(scrollHeight: number): number {
   const min = CHAT_COMPOSER_LINE_PX + 2 * CHAT_COMPOSER_PADDING_Y_PX;
   return Math.max(min, Math.min(scrollHeight, CHAT_COMPOSER_MAX_HEIGHT_PX));
 }
+
+/**
+ * The draft after text is pasted into the box from outside it: the pasted
+ * text goes after what is already there, whole. The box has no length
+ * attribute, so text pasted into it directly is not cut either; a draft over
+ * the send limit stays in the box, is counted as over by draftRemainingNotice
+ * and cannot be sent until it is shortened. Pasting never trims or truncates.
+ */
+export function draftAfterPaste(draft: string, pasted: string): string {
+  return draft + pasted;
+}
