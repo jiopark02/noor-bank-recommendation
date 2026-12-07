@@ -3,7 +3,8 @@ import type { NextRequest } from "next/server";
 
 /**
  * The user routes answering a refused request, executed with the real
- * resolveRequestAuth(). Faked: the supabase module only. Its server client
+ * resolveRequestAuth(). Faked: the supabase module, and the Plaid
+ * configuration predicates (both report configured). The server client
  * counts every call past token verification, so "nothing ran after the
  * refusal" is observed rather than assumed.
  *
@@ -58,6 +59,18 @@ vi.mock("@/lib/supabase", () => ({
   isSupabaseAdminConfigured: () => state.adminConfigured,
 }));
 
+// Plaid configured, so a route that checks it before authenticating reaches
+// the authentication.
+vi.mock("@/lib/plaid", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plaid")>()),
+  isPlaidConfigured: () => true,
+}));
+
+vi.mock("@/lib/plaidTokenCrypto", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plaidTokenCrypto")>()),
+  isPlaidTokenCryptoConfigured: () => true,
+}));
+
 type Handler = (request: NextRequest) => Promise<Response>;
 
 type RouteCase = {
@@ -91,6 +104,16 @@ const ROUTES: RouteCase[] = [
     name: "finance/summary POST",
     method: "POST",
     load: async () => (await import("../../app/api/finance/summary/route")).POST as Handler,
+  },
+  {
+    name: "plaid/disconnect POST",
+    method: "POST",
+    load: async () => (await import("../../app/api/plaid/disconnect/route")).POST as Handler,
+  },
+  {
+    name: "plaid/relink POST",
+    method: "POST",
+    load: async () => (await import("../../app/api/plaid/relink/route")).POST as Handler,
   },
 ];
 

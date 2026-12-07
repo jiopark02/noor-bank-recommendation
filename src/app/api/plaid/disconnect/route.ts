@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isPlaidConfigured } from "@/lib/plaid";
 import { isPlaidTokenCryptoConfigured } from "@/lib/plaidTokenCrypto";
-import { isSupabaseAdminConfigured } from "@/lib/supabase";
 import { readNonEmptyString } from "@/lib/requestJson";
 import {
-  authenticate,
+  authenticateWithCause,
   getRevocableConnectionByItemId,
   handlePlaidError,
 } from "@/lib/plaidApiUtils";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import {
   liveRevocationDeps,
   revokeAndDeleteConnection,
@@ -68,7 +68,7 @@ export async function POST(request: NextRequest) {
     // show someone who pressed "remove". Same message and same code as the
     // crypto_config outcome below, which is the same fault reached later.
     //
-    // The 401 and 400 below stay as they are: both are resolved by
+    // A refused token (401) and a missing item id (400) below are resolved by
     // something the user or the client does, and their wording already says so.
     if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
       return NextResponse.json(
@@ -79,52 +79,31 @@ export async function POST(request: NextRequest) {
 
     // The service-role key must exist BEFORE anything here reads the database.
     //
-    // createServerClient() now throws when SUPABASE_SERVICE_ROLE_KEY is
-    // missing. Without this gate a missing key would surface as a 401 from
-    // authenticate() — that throw is caught there and reported as "no user" —
-    // and read as a sign-in problem. This gate names the fault instead, before
-    // anything reads the database.
+    // Verifying the token builds the server client, which cannot be built
+    // without SUPABASE_SERVICE_ROLE_KEY. A missing key is therefore refused at
+    // verification, before the lookup below, and answered as our fault: 503
+    // ADMIN_UNCONFIGURED with the general sentence, the same code
+    // /api/account/delete uses for this fault (one fault, one name in the
+    // logs), never a 401 that blames the caller's session. A request with no
+    // usable Authorization header is refused before any client is built and
+    // gets the 401 whatever the configuration.
     //
-    // It was written against the behaviour that preceded that throw. The client
-    // fell back to the anon key, which attaches no user JWT, so `auth.uid()` was
-    // NULL. Every policy on plaid_connections was `(auth.uid())::text = user_id`
-    // (live schema as observed 2026-09-25), so the lookup below matched zero
-    // rows, this route read that as "the connection is already gone", and it
-    // answered 200 { success: true } while the row and its live Plaid Item both
-    // survived. The user was told their bank was removed when it was not — the
-    // exact outcome the revoke-before-delete rule exists to prevent. A later
-    // migration drops those policies and revokes every anon/authenticated
-    // privilege on the table; where it is applied, an anon-key client is
-    // refused outright rather than shown zero rows.
+    // Why the key matters here: a client built on the anon key attaches no user
+    // JWT, so `auth.uid()` is NULL. Under per-user policies on plaid_connections
+    // the lookup below would match zero rows, this route would read that as "the
+    // connection is already gone", and it would answer 200 { success: true }
+    // while the row and its live Plaid Item both survived — the exact outcome
+    // the revoke-before-delete rule exists to prevent. Where the migration that
+    // revokes every anon/authenticated privilege on the table is applied, such a
+    // client is refused outright rather than shown zero rows.
     //
     // The delete below cannot reach a zero-row result this way, because it runs
     // only after the lookup found the row through the same client, and that
     // client is a service-role one or it does not exist. The
     // deleted=0-is-success reading in plaidRevocation.ts leans on that.
-    //
-    // /api/account/delete already refuses on this condition before it revokes
-    // anything (the admin check in deleteAccountForUser); this route had no
-    // equivalent. Same code string as that route, deliberately: one fault, one
-    // name in the logs. The 503 and the message match this route's other
-    // configuration branch above rather than that route's 500, because this
-    // route already answers every configuration fault that way and this body is
-    // rendered to the user verbatim.
-    //
-    // Checked before authenticate() because authenticate() would answer first
-    // and answer wrong: getAuthenticatedUserIdFromRequest builds a
-    // createServerClient, so a missing key throws there, is caught, and comes
-    // back as "no user" — a 401 that blames the caller's session.
-    if (!isSupabaseAdminConfigured()) {
-      return NextResponse.json(
-        { error: SERVER_FAULT_MESSAGE, code: "ADMIN_UNCONFIGURED" },
-        { status: 503 }
-      );
-    }
-
-    // Authenticate user
-    const auth = await authenticate(request);
-    if (!auth) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await authenticateWithCause(request);
+    if (!auth.ok) {
+      return authRefusalResponse("plaid-disconnect", auth.cause);
     }
 
     const { userId, body } = auth;

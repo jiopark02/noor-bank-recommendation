@@ -7,8 +7,8 @@ import type { NextRequest } from "next/server";
  * POST /api/plaid/disconnect, executed: how one revocation outcome becomes one
  * response.
  *
- * The real route and the real authenticate() run. Faked: the token
- * verification under authenticate(), the configuration predicates, the row
+ * The real route and the real authenticateWithCause() run. Faked: the token
+ * verification under it, the configuration predicates, the row
  * lookup, and revokeAndDeleteConnection itself (its own behaviour is executed
  * in plaidRevocation.test.ts). This file pins only the mapping.
  *
@@ -36,6 +36,7 @@ const state = {
 
 vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: async () => "user-1",
+  resolveRequestAuth: async () => ({ ok: true, user: { id: "user-1" } }),
 }));
 
 vi.mock("@/lib/supabase", () => ({

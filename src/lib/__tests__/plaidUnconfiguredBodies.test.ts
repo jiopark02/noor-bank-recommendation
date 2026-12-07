@@ -63,6 +63,18 @@ const ROUTES: RouteCase[] = [
     error: SERVER_FAULT,
     load: async () => (await import("../../app/api/finance/summary/route")).POST as Handler,
   },
+  {
+    name: "plaid/disconnect",
+    code: "PLAID_CRYPTO_UNCONFIGURED",
+    error: SERVER_FAULT,
+    load: async () => (await import("../../app/api/plaid/disconnect/route")).POST as Handler,
+  },
+  {
+    name: "plaid/relink",
+    code: "PLAID_CRYPTO_UNCONFIGURED",
+    error: SERVER_FAULT,
+    load: async () => (await import("../../app/api/plaid/relink/route")).POST as Handler,
+  },
 ];
 
 beforeEach(() => {

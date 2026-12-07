@@ -6,8 +6,8 @@ import { classifyRelinkResponse } from "../plaidRelinkFlow";
  * POST /api/plaid/relink, executed: the body each failure is answered with,
  * and the notice the browser makes of that body.
  *
- * The real route, the real authenticate() and the real Plaid error mapping
- * run. Faked: the token verification under authenticate(), the configuration
+ * The real route, the real authenticateWithCause() and the real Plaid error
+ * mapping run. Faked: the token verification under it, the configuration
  * predicates, the row lookup, the decrypt, and the Plaid client's
  * linkTokenCreate. Each answer is handed, as it came, to the classifier the
  * browser uses, so the two cannot drift apart unseen.
@@ -42,6 +42,10 @@ const state = {
 
 vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: async () => state.userId,
+  resolveRequestAuth: async () =>
+    state.userId
+      ? { ok: true, user: { id: state.userId } }
+      : { ok: false, cause: "token_rejected" },
 }));
 
 vi.mock("@/lib/supabase", () => ({

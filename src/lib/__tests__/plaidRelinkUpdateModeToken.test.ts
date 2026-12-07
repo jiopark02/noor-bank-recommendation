@@ -4,8 +4,8 @@ import type { NextRequest } from "next/server";
 /**
  * POST /api/plaid/relink, executed: the update-mode link token request.
  *
- * The real route and the real authenticate() run. Faked: the token
- * verification under authenticate(), the configuration predicates, the row
+ * The real route and the real authenticateWithCause() run. Faked: the token
+ * verification under it, the configuration predicates, the row
  * lookup, the decrypt, and the Plaid client's linkTokenCreate, which records
  * the request it is given. Whether Plaid accepts the request is a live check.
  *
@@ -25,6 +25,7 @@ const state = {
 
 vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: async () => "user-1",
+  resolveRequestAuth: async () => ({ ok: true, user: { id: "user-1" } }),
 }));
 
 vi.mock("@/lib/supabase", () => ({

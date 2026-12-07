@@ -22,7 +22,7 @@ import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
  *   - a refused token answered 503                                     -> "every other cause"
  *   - the log line removed, written twice, or given another shape      -> both of the above (exact line)
  *   - a header, token, body value or error text added to the line      -> "nothing from the request"
- *   - the new authentication used by another Plaid route               -> "the other routes"
+ *   - the refusal line written from anywhere else in plaidApiUtils.ts  -> "the refusal log line"
  */
 
 const SENTINEL_TOKEN = "sentinel-access-token-7f3a";
@@ -314,20 +314,7 @@ function code(relativePath: string): string {
     .replace(/(^|[^:])\/\/.*$/gm, "$1");
 }
 
-describe("the other routes keep the authentication they had", () => {
-  // Source probe: these routes cannot all be executed from here. What each
-  // answers is held by its own tests, which run unchanged.
-  it.each([
-    "../../app/api/plaid/relink/route.ts",
-    "../../app/api/plaid/disconnect/route.ts",
-  ])("%s does not use the cause-reporting authentication", (path) => {
-    const source = code(path);
-    expect(source).not.toContain("authenticateWithCause");
-    expect(source).not.toContain("plaidAuthRefusal");
-    expect(source).not.toContain("resolveRequestAuth");
-    expect(source).not.toContain("AUTH_UNAVAILABLE");
-  });
-
+describe("the refusal log line of these two routes", () => {
   it("authenticate() still asks the id helper, and only the two routes log a refusal", () => {
     const utils = code("../plaidApiUtils.ts");
     const start = utils.indexOf("export async function authenticate(");
