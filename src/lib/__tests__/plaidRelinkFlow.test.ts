@@ -183,6 +183,18 @@ describe("which notice a refusal becomes", () => {
     expect(classifyRelinkResponse(401, {})).toBe("sign_in_unconfirmed");
   });
 
+  it("T11: a 503 AUTH_UNAVAILABLE with no Plaid mark is an unconfirmed sign-in too", () => {
+    expect(
+      classifyRelinkResponse(503, {
+        error: "We couldn't confirm your sign-in right now. Please try again in a moment.",
+        code: "AUTH_UNAVAILABLE",
+      })
+    ).toBe("sign_in_unconfirmed");
+    expect(
+      classifyRelinkResponse(503, { code: "AUTH_UNAVAILABLE", errorType: "PLAID_ERROR" })
+    ).toBe("start_failed");
+  });
+
   it("a 401 from Plaid's INVALID_ACCESS_TOKEN is a failed start: not the sign-in's, not the refused token", () => {
     expect(
       classifyRelinkResponse(INVALID_ACCESS_TOKEN.status, INVALID_ACCESS_TOKEN.body)
@@ -275,7 +287,13 @@ describe("which notice a refusal becomes", () => {
     const others: RelinkResponse[] = [
       READ_FAILED,
       UNCODED_500,
-      { status: 503, body: { error: "Plaid is not configured" } },
+      {
+        status: 503,
+        body: {
+          error: "Something went wrong on our end. Please check back in a moment.",
+          code: "PLAID_CRYPTO_UNCONFIGURED",
+        },
+      },
       {
         status: 503,
         body: {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@/lib/supabase";
-import { getAuthenticatedUserIdFromRequest } from "@/lib/apiAuth";
+import { resolveRequestAuth } from "@/lib/apiAuth";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 
 export const dynamic = "force-dynamic";
 
@@ -29,10 +30,11 @@ export async function GET(request: NextRequest) {
 }
 
 async function readConnections(request: NextRequest): Promise<NextResponse> {
-  const authUserId = await getAuthenticatedUserIdFromRequest(request);
-  if (!authUserId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await resolveRequestAuth(request);
+  if (!auth.ok) {
+    return authRefusalResponse("plaid-connections", auth.cause);
   }
+  const authUserId = auth.user.id;
 
   const supabase = createServerClient();
   const { data, error } = await supabase

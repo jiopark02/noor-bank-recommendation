@@ -1,0 +1,67 @@
+import { NextResponse } from "next/server";
+import type { AuthFailureCause } from "@/lib/authFailureCause";
+import { HOUSEHOLD_MESSAGES, SERVER_FAULT_MESSAGE } from "@/lib/householdCopy";
+
+/**
+ * The routes that answer a refused request through authRefusalResponse. Each
+ * label is a code-defined constant, so it can be written to a log as it is.
+ */
+export type AuthRefusalRoute =
+  | "chat"
+  | "chat-history"
+  | "plaid-connections"
+  | "account-delete"
+  | "finance-summary"
+  | "plaid-disconnect"
+  | "plaid-relink";
+
+/**
+ * The answer to a request resolveRequestAuth refused.
+ *
+ * A cause that is about our configuration or about the auth server is ours to
+ * report, not the caller's session:
+ *   - supabase_unconfigured, client_unavailable: 503 ADMIN_UNCONFIGURED. The
+ *     second is what a missing service-role key looks like from here, since
+ *     the server client's constructor throws without it.
+ *   - auth_unreachable: 503 AUTH_UNAVAILABLE.
+ * Every other cause is about the request itself and keeps the plain 401.
+ *
+ * A request with no usable Authorization header still gets the 401 when only
+ * the service-role key is missing; a missing Supabase URL or anon key is
+ * checked before the header is read, so every request then gets the 503.
+ *
+ * Only a 503 is logged, as one line built from two code-defined constants. This
+ * function is not given the request, so no header, token, body or user id can
+ * reach the line.
+ */
+export function authRefusalResponse(
+  route: AuthRefusalRoute,
+  cause: AuthFailureCause
+): NextResponse {
+  switch (cause) {
+    case "supabase_unconfigured":
+    case "client_unavailable":
+      console.error(`[auth-gate] route=${route} refused=${cause}`);
+      return NextResponse.json(
+        { error: SERVER_FAULT_MESSAGE, code: "ADMIN_UNCONFIGURED" },
+        { status: 503 }
+      );
+    case "auth_unreachable":
+      console.warn(`[auth-gate] route=${route} refused=${cause}`);
+      return NextResponse.json(
+        { error: HOUSEHOLD_MESSAGES.AUTH_UNAVAILABLE, code: "AUTH_UNAVAILABLE" },
+        { status: 503 }
+      );
+    case "no_header":
+    case "not_bearer":
+    case "empty_token":
+    case "token_rejected":
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    default: {
+      // A cause added to AuthFailureCause without an answer here fails to
+      // compile instead of falling into one of the answers above.
+      const unhandled: never = cause;
+      return unhandled;
+    }
+  }
+}

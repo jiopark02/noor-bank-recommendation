@@ -53,7 +53,7 @@ describe("/api/account/delete — the clock starts with the request", () => {
 
   it("takes the start time before authentication", () => {
     const startedAt = source.indexOf("const startedAt = Date.now();");
-    const auth = source.indexOf("await getAuthenticatedUserIdFromRequest(");
+    const auth = source.indexOf("await resolveRequestAuth(");
     expect(startedAt).toBeGreaterThan(-1);
     expect(auth).toBeGreaterThan(-1);
     expect(startedAt).toBeLessThan(auth);

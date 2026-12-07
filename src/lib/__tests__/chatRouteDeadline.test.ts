@@ -122,6 +122,14 @@ vi.mock("@/lib/crisisNoticeTally", () => ({
 vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: () =>
     state.hang.auth ? never() : Promise.resolve(state.userId),
+  resolveRequestAuth: () =>
+    state.hang.auth
+      ? never()
+      : Promise.resolve(
+          state.userId
+            ? { ok: true, user: { id: state.userId } }
+            : { ok: false, cause: "token_rejected" }
+        ),
 }));
 
 vi.mock("@/lib/supabase", () => ({

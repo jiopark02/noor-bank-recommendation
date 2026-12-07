@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "./supabase";
-import { getAuthenticatedUserIdFromRequest, resolveRequestAuth } from "./apiAuth";
+import { resolveRequestAuth } from "./apiAuth";
 import type { AuthFailureCause } from "./authFailureCause";
 import { getPlaidErrorCode, getPlaidErrorStatus } from "./plaidErrorRedaction";
 import { asPlainObject, readRequestJson } from "@/lib/requestJson";
@@ -12,38 +12,15 @@ import {
 // module does not become a cycle.
 import type { RevocableConnection } from "./plaidRevocation";
 
-/**
- * Authenticate Plaid API requests via Supabase Bearer JWT.
- * userId comes only from the token; any client-supplied userId in the body is ignored.
- */
-export async function authenticate(
-  request: NextRequest
-): Promise<{ userId: string; body: Record<string, unknown> } | null> {
-  try {
-    const userId = await getAuthenticatedUserIdFromRequest(request);
-    if (!userId) {
-      return null;
-    }
-
-    const raw = await readRequestJson(request);
-    const body: Record<string, unknown> = { ...asPlainObject(raw) };
-    delete body.userId;
-
-    return { userId, body };
-  } catch {
-    return null;
-  }
-}
-
 export type PlaidAuthResult =
   | { ok: true; userId: string; body: Record<string, unknown> }
   | { ok: false; cause: AuthFailureCause };
 
 /**
- * authenticate(), with the reason kept when there is no user. For the routes
- * that answer an unreachable auth server differently from a refused token.
- * As in authenticate(), userId comes only from the token and any userId in the
- * body is dropped.
+ * Authenticate a Plaid API request via its Supabase Bearer JWT, and read its
+ * body. When there is no user, the reason is kept, so the route can tell a
+ * fault on our side from a refused token. userId comes only from the token;
+ * any client-supplied userId in the body is dropped.
  */
 export async function authenticateWithCause(
   request: NextRequest

@@ -3,46 +3,47 @@ import type { NextRequest } from "next/server";
 
 /**
  * POST /api/plaid/relink, executed: a missing service-role key is answered as
- * a configuration fault before anything else runs.
+ * a configuration fault before anything is read.
  *
- * Without the gate the fault surfaces inside authenticate(): verifying the
- * token builds a server client, which throws without the key, and the throw is
- * reported as "no user", so the route answers 401 and blames the caller's
- * session.
+ * Verifying the token builds the server client, which cannot be built without
+ * the key. The route answers that refusal by its cause, so the fault is a 503
+ * that names our configuration, not a 401 that blames the caller's session.
  *
- * The real route and the real authenticate() run, as in
- * plaidRelinkLookup.test.ts. Faked: the token verification under
- * authenticate(), the configuration predicates, the row lookup, the decrypt,
- * and the Plaid client's linkTokenCreate. Each fake counts its calls, so "did
- * not run" is observed and not read off the source.
+ * The real route, the real authenticateWithCause() and the real
+ * resolveRequestAuth() run. Faked: the supabase module (the server client
+ * throws without the key, as the real constructor does), the Plaid
+ * configuration predicates, the row lookup, the decrypt, and the Plaid client's
+ * linkTokenCreate. Each fake counts its calls, so "did not run" is observed and
+ * not read off the source.
  *
  * Mutations that turn this file red:
- *   - the gate removed                                   -> "answers 503"
- *   - the gate moved below authenticate()                -> "answers 503" (auth count)
- *   - the gate answering 401, or another code or message -> "answers 503"
- *   - the gate inverted                                  -> both
+ *   - the missing key answered 401                       -> "answers 503"
+ *   - the refusal answered with another code or message  -> "answers 503"
+ *   - anything read before the token is verified         -> "answers 503" (call counts)
+ *   - a verified request refused when the key is there   -> "lets the request through"
  */
 
 const state = {
   adminConfigured: true,
-  authCalls: 0,
+  getUserCalls: 0,
   lookupCalls: 0,
   decryptCalls: 0,
   linkTokenCalls: 0,
 };
 
-vi.mock("@/lib/apiAuth", () => ({
-  // What the real helper does when the key is missing: the server client
-  // throws inside it and the helper answers "no user".
-  getAuthenticatedUserIdFromRequest: async () => {
-    state.authCalls++;
-    return state.adminConfigured ? "user-1" : null;
-  },
-}));
-
 vi.mock("@/lib/supabase", () => ({
   createServerClient: () => {
-    throw new Error("server client must not be used in this test");
+    if (!state.adminConfigured) {
+      throw new Error("SUPABASE_SERVICE_ROLE_KEY is required");
+    }
+    return {
+      auth: {
+        getUser: async () => {
+          state.getUserCalls++;
+          return { data: { user: { id: "user-1" } }, error: null };
+        },
+      },
+    };
   },
   createAdminClient: () => {
     throw new Error("admin client must not be used in this test");
@@ -98,14 +99,15 @@ async function post(): Promise<{ status: number; json: any }> {
 
 beforeEach(() => {
   state.adminConfigured = true;
-  state.authCalls = 0;
+  state.getUserCalls = 0;
   state.lookupCalls = 0;
   state.decryptCalls = 0;
   state.linkTokenCalls = 0;
+  vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
 describe("relink — the service-role key is a precondition", () => {
-  it("answers 503 ADMIN_UNCONFIGURED without the key, before authenticating or reading", async () => {
+  it("answers 503 ADMIN_UNCONFIGURED without the key, before verifying or reading", async () => {
     state.adminConfigured = false;
 
     const res = await post();
@@ -115,7 +117,7 @@ describe("relink — the service-role key is a precondition", () => {
       error: "Something went wrong on our end. Please check back in a moment.",
       code: "ADMIN_UNCONFIGURED",
     });
-    expect(state.authCalls).toBe(0);
+    expect(state.getUserCalls).toBe(0);
     expect(state.lookupCalls).toBe(0);
     expect(state.decryptCalls).toBe(0);
     expect(state.linkTokenCalls).toBe(0);
@@ -126,7 +128,7 @@ describe("relink — the service-role key is a precondition", () => {
 
     expect(res.status).toBe(200);
     expect(res.json.linkToken).toBe("link-sandbox-test");
-    expect(state.authCalls).toBe(1);
+    expect(state.getUserCalls).toBe(1);
     expect(state.lookupCalls).toBe(1);
     expect(state.linkTokenCalls).toBe(1);
   });

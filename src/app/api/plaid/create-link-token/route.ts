@@ -34,6 +34,9 @@ export async function POST(request: NextRequest) {
     // Check if Plaid is configured. The caller is shown a plain sentence (the
     // bank-link button displays it to the user); what to fix goes to the
     // server log only. No user is authenticated yet, so the line names none.
+    // The code says Plaid alone: this route does not need the token
+    // encryption key, so it does not check it, unlike the routes that answer
+    // PLAID_CRYPTO_UNCONFIGURED.
     if (!isPlaidConfigured()) {
       console.error(
         "[plaid-link-token] refused=plaid_unconfigured: set PLAID_CLIENT_ID and PLAID_SECRET, and a recognized PLAID_ENV"
@@ -42,6 +45,7 @@ export async function POST(request: NextRequest) {
         {
           error:
             "Bank connections aren't available right now. Please try again later.",
+          code: "PLAID_UNCONFIGURED",
         },
         { status: 503 }
       );
@@ -50,8 +54,9 @@ export async function POST(request: NextRequest) {
     // The service-role key must exist before the token is verified: verifying
     // builds a server client, which cannot be built without the key, and that
     // would come back as "no user" — a 401 that blames the caller's session
-    // for our configuration. Same status, code and message as the same gate in
-    // /api/plaid/relink. It reads configuration only.
+    // for our configuration. The same status, code and message
+    // /api/plaid/relink sends when its verification fails for want of the key.
+    // It reads configuration only.
     if (!isSupabaseAdminConfigured()) {
       return NextResponse.json(
         { error: SERVER_FAULT_MESSAGE, code: "ADMIN_UNCONFIGURED" },

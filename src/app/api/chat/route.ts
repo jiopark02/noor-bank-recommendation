@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { generateSystemPrompt, UserContext } from "@/lib/noorAIPrompt";
 import { createAdminClient, isSupabaseAdminConfigured } from "@/lib/supabase";
-import { getAuthenticatedUserIdFromRequest } from "@/lib/apiAuth";
+import { resolveRequestAuth } from "@/lib/apiAuth";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import { asPlainObject } from "@/lib/requestJson";
 import { readRequestJsonWithByteLimit } from "@/lib/boundedRequestJson";
 import {
@@ -1163,12 +1164,13 @@ export async function POST(request: NextRequest) {
     return jsonWithCrisisNotice(body, notice, init);
   };
   try {
-    const authUserId = await beforeLoop("auth", () =>
-      getAuthenticatedUserIdFromRequest(request)
+    const auth = await beforeLoop("auth", () =>
+      resolveRequestAuth(request)
     );
-    if (!authUserId) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (!auth.ok) {
+      return authRefusalResponse("chat", auth.cause);
     }
+    const authUserId = auth.user.id;
 
     // Input bounds (chatInputLimits.ts): refuse or trim the request BEFORE the
     // usage reservation, any DB read, Plaid fetch, or LLM call, so a refused
@@ -2094,10 +2096,11 @@ export async function POST(request: NextRequest) {
 // GET endpoint to fetch chat history
 export async function GET(request: NextRequest) {
   try {
-    const authUserId = await getAuthenticatedUserIdFromRequest(request);
-    if (!authUserId) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await resolveRequestAuth(request);
+    if (!auth.ok) {
+      return authRefusalResponse("chat-history", auth.cause);
     }
+    const authUserId = auth.user.id;
 
     if (!isAiMemoryEnabled()) {
       return NextResponse.json({ success: true, messages: [] });

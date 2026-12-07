@@ -4,13 +4,13 @@ import {
   PLAID_COUNTRY_CODES,
   isPlaidConfigured,
 } from "@/lib/plaid";
-import { isSupabaseAdminConfigured } from "@/lib/supabase";
 import { readNonEmptyString } from "@/lib/requestJson";
 import {
-  authenticate,
+  authenticateWithCause,
   getPlaidConnectionByItemId,
   handlePlaidError,
 } from "@/lib/plaidApiUtils";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import {
   decryptPlaidAccessToken,
   isPlaidTokenCryptoConfigured,
@@ -32,30 +32,24 @@ export async function POST(request: NextRequest) {
   try {
     if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
       // Re-linking needs the EXISTING access token to build an update-mode link
-      // token, so without PLAID_TOKEN_ENCRYPTION_KEY this route cannot run.
+      // token, so without PLAID_TOKEN_ENCRYPTION_KEY this route cannot run. The
+      // same body and code /api/plaid/disconnect sends for the same condition;
+      // the name of the missing setting reaches no one.
       return NextResponse.json(
-        { error: "Plaid is not configured" },
+        { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
         { status: 503 }
       );
     }
 
     // The service-role key must exist before anything here reads the database.
-    // Checked before authenticate() because authenticate() would answer first
-    // and answer wrong: verifying the token builds a server client, which
-    // throws without the key, and that throw comes back as "no user" — a 401
-    // that blames the caller's session for our configuration. Same status,
-    // code and message as the same gate in /api/plaid/disconnect.
-    if (!isSupabaseAdminConfigured()) {
-      return NextResponse.json(
-        { error: SERVER_FAULT_MESSAGE, code: "ADMIN_UNCONFIGURED" },
-        { status: 503 }
-      );
-    }
-
-    // Authenticate user
-    const auth = await authenticate(request);
-    if (!auth) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    // Verifying the token builds the server client, which cannot be built
+    // without the key, so a missing key is refused there, before the lookup,
+    // and answered as our fault (503 ADMIN_UNCONFIGURED), as in
+    // /api/plaid/disconnect. An unreachable auth server is 503
+    // AUTH_UNAVAILABLE; a refused token stays the 401.
+    const auth = await authenticateWithCause(request);
+    if (!auth.ok) {
+      return authRefusalResponse("plaid-relink", auth.cause);
     }
 
     const { userId, body } = auth;
