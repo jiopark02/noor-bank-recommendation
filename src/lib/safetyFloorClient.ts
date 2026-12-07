@@ -140,12 +140,30 @@ export function floorRequestFor(choice: FloorChoice, customText: string): FloorR
 }
 
 /**
- * Whether to ask once before saving: only when the floor that would be in use
- * is more than the spendable cash the figure starts from, since nothing would
- * then show as free to spend. A floor equal to it is not asked about.
+ * The cash half of the decision to ask before saving: whether the floor that
+ * would be in use is more than the spendable cash the figure starts from, so
+ * that nothing would then show as free to spend. A floor equal to it is not
+ * over. This alone does not decide: the screen calls floorChangeNeedsConfirm,
+ * which also requires the floor to be raised.
  */
 export function floorNeedsConfirm(inUseCents: number, spendableCents: number): boolean {
   return inUseCents > spendableCents;
+}
+
+/**
+ * Whether changing the floor asks once before saving: only when the floor
+ * that would be in use is higher than the floor in use now and is more than
+ * the spendable cash (floorNeedsConfirm). Lowering the floor, or keeping the
+ * same amount, saves without asking, whatever the spendable cash.
+ * `currentCents` is the floor the figure was computed with, the engine's
+ * default included.
+ */
+export function floorChangeNeedsConfirm(
+  currentCents: number,
+  inUseCents: number,
+  spendableCents: number
+): boolean {
+  return inUseCents > currentCents && floorNeedsConfirm(inUseCents, spendableCents);
 }
 
 /**

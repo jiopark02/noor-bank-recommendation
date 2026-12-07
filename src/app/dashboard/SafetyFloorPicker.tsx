@@ -8,7 +8,7 @@ import {
   SAFETY_FLOOR_OPTIONS,
   SAFETY_FLOOR_UI,
   currentFloorChoice,
-  floorNeedsConfirm,
+  floorChangeNeedsConfirm,
   afterFloorRefetch,
   afterFloorSave,
   floorRequestFor,
@@ -21,7 +21,8 @@ import {
  * line. The option in use comes from the floor the figure was computed with
  * (currentFloorChoice). Choosing a preset or the default saves at once;
  * Custom opens a field for an amount in dollars. When the floor chosen is
- * more than the spendable cash, it asks once before saving.
+ * higher than the floor in use and more than the spendable cash, it asks once
+ * before saving; lowering it or keeping the same amount saves at once.
  *
  * A save ends one of three ways (safetyFloorClient.ts). Saved: `onSaved` is
  * asked for a quiet read of the figures, which keeps the card and this choice
@@ -109,7 +110,7 @@ export default function SafetyFloorPicker({
       return;
     }
     setNotice(null);
-    if (floorNeedsConfirm(request.inUseCents, spendableCents)) {
+    if (floorChangeNeedsConfirm(floor.cents, request.inUseCents, spendableCents)) {
       setPending({ floorCents: request.floorCents });
       return;
     }
