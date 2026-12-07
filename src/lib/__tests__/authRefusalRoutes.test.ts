@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 
@@ -12,6 +14,7 @@ import type { NextRequest } from "next/server";
  *   - a route answering every refusal with 401             -> T5, T6
  *   - a route back on a helper that drops the cause        -> T5, T6
  *   - a configuration check put in front of authentication -> T7
+ *   - a handler file naming a helper that drops the cause  -> T12
  */
 
 const SENTINEL_TOKEN = "sentinel-access-token-3b9d";
@@ -188,5 +191,32 @@ describe.each(ROUTES)("$name — a refused authentication", (route) => {
     expect(state.serverClientCalls).toBe(0);
     expect(state.queryCalls).toBe(0);
     expect(state.adminClientCalls).toBe(0);
+  });
+});
+
+/** The source with its comments removed, so the probe is about code. */
+function code(relativePath: string): string {
+  return readFileSync(fileURLToPath(new URL(relativePath, import.meta.url)), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+describe("the handler files answer by the cause", () => {
+  // Source probe, beside the execution above: a path the execution does not
+  // reach could still call a helper that drops the cause.
+  it.each([
+    "../../app/api/chat/route.ts",
+    "../../app/api/plaid/connections/route.ts",
+    "../../app/api/account/delete/route.ts",
+    "../../app/api/finance/summary/route.ts",
+    "../../app/api/plaid/disconnect/route.ts",
+    "../../app/api/plaid/relink/route.ts",
+  ])("T12: %s names no helper that drops the cause", (path) => {
+    const source = code(path);
+    expect(source).toContain("authRefusalResponse(");
+    expect(source).not.toContain("getAuthenticatedUserIdFromRequest");
+    expect(source).not.toContain("getAuthenticatedUserFromRequest");
+    expect(source).not.toMatch(/\bauthenticate\(/);
+    expect(source).not.toContain('{ error: "Unauthorized" }');
   });
 });

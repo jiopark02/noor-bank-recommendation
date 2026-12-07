@@ -315,15 +315,8 @@ function code(relativePath: string): string {
 }
 
 describe("the refusal log line of these two routes", () => {
-  it("authenticate() still asks the id helper, and only the two routes log a refusal", () => {
+  it("only the two routes log a refusal", () => {
     const utils = code("../plaidApiUtils.ts");
-    const start = utils.indexOf("export async function authenticate(");
-    const end = utils.indexOf("export type PlaidAuthResult", start);
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    const authenticate = utils.slice(start, end);
-    expect(authenticate).toContain("await getAuthenticatedUserIdFromRequest(request)");
-    expect(authenticate).not.toContain("resolveRequestAuth");
     expect(utils.split("[plaid-auth]").length - 1).toBe(1);
   });
 });

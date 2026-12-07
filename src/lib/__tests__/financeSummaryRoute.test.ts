@@ -6,7 +6,7 @@ import type { NextRequest } from "next/server";
 /**
  * POST /api/finance/summary, executed.
  *
- * The real authenticate() runs; only the token verification under it, the
+ * The real authenticateWithCause() runs; only the token verification under it, the
  * connection read, the Plaid client and the token crypto are faked.
  *
  * Mutations that turn this file red:

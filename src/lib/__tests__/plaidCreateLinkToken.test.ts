@@ -5,7 +5,7 @@ import { PLAID_TRANSACTIONS_DAYS_REQUESTED } from "../plaid";
 /**
  * POST /api/plaid/create-link-token, executed.
  *
- * The real authenticate() runs; only the token verification under it, the
+ * The real authenticateWithCause() runs; only the token verification under it, the
  * connection count and the Plaid client's linkTokenCreate are faked. The rest
  * of @/lib/plaid is the real module, so the request carries the real constants.
  *
