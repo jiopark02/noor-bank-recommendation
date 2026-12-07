@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient, isSupabaseAdminConfigured } from "@/lib/supabase";
-import { getAuthenticatedUserIdFromRequest } from "@/lib/apiAuth";
+import { resolveRequestAuth } from "@/lib/apiAuth";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import { isPlaidConfigured } from "@/lib/plaid";
 import {
   getRevocableConnections,
@@ -92,10 +93,11 @@ export async function POST(request: NextRequest) {
   // time check counts from here, not from when the loop begins.
   const startedAt = Date.now();
 
-  const authUserId = await getAuthenticatedUserIdFromRequest(request);
-  if (!authUserId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await resolveRequestAuth(request);
+  if (!auth.ok) {
+    return authRefusalResponse("account-delete", auth.cause);
   }
+  const authUserId = auth.user.id;
 
   // A recent email-code verification for this purpose, read from the
   // database, before anything is revoked or deleted. Closed when it cannot be

@@ -77,6 +77,16 @@ const ROUTES: RouteCase[] = [
     method: "GET",
     load: async () => (await import("../../app/api/chat/route")).GET as Handler,
   },
+  {
+    name: "plaid/connections GET",
+    method: "GET",
+    load: async () => (await import("../../app/api/plaid/connections/route")).GET as Handler,
+  },
+  {
+    name: "account/delete POST",
+    method: "POST",
+    load: async () => (await import("../../app/api/account/delete/route")).POST as Handler,
+  },
 ];
 
 async function call(

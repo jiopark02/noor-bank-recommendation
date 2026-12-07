@@ -320,7 +320,6 @@ describe("the other routes keep the authentication they had", () => {
   it.each([
     "../../app/api/plaid/relink/route.ts",
     "../../app/api/plaid/disconnect/route.ts",
-    "../../app/api/plaid/connections/route.ts",
     "../../app/api/finance/summary/route.ts",
   ])("%s does not use the cause-reporting authentication", (path) => {
     const source = code(path);
