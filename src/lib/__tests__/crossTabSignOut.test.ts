@@ -3,6 +3,7 @@ import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { protectedPrefixesFromMiddleware } from "./protectedPrefixSource";
+import { stripComments } from "./sourceProbe";
 import { isProtectedPathname } from "../crossTabSignOut";
 
 /**
@@ -158,11 +159,20 @@ describe("runSignedOutNavigation and handlePageShow", () => {
 
 /**
  * Source probe: every sign-out started where SIGNED_OUT would send the tab to
- * /login goes through withOwnSignOut. It reads the text only; it cannot show
- * that the wrapped call runs at runtime.
+ * /login goes through withOwnSignOut. Comment-free text with whitespace
+ * folded; it reads the text only and cannot show that the wrapped call runs
+ * at runtime.
+ *
+ * A sign-out call is `runSignOut(` or `.auth.signOut(`. A `.auth.signOut(`
+ * inside the arguments of a `runSignOut(` call is the dependency that call is
+ * given, so it belongs to that call. Not scanned: test code, route handlers
+ * under app/api and the middleware, which never run in a browser tab and so
+ * cannot be told apart from another tab's event there. The definition of
+ * runSignOut is not a call; it is taken out before the search.
  */
 describe("sign-out call sites", () => {
   const SRC = fileURLToPath(new URL("../../", import.meta.url));
+  const SIGN_OUT_CALLS = ["runSignOut(", ".auth.signOut("];
 
   function sourceFiles(dir: string): string[] {
     const out: string[] = [];
@@ -182,6 +192,10 @@ describe("sign-out call sites", () => {
     return relative(SRC, full).split(sep).join("/");
   }
 
+  function runsInBrowserTab(path: string): boolean {
+    return !path.startsWith("app/api/") && path !== "middleware.ts";
+  }
+
   // "app/survey/page.tsx" -> "/survey"; null for a file that is not a page.
   function pageRoute(path: string): string | null {
     const m = /^app\/(.*)page\.tsx$/.exec(path);
@@ -189,26 +203,85 @@ describe("sign-out call sites", () => {
     return `/${m[1].replace(/\/$/, "")}`;
   }
 
-  function count(text: string, needle: string): number {
-    return text.split(needle).length - 1;
+  function indexesOf(text: string, needle: string): number[] {
+    const out: number[] = [];
+    for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + 1)) out.push(i);
+    return out;
   }
 
-  const callers = sourceFiles(SRC)
-    .map((full) => ({ path: rel(full), text: readFileSync(full, "utf8").replace(/\s+/g, " ") }))
-    .filter((f) => f.path !== "lib/sessionFlow.ts" && f.text.includes("runSignOut("));
+  /** The index just past the parenthesis that closes the one opening at `open`. */
+  function closeParen(text: string, open: string, at: number, path: string): number {
+    let depth = 0;
+    for (let i = at + open.length - 1; i < text.length; i += 1) {
+      if (text[i] === "(") depth += 1;
+      if (text[i] === ")") depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+    throw new Error(`${path}: the call at ${at} never closes; re-point this probe.`);
+  }
 
-  it("T7 the files that call runSignOut are the known set, so a new caller must be classified", () => {
-    expect(callers.map((f) => f.path).sort()).toEqual(["app/settings/page.tsx", "app/survey/page.tsx"]);
+  type Call = { start: number; end: number };
+
+  /** Each sign-out call in order, a `.auth.signOut(` inside a runSignOut call folded into it. */
+  function signOutCalls(text: string, path: string): Call[] {
+    const outer: Call[] = indexesOf(text, "runSignOut(").map((start) => ({
+      start,
+      end: closeParen(text, "runSignOut(", start, path),
+    }));
+    const direct: Call[] = indexesOf(text, ".auth.signOut(")
+      .filter((at) => !outer.some((c) => at > c.start && at < c.end))
+      .map((start) => ({ start, end: closeParen(text, ".auth.signOut(", start, path) }));
+    return outer.concat(direct).sort((a, b) => a.start - b.start);
+  }
+
+  const files = sourceFiles(SRC)
+    .map((full) => ({ path: rel(full), full }))
+    .filter((f) => runsInBrowserTab(f.path))
+    .map((f) => ({
+      path: f.path,
+      text: stripComments(readFileSync(f.full, "utf8"))
+        .replace(/\s+/g, " ")
+        .split("function runSignOut(")
+        .join("function runSignOut_definition("),
+    }));
+  const callers = files.filter((f) => SIGN_OUT_CALLS.some((needle) => f.text.includes(needle)));
+
+  it("T7(a) the browser files that sign out are the known set, so a new caller must be classified", () => {
+    expect(callers.map((f) => f.path).sort()).toEqual([
+      "app/forgot-password/page.tsx",
+      "app/settings/page.tsx",
+      "app/survey/page.tsx",
+    ]);
   });
 
-  it("T7 every caller outside an unprotected page wraps each call in withOwnSignOut", () => {
+  it("T7(b) outside an unprotected page, withOwnSignOut opens after the previous sign-out call and before each one", () => {
     callers.forEach((f) => {
       const route = pageRoute(f.path);
       if (route !== null && !isProtectedPathname(route)) return;
-      const calls = count(f.text, "runSignOut(");
-      expect(calls, f.path).toBeGreaterThan(0);
-      expect(count(f.text, "withOwnSignOut(async () => { await runSignOut("), f.path).toBe(calls);
+      const calls = signOutCalls(f.text, f.path);
+      expect(calls.length, f.path).toBeGreaterThan(0);
+      calls.forEach((call, i) => {
+        const from = i === 0 ? 0 : calls[i - 1].end;
+        expect(f.text.slice(from, call.start), `${f.path} sign-out call ${i + 1}`).toContain("withOwnSignOut(");
+      });
     });
+  });
+
+  it("T7(c) the account deletion request runs inside the handler's one withOwnSignOut, before its sign-out", () => {
+    const settings = files.filter((f) => f.path === "app/settings/page.tsx")[0].text;
+    const from = settings.indexOf("const handleDeleteAccount = async");
+    const to = settings.indexOf("const handleExportData = async", from);
+    if (from < 0 || to < 0) {
+      throw new Error("settings/page.tsx: could not bound handleDeleteAccount; re-point these anchors.");
+    }
+    const handler = settings.slice(from, to);
+    expect(indexesOf(handler, "withOwnSignOut(").length).toBe(1);
+    const wrap = handler.indexOf("withOwnSignOut(");
+    const request = handler.indexOf("fetch('/api/account/delete'");
+    const signOut = handler.indexOf("runSignOut(");
+    expect(request).toBeGreaterThan(wrap);
+    expect(signOut).toBeGreaterThan(request);
+    expect(closeParen(handler, "withOwnSignOut(", wrap, "handleDeleteAccount")).toBeGreaterThan(signOut);
   });
 });
 
