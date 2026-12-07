@@ -22,6 +22,7 @@ import {
   shouldRetrySessionRead,
   waitMs,
 } from '@/lib/sessionFlow';
+import { withOwnSignOut } from '@/lib/crossTabSignOut';
 import { settingsBackTarget } from '@/lib/settingsBackTarget';
 import { buildJsonAuthorizedHeaders, buildBearerOnlyHeaders } from '@/lib/supabaseAuthHeaders';
 import { HOUSEHOLD_UI } from '@/lib/householdCopy';
@@ -486,14 +487,18 @@ export default function SettingsPage() {
       // ('local'): the Auth user is gone, so the server call is normally
       // refused, which auth-js treats as signed out; any other failure is
       // handled inside runSignOut. Local purge and navigation always run.
+      // Marked as this tab's own sign-out, so its SIGNED_OUT event does not
+      // also send this tab to /login.
       const client = supabase;
-      await runSignOut('local', {
-        signOut: client
-          ? (scope) => client.auth.signOut({ scope })
-          : null,
-        removeAuthCookies: removeSupabaseAuthCookies,
-        clearLocal: purgeAllNoorLocalState,
-        navigate: () => router.push('/welcome'),
+      await withOwnSignOut(async () => {
+        await runSignOut('local', {
+          signOut: client
+            ? (scope) => client.auth.signOut({ scope })
+            : null,
+          removeAuthCookies: removeSupabaseAuthCookies,
+          clearLocal: purgeAllNoorLocalState,
+          navigate: () => router.push('/welcome'),
+        });
       });
     } catch {
       if (answerStillCurrent(sentAt, modalCloses.current)) {
@@ -604,16 +609,20 @@ export default function SettingsPage() {
   };
 
   // Signs out this device only ('local'); other devices stay signed in. The
-  // local clean-up and navigation run whatever the server answers.
+  // local clean-up and navigation run whatever the server answers. Marked as
+  // this tab's own sign-out, so its SIGNED_OUT event does not also send this
+  // tab to /login.
   const handleLogout = async () => {
     const client = supabase;
-    await runSignOut('local', {
-      signOut: client
-        ? (scope) => client.auth.signOut({ scope })
-        : null,
-      removeAuthCookies: removeSupabaseAuthCookies,
-      clearLocal: clearLocalAuthState,
-      navigate: () => router.push('/welcome'),
+    await withOwnSignOut(async () => {
+      await runSignOut('local', {
+        signOut: client
+          ? (scope) => client.auth.signOut({ scope })
+          : null,
+        removeAuthCookies: removeSupabaseAuthCookies,
+        clearLocal: clearLocalAuthState,
+        navigate: () => router.push('/welcome'),
+      });
     });
   };
 

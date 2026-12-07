@@ -1,5 +1,9 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { protectedPrefixesFromMiddleware } from "./protectedPrefixSource";
+import { isProtectedPathname } from "../crossTabSignOut";
 
 /**
  * crossTabSignOut.ts, executed: when a SIGNED_OUT event makes a tab leave a
@@ -149,5 +153,61 @@ describe("runSignedOutNavigation and handlePageShow", () => {
     expect(mod.runSignedOutNavigation("SIGNED_IN", other.deps)).toBe(false);
     expect(off.calls).toEqual([]);
     expect(other.calls).toEqual([]);
+  });
+});
+
+/**
+ * Source probe: every sign-out started where SIGNED_OUT would send the tab to
+ * /login goes through withOwnSignOut. It reads the text only; it cannot show
+ * that the wrapped call runs at runtime.
+ */
+describe("sign-out call sites", () => {
+  const SRC = fileURLToPath(new URL("../../", import.meta.url));
+
+  function sourceFiles(dir: string): string[] {
+    const out: string[] = [];
+    readdirSync(dir).forEach((name) => {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) {
+        if (name === "__tests__" || name === "node_modules") return;
+        out.push(...sourceFiles(full));
+      } else if (/\.(ts|tsx)$/.test(name)) {
+        out.push(full);
+      }
+    });
+    return out;
+  }
+
+  function rel(full: string): string {
+    return relative(SRC, full).split(sep).join("/");
+  }
+
+  // "app/survey/page.tsx" -> "/survey"; null for a file that is not a page.
+  function pageRoute(path: string): string | null {
+    const m = /^app\/(.*)page\.tsx$/.exec(path);
+    if (!m) return null;
+    return `/${m[1].replace(/\/$/, "")}`;
+  }
+
+  function count(text: string, needle: string): number {
+    return text.split(needle).length - 1;
+  }
+
+  const callers = sourceFiles(SRC)
+    .map((full) => ({ path: rel(full), text: readFileSync(full, "utf8").replace(/\s+/g, " ") }))
+    .filter((f) => f.path !== "lib/sessionFlow.ts" && f.text.includes("runSignOut("));
+
+  it("T7 the files that call runSignOut are the known set, so a new caller must be classified", () => {
+    expect(callers.map((f) => f.path).sort()).toEqual(["app/settings/page.tsx", "app/survey/page.tsx"]);
+  });
+
+  it("T7 every caller outside an unprotected page wraps each call in withOwnSignOut", () => {
+    callers.forEach((f) => {
+      const route = pageRoute(f.path);
+      if (route !== null && !isProtectedPathname(route)) return;
+      const calls = count(f.text, "runSignOut(");
+      expect(calls, f.path).toBeGreaterThan(0);
+      expect(count(f.text, "withOwnSignOut(async () => { await runSignOut("), f.path).toBe(calls);
+    });
   });
 });
