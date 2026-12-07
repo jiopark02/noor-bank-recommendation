@@ -149,6 +149,22 @@ export function floorNeedsConfirm(inUseCents: number, spendableCents: number): b
 }
 
 /**
+ * Whether changing the floor asks once before saving: only when the floor
+ * that would be in use is higher than the floor in use now and is more than
+ * the spendable cash (floorNeedsConfirm). Lowering the floor, or keeping the
+ * same amount, saves without asking, whatever the spendable cash.
+ * `currentCents` is the floor the figure was computed with, the engine's
+ * default included.
+ */
+export function floorChangeNeedsConfirm(
+  currentCents: number,
+  inUseCents: number,
+  spendableCents: number
+): boolean {
+  return inUseCents > currentCents && floorNeedsConfirm(inUseCents, spendableCents);
+}
+
+/**
  * How a save ended, as far as the screen can know:
  *   saved    the server answered 2xx: the floor is stored
  *   refused  the server answered 4xx: the request was turned away before any
