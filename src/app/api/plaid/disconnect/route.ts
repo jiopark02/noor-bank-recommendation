@@ -53,30 +53,9 @@ const SERVER_FAULT_MESSAGE =
 
 export async function POST(request: NextRequest) {
   try {
-    // Without PLAID_TOKEN_ENCRYPTION_KEY the stored token cannot be decrypted,
-    // so the Item cannot be revoked, so under the pairing rule the row cannot be
-    // deleted either. Refusing here reports that as the configuration fault it
-    // is, at the same 503 the accounts/transactions/relink routes already use,
-    // instead of as a per-connection failure.
+    // Authentication first: whether Plaid or the token key is configured is
+    // told only to a verified user.
     //
-    // SERVER_FAULT_MESSAGE, not "Plaid is not configured", because this body is
-    // now RENDERED TO THE USER. usePlaidConnections.disconnect returns the
-    // `error` string of every non-2xx verbatim and money/page.tsx prints it —
-    // previously a failed disconnect only reached the hook's internal `error`
-    // and was displayed nowhere, so the wording of this branch had no audience.
-    // It does now, and an internal configuration string is the wrong thing to
-    // show someone who pressed "remove". Same message and same code as the
-    // crypto_config outcome below, which is the same fault reached later.
-    //
-    // A refused token (401) and a missing item id (400) below are resolved by
-    // something the user or the client does, and their wording already says so.
-    if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
-      return NextResponse.json(
-        { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
-        { status: 503 }
-      );
-    }
-
     // The service-role key must exist BEFORE anything here reads the database.
     //
     // Verifying the token builds the server client, which cannot be built
@@ -105,6 +84,30 @@ export async function POST(request: NextRequest) {
     const auth = await authenticateWithCause(request);
     if (!auth.ok) {
       return authRefusalResponse("plaid-disconnect", auth.cause);
+    }
+
+    // Without PLAID_TOKEN_ENCRYPTION_KEY the stored token cannot be decrypted,
+    // so the Item cannot be revoked, so under the pairing rule the row cannot be
+    // deleted either. Refusing here reports that as the configuration fault it
+    // is, at the same 503 the accounts/transactions/relink routes already use,
+    // instead of as a per-connection failure.
+    //
+    // SERVER_FAULT_MESSAGE, not "Plaid is not configured", because this body is
+    // now RENDERED TO THE USER. usePlaidConnections.disconnect returns the
+    // `error` string of every non-2xx verbatim and money/page.tsx prints it —
+    // previously a failed disconnect only reached the hook's internal `error`
+    // and was displayed nowhere, so the wording of this branch had no audience.
+    // It does now, and an internal configuration string is the wrong thing to
+    // show someone who pressed "remove". Same message and same code as the
+    // crypto_config outcome below, which is the same fault reached later.
+    //
+    // A missing item id (400) below is resolved by something the client does,
+    // and its wording already says so.
+    if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
+      return NextResponse.json(
+        { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
+        { status: 503 }
+      );
     }
 
     const { userId, body } = auth;

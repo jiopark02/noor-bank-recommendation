@@ -30,17 +30,9 @@ const SERVER_FAULT_MESSAGE =
 
 export async function POST(request: NextRequest) {
   try {
-    if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
-      // Re-linking needs the EXISTING access token to build an update-mode link
-      // token, so without PLAID_TOKEN_ENCRYPTION_KEY this route cannot run. The
-      // same body and code /api/plaid/disconnect sends for the same condition;
-      // the name of the missing setting reaches no one.
-      return NextResponse.json(
-        { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
-        { status: 503 }
-      );
-    }
-
+    // Authentication first: whether Plaid or the token key is configured is
+    // told only to a verified user.
+    //
     // The service-role key must exist before anything here reads the database.
     // Verifying the token builds the server client, which cannot be built
     // without the key, so a missing key is refused there, before the lookup,
@@ -50,6 +42,17 @@ export async function POST(request: NextRequest) {
     const auth = await authenticateWithCause(request);
     if (!auth.ok) {
       return authRefusalResponse("plaid-relink", auth.cause);
+    }
+
+    if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
+      // Re-linking needs the EXISTING access token to build an update-mode link
+      // token, so without PLAID_TOKEN_ENCRYPTION_KEY this route cannot run. The
+      // same body and code /api/plaid/disconnect sends for the same condition;
+      // the name of the missing setting reaches no one.
+      return NextResponse.json(
+        { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
+        { status: 503 }
+      );
     }
 
     const { userId, body } = auth;

@@ -67,12 +67,12 @@ const ROUTES: Record<string, Row> = {
     reason: "storing a new bank connection",
   },
   "app/api/plaid/disconnect/route.ts": {
-    kind: "known-violation",
-    reason: "checks Plaid and the token key before authenticating",
+    kind: "gate",
+    reason: "removing a bank connection",
   },
   "app/api/plaid/relink/route.ts": {
-    kind: "known-violation",
-    reason: "checks Plaid and the token key before authenticating",
+    kind: "gate",
+    reason: "re-linking a bank connection",
   },
   "app/api/account/export/route.ts": {
     kind: "gate",
