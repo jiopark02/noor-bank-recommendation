@@ -3,6 +3,24 @@ import type { AuthFailureCause } from "@/lib/authFailureCause";
 import { HOUSEHOLD_MESSAGES, SERVER_FAULT_MESSAGE } from "@/lib/householdCopy";
 
 /**
+ * The one place a route a signed-in user calls builds its answer to a refused
+ * authentication. Every such route keeps this order and these answers:
+ *   1. Supabase configuration, then authentication: resolveRequestAuth (or
+ *      authenticateWithCause, which calls it) checks both, and its cause goes
+ *      to authRefusalResponse unchanged. No configuration check of the route's
+ *      own comes before it, so a caller who is not signed in learns nothing
+ *      about which of our settings are present.
+ *   2. Then the route's own configuration (Plaid, the token encryption key and
+ *      so on), answered with the route's own 503 and code.
+ *   3. Then the work.
+ * A cause about the request is a plain 401; a cause on our side is a 503 with
+ * a code. Only our side is logged.
+ *
+ * A new route file under src/app/api is classified in
+ * src/lib/__tests__/apiRouteAuthRule.test.ts, which fails until it is.
+ */
+
+/**
  * The routes that answer a refused request through authRefusalResponse. Each
  * label is a code-defined constant, so it can be written to a log as it is.
  */
@@ -13,7 +31,11 @@ export type AuthRefusalRoute =
   | "account-delete"
   | "finance-summary"
   | "plaid-disconnect"
-  | "plaid-relink";
+  | "plaid-relink"
+  | "plaid-exchange-token"
+  | "plaid-create-link-token"
+  | "account-export"
+  | "auth-sync-profile";
 
 /**
  * The answer to a request resolveRequestAuth refused.
