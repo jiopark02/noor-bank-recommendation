@@ -19,8 +19,9 @@ export type PlaidAuthResult =
 /**
  * Authenticate a Plaid API request via its Supabase Bearer JWT, and read its
  * body. When there is no user, the reason is kept, so the route can tell a
- * fault on our side from a refused token. userId comes only from the token;
- * any client-supplied userId in the body is dropped.
+ * fault on our side from a refused token; the route answers it through
+ * authRefusalResponse (requestAuthRefusal.ts). userId comes only from the
+ * token; any client-supplied userId in the body is dropped.
  */
 export async function authenticateWithCause(
   request: NextRequest
@@ -35,38 +36,6 @@ export async function authenticateWithCause(
   delete body.userId;
 
   return { ok: true, userId: auth.user.id, body };
-}
-
-/** The routes that log why a request was not authenticated. */
-export type PlaidAuthRoute = "exchange-token" | "create-link-token";
-
-const AUTH_UNAVAILABLE_MESSAGE =
-  "We couldn't confirm your sign-in right now. Please try again in a moment.";
-
-/**
- * The answer to a request authenticateWithCause refused, and its log line.
- *
- * The line is built from two code-defined constants and nothing else: this
- * function is not given the request, so no header, token, body or user id can
- * reach it. Anyone can make these requests without signing in, so the line
- * must stay a fixed string per route and cause.
- *
- * An auth server that could not be reached is ours to report, not the
- * caller's session: 503 with a code. Every other cause keeps the 401 the
- * routes have always sent.
- */
-export function plaidAuthRefusal(
-  route: PlaidAuthRoute,
-  cause: AuthFailureCause
-): NextResponse {
-  console.warn(`[plaid-auth] route=${route} refused=${cause}`);
-  if (cause === "auth_unreachable") {
-    return NextResponse.json(
-      { error: AUTH_UNAVAILABLE_MESSAGE, code: "AUTH_UNAVAILABLE" },
-      { status: 503 }
-    );
-  }
-  return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 }
 
 /**

@@ -10,11 +10,10 @@ import {
   countPlaidConnections,
   getActivePlaidConnectionByInstitution,
   getPlaidConnectionByItemId,
-  plaidAuthRefusal,
   storePlaidConnection,
   handlePlaidError,
 } from "@/lib/plaidApiUtils";
-import { isSupabaseAdminConfigured } from "@/lib/supabase";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import { isPlaidTokenCryptoConfigured } from "@/lib/plaidTokenCrypto";
 import { liveRevocationDeps } from "@/lib/plaidRevocation";
 import { exchangeForUser, INSTITUTION_NAME_MAX } from "@/lib/plaidExchange";
@@ -53,6 +52,17 @@ function capInstitutionId(value: string | undefined): string | undefined {
  */
 export async function POST(request: NextRequest) {
   try {
+    // Authentication first: whether Plaid or the token key is configured is
+    // told only to a verified user. A refused token is a 401; a fault on our
+    // side (Supabase configuration, a missing service-role key on a request
+    // with a token, or no usable answer from the auth server) is a 503 with a
+    // code. The connect flow reads every one of these as an answer sent
+    // before the public token was used, so the token is kept.
+    const auth = await authenticateWithCause(request);
+    if (!auth.ok) {
+      return authRefusalResponse("plaid-exchange-token", auth.cause);
+    }
+
     if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
       // Refuse BEFORE the exchange, not after. Without
       // PLAID_TOKEN_ENCRYPTION_KEY the token cannot be stored, so every
@@ -65,24 +75,6 @@ export async function POST(request: NextRequest) {
         { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
         { status: 503 }
       );
-    }
-
-    // The service-role key must exist before the token is verified: verifying
-    // builds a server client, which cannot be built without the key, and that
-    // would come back as "no user" — a 401 that blames the caller's session
-    // for our configuration. The same status, code and message
-    // /api/plaid/relink sends when its verification fails for want of the key.
-    // It reads configuration only.
-    if (!isSupabaseAdminConfigured()) {
-      return NextResponse.json(
-        { error: SERVER_FAULT_MESSAGE, code: "ADMIN_UNCONFIGURED" },
-        { status: 503 }
-      );
-    }
-
-    const auth = await authenticateWithCause(request);
-    if (!auth.ok) {
-      return plaidAuthRefusal("exchange-token", auth.cause);
     }
 
     const { userId, body } = auth;

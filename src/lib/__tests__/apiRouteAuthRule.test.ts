@@ -59,12 +59,12 @@ const ROUTES: Record<string, Row> = {
     reason: "the money figures",
   },
   "app/api/plaid/create-link-token/route.ts": {
-    kind: "known-violation",
-    reason: "checks Plaid and the service-role key before authenticating; refuses through its own helper",
+    kind: "gate",
+    reason: "starting a new bank connection",
   },
   "app/api/plaid/exchange-token/route.ts": {
-    kind: "known-violation",
-    reason: "checks Plaid, the token key and the service-role key before authenticating; refuses through its own helper",
+    kind: "gate",
+    reason: "storing a new bank connection",
   },
   "app/api/plaid/disconnect/route.ts": {
     kind: "known-violation",
