@@ -44,6 +44,8 @@ import {
  *   - an exception that takes a user by any helper, cause-dropping ones
  *     included, or asks the auth server directly                        -> R4
  *   - a new helper calling resolveRequestAuth, not listed               -> R5
+ *   - a listed violation's handler no longer awaiting a helper that
+ *     identifies the user (the call removed, or left unawaited)         -> R6
  */
 
 type Kind = "gate" | "exception" | "known-violation";
@@ -261,12 +263,19 @@ const USER_AUTH_HELPERS: Record<string, string[]> = {
   "lib/accountReauthRoute.ts": ["reauthRouteGate"],
 };
 
+const USER_AUTH_HELPER_NAMES = ([] as string[]).concat(
+  ...Object.keys(USER_AUTH_HELPERS).map((f) => USER_AUTH_HELPERS[f])
+);
+
+/** One of those helpers called and awaited, which a listed violation's every handler does. */
+const AWAITED_USER_AUTH = new RegExp(
+  "\\bawait\\s+(" + USER_AUTH_HELPER_NAMES.join("|") + ")\\("
+);
+
 /** Any of those helpers, the refusal builder, or the auth server asked directly. */
 const USER_AUTH = new RegExp(
   "\\b(" +
-    ([] as string[])
-      .concat(...Object.keys(USER_AUTH_HELPERS).map((f) => USER_AUTH_HELPERS[f]))
-      .concat(["authRefusalResponse"])
+    USER_AUTH_HELPER_NAMES.concat(["authRefusalResponse"])
       .join("|") +
     ")\\b|\\.auth\\.getUser\\("
 );
@@ -323,6 +332,18 @@ describe.each(VIOLATIONS)("%s is listed as not following the rule", (file) => {
       ruleBreaks(file).length,
       `${file} now follows the rule: change its row to gate.`
     ).toBeGreaterThan(0);
+  });
+
+  it("R6: every handler still takes the user from the request", () => {
+    const found = handlers(code(file));
+    expect(found.length, file).toBeGreaterThan(0);
+    for (const { method, text } of found) {
+      const call = text.match(AWAITED_USER_AUTH);
+      expect(
+        call && call[1],
+        `${file} ${method} no longer awaits a helper that identifies the user. ${RULE}`
+      ).not.toBeNull();
+    }
   });
 });
 
