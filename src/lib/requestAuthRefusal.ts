@@ -9,7 +9,11 @@ import { HOUSEHOLD_MESSAGES, SERVER_FAULT_MESSAGE } from "@/lib/householdCopy";
  *      authenticateWithCause, which calls it) checks both, and its cause goes
  *      to authRefusalResponse unchanged. No configuration check of the route's
  *      own comes before it, so a caller who is not signed in learns nothing
- *      about which of our settings are present.
+ *      about the route's own settings (step 2). Supabase's cannot be hidden:
+ *      without the URL or the anon key every request is a 503, and without
+ *      the service-role key so is every request that carries a token, since
+ *      the token cannot be checked. That answer says the service cannot sign
+ *      anyone in right now; its code does not name the missing setting.
  *   2. Then the route's own configuration (Plaid, the token encryption key and
  *      so on), answered with the route's own 503 and code.
  *   3. Then the work.

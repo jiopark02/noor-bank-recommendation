@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import path from "node:path";
 import { readFileSync } from "node:fs";
-import { SRC, relative, stripComments, walk } from "./sourceProbe";
+import {
+  SRC,
+  codeBySourceFile,
+  expectAllowlistHolds,
+  relative,
+  stripComments,
+  walk,
+} from "./sourceProbe";
 
 /**
  * Source probe: every route file under src/app/api is classified, and a route
@@ -34,7 +41,9 @@ import { SRC, relative, stripComments, walk } from "./sourceProbe";
  *   - a gate route on a helper that drops the cause                     -> R3
  *   - a gate route writing its own 401 or "Unauthorized"                -> R3
  *   - a listed violation brought under the rule, its row unchanged      -> R4
- *   - an exception that starts authenticating a user                    -> R4
+ *   - an exception that takes a user by any helper, cause-dropping ones
+ *     included, or asks the auth server directly                        -> R4
+ *   - a new helper calling resolveRequestAuth, not listed               -> R5
  */
 
 type Kind = "gate" | "exception" | "known-violation";
@@ -234,6 +243,34 @@ function ruleBreaks(file: string): string[] {
   return out;
 }
 
+/**
+ * Every helper that identifies a user from a request, by the file that
+ * defines it. A src/lib file that newly calls resolveRequestAuth must be
+ * added here with the helpers it exports (R5), so an exception route cannot
+ * start taking a user through a helper this probe does not know (R4).
+ */
+const USER_AUTH_HELPERS: Record<string, string[]> = {
+  "lib/apiAuth.ts": [
+    "resolveRequestAuth",
+    "getAuthenticatedUserFromRequest",
+    "getAuthenticatedUserIdFromRequest",
+    "requireAdmin",
+  ],
+  "lib/plaidApiUtils.ts": ["authenticateWithCause"],
+  "lib/householdRoute.ts": ["householdGate"],
+  "lib/accountReauthRoute.ts": ["reauthRouteGate"],
+};
+
+/** Any of those helpers, the refusal builder, or the auth server asked directly. */
+const USER_AUTH = new RegExp(
+  "\\b(" +
+    ([] as string[])
+      .concat(...Object.keys(USER_AUTH_HELPERS).map((f) => USER_AUTH_HELPERS[f]))
+      .concat(["authRefusalResponse"])
+      .join("|") +
+    ")\\b|\\.auth\\.getUser\\("
+);
+
 const GATES = Object.keys(ROUTES).filter((f) => ROUTES[f].kind === "gate");
 const VIOLATIONS = Object.keys(ROUTES).filter((f) => ROUTES[f].kind === "known-violation");
 const EXCEPTIONS = Object.keys(ROUTES).filter((f) => ROUTES[f].kind === "exception");
@@ -290,10 +327,51 @@ describe.each(VIOLATIONS)("%s is listed as not following the rule", (file) => {
 });
 
 describe.each(EXCEPTIONS)("%s is listed as an exception", (file) => {
-  it("R4: does not answer a user's refused authentication", () => {
+  it("R4: takes no user from the request, by any helper", () => {
+    const found = code(file).match(USER_AUTH);
     expect(
-      code(file),
-      `${file} answers a refused user authentication: it is not an exception.`
-    ).not.toMatch(/\bauthRefusalResponse\(|\bresolveRequestAuth\(|\bauthenticateWithCause\(/);
+      found && found[0],
+      `${file} identifies a user from the request: it is not an exception. ${RULE}`
+    ).toBeNull();
+  });
+});
+
+describe("the helpers that identify a user from a request", () => {
+  it("R5: every src/lib file calling resolveRequestAuth is listed with its helpers", () => {
+    const allowed: Record<string, string> = {};
+    Object.keys(USER_AUTH_HELPERS).forEach((file) => {
+      allowed[file] = `exports ${USER_AUTH_HELPERS[file].join(", ")}`;
+    });
+    const libOnly = new Map<string, string>();
+    codeBySourceFile().forEach((source, file) => {
+      if (file.indexOf("lib/") === 0) libOnly.set(file, source);
+    });
+    expectAllowlistHolds(libOnly, {
+      name: "resolveRequestAuth",
+      pattern: /\bresolveRequestAuth\b/,
+      allowed,
+    });
+  });
+
+  it("R5: each listed helper is exported by the file it is listed under", () => {
+    const sources = codeBySourceFile();
+    Object.keys(USER_AUTH_HELPERS).forEach((file) => {
+      const source = sources.get(file) || "";
+      for (const name of USER_AUTH_HELPERS[file]) {
+        expect(source, `${file} ${name}`).toMatch(
+          new RegExp(`export\\s+(async\\s+)?function\\s+${name}\\b`)
+        );
+      }
+    });
+  });
+
+  it("R5: every function apiAuth.ts exports is listed", () => {
+    const source = codeBySourceFile().get("lib/apiAuth.ts") || "";
+    const exported: string[] = [];
+    const pattern = /export\s+(?:async\s+)?function\s+(\w+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(source)) !== null) exported.push(match[1]);
+    expect(exported.length).toBeGreaterThan(0);
+    expect(exported.sort()).toEqual(USER_AUTH_HELPERS["lib/apiAuth.ts"].slice().sort());
   });
 });
