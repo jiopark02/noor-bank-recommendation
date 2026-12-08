@@ -933,7 +933,7 @@ describe("POST /api/finance/summary — the engine refuses or answers oddly", ()
     expect(res.status).toBe(500);
     expect(res.json).toEqual({
       error: "We couldn't compute your summary right now.",
-      errorCode: "ENGINE_INPUT_REJECTED",
+      code: "ENGINE_INPUT_REJECTED",
     });
     const lines = errorLines();
     expect(lines).toEqual(["[finance-summary] engine_input_error code=date"]);
@@ -956,7 +956,7 @@ describe("POST /api/finance/summary — the engine refuses or answers oddly", ()
     state.engineAnswer = { dataIssues: [] };
     const res = await post();
     expect(res.status).toBe(500);
-    expect(res.json.errorCode).toBe("ENGINE_OUTPUT_UNEXPECTED");
+    expect(res.json.code).toBe("ENGINE_OUTPUT_UNEXPECTED");
     expect(errorLines()).toEqual(["[finance-summary] engine_output_unexpected"]);
   });
 });
@@ -1059,7 +1059,7 @@ describe("POST /api/finance/summary — the stored safety floor", () => {
     expect(res.status).toBe(503);
     expect(res.json).toEqual({
       error: "We couldn't compute your summary right now.",
-      errorCode: "ENGINE_SETTINGS_UNAVAILABLE",
+      code: "ENGINE_SETTINGS_UNAVAILABLE",
     });
     expect(state.plaidCalls).toBe(0);
     expect(state.decryptUserIds).toEqual([]);
@@ -1072,7 +1072,7 @@ describe("POST /api/finance/summary — the stored safety floor", () => {
     state.settingsClientFails = true;
     const res = await post();
     expect(res.status).toBe(503);
-    expect(res.json.errorCode).toBe("ENGINE_SETTINGS_UNAVAILABLE");
+    expect(res.json.code).toBe("ENGINE_SETTINGS_UNAVAILABLE");
     expect(state.plaidCalls).toBe(0);
     expect(state.engineInputs).toHaveLength(0);
     expect(errorLines()).toEqual(["[finance-summary] settings_read_failed code=client_unavailable"]);
@@ -1092,7 +1092,7 @@ describe("POST /api/finance/summary — the stored safety floor", () => {
       state.settingsRows = [row];
       const res = await post();
       expect(res.status, JSON.stringify(row)).toBe(503);
-      expect(res.json.errorCode).toBe("ENGINE_SETTINGS_UNAVAILABLE");
+      expect(res.json.code).toBe("ENGINE_SETTINGS_UNAVAILABLE");
       expect(errorLines()).toEqual([`[finance-summary] settings_read_failed code=${code}`]);
     }
     expect(state.plaidCalls).toBe(0);
