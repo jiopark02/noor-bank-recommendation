@@ -39,7 +39,7 @@ const SUMMARY_NOT_COMPUTED = "We couldn't compute your summary right now.";
 function settingsUnavailable(code: string): NextResponse {
   console.error(`[finance-summary] settings_read_failed code=${logSafeCode(code)}`);
   return NextResponse.json(
-    { error: SUMMARY_NOT_COMPUTED, errorCode: "ENGINE_SETTINGS_UNAVAILABLE" },
+    { error: SUMMARY_NOT_COMPUTED, code: "ENGINE_SETTINGS_UNAVAILABLE" },
     { status: 503 }
   );
 }
@@ -196,14 +196,14 @@ export async function POST(request: NextRequest) {
     if (error instanceof EngineContractBreach) {
       console.error(`[finance-summary] engine_input_error code=${error.code}`);
       return NextResponse.json(
-        { error: SUMMARY_NOT_COMPUTED, errorCode: "ENGINE_INPUT_REJECTED" },
+        { error: SUMMARY_NOT_COMPUTED, code: "ENGINE_INPUT_REJECTED" },
         { status: 500 }
       );
     }
     if (error instanceof EngineOutputUnexpected) {
       console.error("[finance-summary] engine_output_unexpected");
       return NextResponse.json(
-        { error: SUMMARY_NOT_COMPUTED, errorCode: "ENGINE_OUTPUT_UNEXPECTED" },
+        { error: SUMMARY_NOT_COMPUTED, code: "ENGINE_OUTPUT_UNEXPECTED" },
         { status: 500 }
       );
     }

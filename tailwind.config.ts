@@ -44,7 +44,8 @@ const config: Config = {
       fontFamily: {
         serif: ['Georgia', 'Cambria', 'Times New Roman', 'serif'],
         sans: ['var(--font-ui)', 'Helvetica Neue', 'Helvetica', 'sans-serif'],
-        display: ['var(--font-display)', 'Georgia', 'Cambria', 'Times New Roman', 'serif'],
+        // The first family covers '$' only (globals.css).
+        display: ['"Noor Display Dollar"', 'var(--font-display)', 'Georgia', 'Cambria', 'Times New Roman', 'serif'],
         ui: ['var(--font-ui)', 'Helvetica Neue', 'Helvetica', 'sans-serif'],
       },
       borderRadius: {
