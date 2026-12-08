@@ -51,13 +51,12 @@ function calls(source: string, callee: string): string[] {
 
 function unconfiguredBranch(): string {
   const start = ROUTE.indexOf("if (!isPlaidConfigured())");
-  // The next statement after the branch: the service-role key check, which
-  // sends a response of its own.
-  const end = ROUTE.indexOf("if (!isSupabaseAdminConfigured())", start);
+  // The next statement after the branch: the verified user's id is read.
+  const end = ROUTE.indexOf("const { userId } = auth;", start);
   if (start < 0 || end < 0) {
     throw new Error(
       "create-link-token/route.ts: could not bound the unconfigured branch " +
-        "between `if (!isPlaidConfigured())` and `if (!isSupabaseAdminConfigured())`; " +
+        "between `if (!isPlaidConfigured())` and `const { userId } = auth;`; " +
         "re-point these anchors."
     );
   }

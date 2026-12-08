@@ -118,6 +118,16 @@ const ROUTES: RouteCase[] = [
     method: "POST",
     load: async () => (await import("../../app/api/plaid/relink/route")).POST as Handler,
   },
+  {
+    name: "account/export GET",
+    method: "GET",
+    load: async () => (await import("../../app/api/account/export/route")).GET as Handler,
+  },
+  {
+    name: "auth/sync-profile POST",
+    method: "POST",
+    load: async () => (await import("../../app/api/auth/sync-profile/route")).POST as Handler,
+  },
 ];
 
 async function call(
@@ -211,6 +221,8 @@ describe("the handler files answer by the cause", () => {
     "../../app/api/finance/summary/route.ts",
     "../../app/api/plaid/disconnect/route.ts",
     "../../app/api/plaid/relink/route.ts",
+    "../../app/api/account/export/route.ts",
+    "../../app/api/auth/sync-profile/route.ts",
   ])("T12: %s names no helper that drops the cause", (path) => {
     const source = code(path);
     expect(source).toContain("authRefusalResponse(");

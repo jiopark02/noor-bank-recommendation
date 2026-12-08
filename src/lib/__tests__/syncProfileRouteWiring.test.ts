@@ -10,7 +10,7 @@ import { describe, it, expect } from "vitest";
  *
  * Mutations of route.ts and the tests each one turns red:
  *   R1  the body email passed as the identity email          -> W1, W2
- *   R2  getAuthenticatedUserIdFromRequest restored           -> W1, W2
+ *   R2  a cause-dropping auth helper restored                -> W1
  *   R3  findExisting returns error: null                     -> W3a
  *   R4  .eq("id", userId) changed to .eq("user_id", userId)  -> W3b
  *   R5  onConflict removed from the upsert                   -> W3c
@@ -113,10 +113,9 @@ function bodyOccurrences(text: string): number[] {
 }
 
 describe("sync-profile route wiring", () => {
-  it("W1 builds the identity from the user returned by getAuthenticatedUserFromRequest", () => {
-    expect(code).toMatch(
-      /const user = await getAuthenticatedUserFromRequest\( ?request ?\)/
-    );
+  it("W1 builds the identity from the user resolveRequestAuth verified", () => {
+    expect(code).toMatch(/const auth = await resolveRequestAuth\( ?request ?\)/);
+    expect(code).toMatch(/const user = auth\.user;/);
     expect(code).toMatch(
       /syncProfileForUser\( ?\{ ?id: user\.id, email: user\.email, userMetadata: user\.user_metadata ?\}, body,/
     );

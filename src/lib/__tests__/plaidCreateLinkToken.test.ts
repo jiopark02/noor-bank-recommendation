@@ -78,8 +78,8 @@ vi.mock("@/lib/supabase", () => ({
     };
   },
   isSupabaseConfigured: () => false,
-  // The route answers 503 before authenticating when this is false; that gate
-  // is executed in plaidConnectAuthGate.test.ts.
+  // The route no longer reads this; the refusal for a missing key is executed
+  // in plaidConnectAuthGate.test.ts.
   isSupabaseAdminConfigured: () => true,
 }));
 

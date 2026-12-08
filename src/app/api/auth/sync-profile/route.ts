@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient, isSupabaseAdminConfigured } from "@/lib/supabase";
-import { getAuthenticatedUserFromRequest } from "@/lib/apiAuth";
+import { resolveRequestAuth } from "@/lib/apiAuth";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import { syncProfileForUser } from "@/lib/profileSync";
 import { ensureHouseholdForUser } from "@/lib/householdEnsure";
 import { toLogSafeError } from "@/lib/logSafeError";
@@ -19,13 +20,13 @@ import { toLogSafeError } from "@/lib/logSafeError";
  */
 export async function POST(request: NextRequest) {
   try {
-    const user = await getAuthenticatedUserFromRequest(request);
-    if (!user) {
-      return NextResponse.json(
-        { success: false, message: "Unauthorized" },
-        { status: 401 }
-      );
+    // A refused token is a 401; a fault on our side (configuration, or no
+    // usable answer from the auth server) is a 503 with a code.
+    const auth = await resolveRequestAuth(request);
+    if (!auth.ok) {
+      return authRefusalResponse("auth-sync-profile", auth.cause);
     }
+    const user = auth.user;
 
     const body = await request.json();
 

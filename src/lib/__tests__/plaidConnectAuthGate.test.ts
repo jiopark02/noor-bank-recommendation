@@ -8,21 +8,23 @@ import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
  * POST /api/plaid/exchange-token and /api/plaid/create-link-token, executed up
  * to the point a request is authenticated.
  *
- * The real routes, the real authenticateWithCause() and the real
- * resolveRequestAuth() run. Faked: the supabase module (the configuration
- * predicates and the client whose getUser verifies the token), the Plaid
- * client, the connection count, the token-crypto predicate, and
- * exchangeForUser. Each fake counts its calls, so "did not run" is observed.
+ * The real routes, the real authenticateWithCause(), the real
+ * resolveRequestAuth() and the real authRefusalResponse() run. Faked: the
+ * supabase module (the configuration predicates and the client whose getUser
+ * verifies the token; the client cannot be built without the service-role
+ * key, as the real one), the Plaid client and predicate, the connection
+ * count, the token-crypto predicate, and exchangeForUser. Each fake counts
+ * its calls, so "did not run" is observed.
  *
  * Mutations that turn this file red:
- *   - the service-role gate removed, or moved below the authentication -> "answers 503 ADMIN_UNCONFIGURED"
- *   - the gate answering another status, code or message               -> "answers 503 ADMIN_UNCONFIGURED"
- *   - the gate given a lookup of its own                               -> "answers 503 ADMIN_UNCONFIGURED" (call counts)
+ *   - a service-role check put back in front of the authentication     -> "no Authorization header"
+ *   - the refusal answered with a hand-written 401 whatever the cause  -> "a missing anon key", "without the key"
  *   - an unreachable auth server answered 401                          -> "an auth server that gave no answer"
  *   - a refused token answered 503                                     -> "every other cause"
- *   - the log line removed, written twice, or given another shape      -> both of the above (exact line)
- *   - a header, token, body value or error text added to the line      -> "nothing from the request"
- *   - the refusal line written from anywhere else in plaidApiUtils.ts  -> "the refusal log line"
+ *   - a refused token logged                                           -> "every other cause"
+ *   - the Plaid check moved back in front of the authentication        -> "Plaid is not configured"
+ *   - a header, token, body value or error text added to a line        -> "nothing from the request"
+ *   - a refusal line of its own put back in plaidApiUtils.ts           -> "no refusal line of its own"
  */
 
 const SENTINEL_TOKEN = "sentinel-access-token-7f3a";
@@ -35,6 +37,8 @@ type GetUserAnswer = { data: { user: unknown }; error: unknown } | "throw";
 const state = {
   adminConfigured: true,
   supabaseConfigured: true,
+  plaidConfigured: true,
+  cryptoConfigured: true,
   getUser: { data: { user: { id: "user-1" } }, error: null } as GetUserAnswer,
   serverClientCalls: 0,
   getUserCalls: 0,
@@ -47,6 +51,9 @@ const state = {
 vi.mock("@/lib/supabase", () => ({
   createServerClient: () => {
     state.serverClientCalls++;
+    if (!state.adminConfigured) {
+      throw new Error("Supabase service role key is required");
+    }
     return {
       auth: {
         getUser: async () => {
@@ -67,7 +74,7 @@ vi.mock("@/lib/supabase", () => ({
 
 vi.mock("@/lib/plaid", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plaid")>()),
-  isPlaidConfigured: () => true,
+  isPlaidConfigured: () => state.plaidConfigured,
   plaidClient: {
     async linkTokenCreate() {
       state.plaidCalls++;
@@ -84,7 +91,7 @@ vi.mock("@/lib/plaid", async (importOriginal) => ({
 
 vi.mock("@/lib/plaidTokenCrypto", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plaidTokenCrypto")>()),
-  isPlaidTokenCryptoConfigured: () => true,
+  isPlaidTokenCryptoConfigured: () => state.cryptoConfigured,
 }));
 
 vi.mock("@/lib/plaidApiUtils", async (importOriginal) => ({
@@ -143,12 +150,24 @@ function consoleLines(): string[] {
 }
 
 function authLines(): string[] {
-  return consoleLines().filter((line) => line.includes("[plaid-auth]"));
+  return consoleLines().filter((line) => line.includes("[auth-gate]"));
 }
+
+const ROUTE_LABEL: Record<RouteName, string> = {
+  "exchange-token": "plaid-exchange-token",
+  "create-link-token": "plaid-create-link-token",
+};
+
+const SERVER_FAULT_BODY = {
+  error: "Something went wrong on our end. Please check back in a moment.",
+  code: "ADMIN_UNCONFIGURED",
+};
 
 beforeEach(() => {
   state.adminConfigured = true;
   state.supabaseConfigured = true;
+  state.plaidConfigured = true;
+  state.cryptoConfigured = true;
   state.getUser = { data: { user: { id: "user-1" } }, error: null };
   state.serverClientCalls = 0;
   state.getUserCalls = 0;
@@ -169,25 +188,52 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe.each(ROUTES)("%s — the service-role key is a precondition", (route) => {
-  it("answers 503 ADMIN_UNCONFIGURED without the key, before authenticating or reading", async () => {
+describe.each(ROUTES)("%s — Supabase configuration, then authentication", (route) => {
+  it("without the key, a request with a token gets 503 ADMIN_UNCONFIGURED, before verifying or reading", async () => {
     state.adminConfigured = false;
 
     const res = await post(route);
 
     expect(res.status).toBe(503);
     // The body /api/plaid/relink sends for the same fault.
-    expect(res.json).toEqual({
-      error: "Something went wrong on our end. Please check back in a moment.",
-      code: "ADMIN_UNCONFIGURED",
-    });
-    expect(state.serverClientCalls).toBe(0);
+    expect(res.json).toEqual(SERVER_FAULT_BODY);
+    expect(state.serverClientCalls).toBe(1);
     expect(state.getUserCalls).toBe(0);
     expect(state.adminClientCalls).toBe(0);
     expect(state.countCalls).toBe(0);
     expect(state.plaidCalls).toBe(0);
     expect(state.exchangeCalls).toBe(0);
-    expect(authLines()).toEqual([]);
+    expect(authLines()).toEqual([
+      `[auth-gate] route=${ROUTE_LABEL[route]} refused=client_unavailable`,
+    ]);
+  });
+
+  it("without the key, a request with no Authorization header gets the plain 401, unlogged", async () => {
+    state.adminConfigured = false;
+
+    const res = await post(route, null);
+
+    expect(res).toEqual({ status: 401, json: { error: "Unauthorized" } });
+    expect(state.serverClientCalls).toBe(0);
+    expect(state.countCalls).toBe(0);
+    expect(state.plaidCalls).toBe(0);
+    expect(state.exchangeCalls).toBe(0);
+    expect(consoleLines()).toEqual([]);
+  });
+
+  it("a missing anon key: 503 ADMIN_UNCONFIGURED, logged once", async () => {
+    state.supabaseConfigured = false;
+
+    const res = await post(route);
+
+    expect(res).toEqual({ status: 503, json: SERVER_FAULT_BODY });
+    expect(state.serverClientCalls).toBe(0);
+    expect(state.countCalls).toBe(0);
+    expect(state.plaidCalls).toBe(0);
+    expect(state.exchangeCalls).toBe(0);
+    expect(authLines()).toEqual([
+      `[auth-gate] route=${ROUTE_LABEL[route]} refused=supabase_unconfigured`,
+    ]);
   });
 
   it("lets a verified request through when the key is there, without a refusal line", async () => {
@@ -222,13 +268,6 @@ const REFUSED: Refusal[] = [
   // that does not normalize.
   { cause: "not_bearer", authorization: "Bearer  ", arrange: () => {} },
   {
-    cause: "supabase_unconfigured",
-    authorization: `Bearer ${SENTINEL_TOKEN}`,
-    arrange: () => {
-      state.supabaseConfigured = false;
-    },
-  },
-  {
     cause: "token_rejected",
     authorization: `Bearer ${SENTINEL_TOKEN}`,
     arrange: () => {
@@ -260,16 +299,17 @@ describe.each(ROUTES)("%s — a request that is not authenticated", (route) => {
         error: "We couldn't confirm your sign-in right now. Please try again in a moment.",
         code: "AUTH_UNAVAILABLE",
       });
-      expect(authLines()).toEqual([`[plaid-auth] route=${route} refused=auth_unreachable`]);
+      expect(authLines()).toEqual([
+        `[auth-gate] route=${ROUTE_LABEL[route]} refused=auth_unreachable`,
+      ]);
       expect(state.countCalls).toBe(0);
       expect(state.plaidCalls).toBe(0);
       expect(state.exchangeCalls).toBe(0);
     }
   );
 
-  it("every other cause: 401 Unauthorized and one fixed line naming the cause", async () => {
+  it("every other cause: 401 Unauthorized, and nothing logged", async () => {
     for (const { cause, authorization, arrange } of REFUSED) {
-      state.supabaseConfigured = true;
       state.getUser = { data: { user: { id: "user-1" } }, error: null };
       for (const spy of spies) spy.mockClear();
       arrange();
@@ -278,7 +318,7 @@ describe.each(ROUTES)("%s — a request that is not authenticated", (route) => {
 
       expect(res.status, cause).toBe(401);
       expect(res.json, cause).toEqual({ error: "Unauthorized" });
-      expect(authLines(), cause).toEqual([`[plaid-auth] route=${route} refused=${cause}`]);
+      expect(consoleLines(), cause).toEqual([]);
       expect(state.countCalls, cause).toBe(0);
       expect(state.plaidCalls, cause).toBe(0);
       expect(state.exchangeCalls, cause).toBe(0);
@@ -292,14 +332,19 @@ describe.each(ROUTES)("%s — a request that is not authenticated", (route) => {
       await post(route);
     }
     for (const { authorization, arrange } of REFUSED) {
-      state.supabaseConfigured = true;
       state.getUser = { data: { user: { id: "user-1" } }, error: null };
       arrange();
       await post(route, authorization);
     }
+    state.getUser = { data: { user: { id: "user-1" } }, error: null };
+    state.supabaseConfigured = false;
+    await post(route);
+    state.supabaseConfigured = true;
+    state.adminConfigured = false;
+    await post(route);
 
     const everything = consoleLines().join("\n");
-    expect(everything).toContain("[plaid-auth]");
+    expect(everything).toContain("[auth-gate]");
     for (const secret of [SENTINEL_TOKEN, SENTINEL_PUBLIC, SENTINEL_USER, SENTINEL_ERROR]) {
       expect(everything, secret).not.toContain(secret);
     }
@@ -314,9 +359,32 @@ function code(relativePath: string): string {
     .replace(/(^|[^:])\/\/.*$/gm, "$1");
 }
 
+describe.each(ROUTES)("%s — Plaid is not configured", (route) => {
+  it("a request that is not authenticated gets the plain 401, whatever Plaid's state", async () => {
+    state.plaidConfigured = false;
+    state.cryptoConfigured = false;
+
+    for (const authorization of [null, `Bearer ${SENTINEL_TOKEN}`]) {
+      if (authorization !== null) {
+        state.getUser = { data: { user: null }, error: new AuthApiError(SENTINEL_ERROR, 403, "bad_jwt") };
+      }
+      for (const spy of spies) spy.mockClear();
+
+      const res = await post(route, authorization);
+
+      expect(res, String(authorization)).toEqual({ status: 401, json: { error: "Unauthorized" } });
+      expect(JSON.stringify(res.json)).not.toMatch(/PLAID/);
+      expect(consoleLines()).toEqual([]);
+    }
+    expect(state.plaidCalls).toBe(0);
+    expect(state.exchangeCalls).toBe(0);
+  });
+});
+
 describe("the refusal log line of these two routes", () => {
-  it("only the two routes log a refusal", () => {
+  it("plaidApiUtils.ts writes no refusal line of its own", () => {
     const utils = code("../plaidApiUtils.ts");
-    expect(utils.split("[plaid-auth]").length - 1).toBe(1);
+    expect(utils).not.toContain("[plaid-auth]");
+    expect(utils).not.toMatch(/\bplaidAuthRefusal\b/);
   });
 });

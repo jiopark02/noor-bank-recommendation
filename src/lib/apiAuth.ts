@@ -25,8 +25,13 @@ function refused(cause: AuthFailureCause): RequestAuthResult {
  * ⚠️ isSupabaseConfigured() does not cover createServerClient() below. The
  * predicate asks about the URL and the anon key; the constructor also requires
  * the service role key and throws without it. That throw is reported as
- * "client_unavailable". A route that must not answer it as a sign-in problem
- * checks isSupabaseAdminConfigured() before calling this.
+ * "client_unavailable", a cause on our side. The rule for a route a signed-in
+ * user calls (requestAuthRefusal.ts) is to pass the cause to
+ * authRefusalResponse, which answers this one with a 503 and a code, not a
+ * 401, and to check the route's own settings only after this call. Not every
+ * caller follows it yet: some still check the service role key before calling
+ * this and write their own 401. src/lib/__tests__/apiRouteAuthRule.test.ts
+ * says which routes follow the rule and which do not.
  *
  * Supabase is reached only inside the function body. Some tests mock the
  * supabase module with a partial set of exports and import this file
@@ -81,10 +86,10 @@ export async function resolveRequestAuth(
 
 /**
  * The user resolveRequestAuth resolves, or null for every failure, whatever
- * its cause. Callers answer null with a 401 — so a deployment missing only the
- * service role key looks to the user like a sign-in problem unless the route
- * checks for the key first. Fail-closed is the right direction; the misleading
- * status is the cost.
+ * its cause. Callers answer null with a 401, so a deployment missing only the
+ * service role key looks to the user like a sign-in problem. A route that must
+ * tell the two apart calls resolveRequestAuth and answers its cause through
+ * authRefusalResponse (requestAuthRefusal.ts) instead of using this.
  */
 export async function getAuthenticatedUserFromRequest(
   request: NextRequest

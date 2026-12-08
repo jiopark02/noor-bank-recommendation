@@ -1113,15 +1113,15 @@ describe("account export route: identity", () => {
     .replace(/\/\/.*$/gm, "");
 
   it("E12 the caller's id, address and confirmation come from the verified token, before any client is built, and nowhere else", () => {
-    const auth = ROUTE.indexOf(
-      "const user = await getAuthenticatedUserFromRequest(request);"
-    );
-    const unauthorized = ROUTE.indexOf("if (!user)");
+    const auth = ROUTE.indexOf("const auth = await resolveRequestAuth(request);");
+    const unauthorized = ROUTE.indexOf("if (!auth.ok)");
     const admin = ROUTE.indexOf("createAdminClient()");
     expect(auth).toBeGreaterThan(-1);
     expect(unauthorized).toBeGreaterThan(auth);
     expect(admin).toBeGreaterThan(unauthorized);
-    expect(ROUTE.slice(unauthorized, admin)).toContain("status: 401");
+    expect(ROUTE.slice(unauthorized, admin)).toContain(
+      'authRefusalResponse("account-export", auth.cause)'
+    );
 
     expect(ROUTE).not.toMatch(/request\.(json|text|formData|body|nextUrl|url)|searchParams/);
     expect(ROUTE).not.toContain("getAuthenticatedUserIdFromRequest");
