@@ -75,12 +75,12 @@ const ROUTES: Record<string, Row> = {
     reason: "checks Plaid and the token key before authenticating",
   },
   "app/api/account/export/route.ts": {
-    kind: "known-violation",
-    reason: "drops the cause: a fault on our side answers 401",
+    kind: "gate",
+    reason: "the account data export",
   },
   "app/api/auth/sync-profile/route.ts": {
-    kind: "known-violation",
-    reason: "drops the cause: a fault on our side answers 401",
+    kind: "gate",
+    reason: "the profile row written after sign-in",
   },
   "app/api/household/route.ts": {
     kind: "known-violation",

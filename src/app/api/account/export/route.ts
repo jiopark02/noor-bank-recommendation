@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase";
-import { getAuthenticatedUserFromRequest } from "@/lib/apiAuth";
+import { resolveRequestAuth } from "@/lib/apiAuth";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import { buildAccountExport, makeSupabasePageReader } from "@/lib/accountExport";
 import { requireRecentReauth } from "@/lib/accountReauth";
 import {
@@ -49,10 +50,13 @@ export const dynamic = "force-dynamic";
  * silently handing back an incomplete file the user believes is complete.
  */
 export async function GET(request: NextRequest) {
-  const user = await getAuthenticatedUserFromRequest(request);
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  // A refused token is a 401; a fault on our side (configuration, or no
+  // usable answer from the auth server) is a 503 with a code.
+  const auth = await resolveRequestAuth(request);
+  if (!auth.ok) {
+    return authRefusalResponse("account-export", auth.cause);
   }
+  const user = auth.user;
 
   // A recent email-code verification for this purpose, read from the
   // database and used up by the same check, before any section is read.
