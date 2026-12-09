@@ -1,8 +1,8 @@
 /**
  * The decisions of the deposit account evaluation that need no database, no
  * bank and no engine: its switch, the form of a stored residence state, the
- * code an engine refusal is logged under, and which parts of the engine's
- * answer reach the browser.
+ * states it serves, the code an engine refusal is logged under, and which
+ * parts of the engine's answer reach the browser.
  *
  * Server only in practice (the route is its one value importer), but it
  * imports nothing that would pull a server module into a bundle: no client,
@@ -25,6 +25,18 @@ export const RESIDENCE_STATE_PATTERN = /^[A-Z]{2}$/;
 
 export function isResidenceState(value: unknown): value is string {
   return typeof value === "string" && RESIDENCE_STATE_PATTERN.test(value);
+}
+
+/**
+ * The residence states the evaluation serves. A user whose stored state is
+ * not one of them is answered `state_unsupported` before any bank or catalog
+ * read. Widening it is a product decision taken one state at a time; a test
+ * holds the list, so a change to it is a change to that test too.
+ */
+export const SUPPORTED_RESIDENCE_STATES: ReadonlyArray<string> = ["CA"];
+
+export function isSupportedResidenceState(state: string): boolean {
+  return SUPPORTED_RESIDENCE_STATES.indexOf(state) >= 0;
 }
 
 // ---- engine refusals ----------------------------------------------------------
@@ -117,7 +129,10 @@ export interface DepositGroup {
 
 /** Every answer the route gives with status 200. */
 export type DepositAccountsResponse =
-  | { success: true; status: "disabled" | "state_missing" | "no_bank" | "banks_not_read" }
+  | {
+      success: true;
+      status: "disabled" | "state_missing" | "state_unsupported" | "no_bank" | "banks_not_read";
+    }
   | { success: true; status: "evaluated"; groups: DepositGroup[]; assumptions: string[] };
 
 /** The engine's answer did not have the shape the browser's answer is read from. */

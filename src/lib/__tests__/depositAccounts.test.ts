@@ -5,8 +5,10 @@ import { evaluateAccounts } from "@sungwon0162/cf-engine";
 import {
   AcctOutputUnexpected,
   RESIDENCE_STATE_PATTERN,
+  SUPPORTED_RESIDENCE_STATES,
   acctInputErrorCode,
   isResidenceState,
+  isSupportedResidenceState,
   pickDepositAccountsAnswer,
   resolveDepositAccountsEnabled,
 } from "../depositAccounts";
@@ -25,6 +27,7 @@ import { engineInputErrorCode } from "../plaidEngineAdapter";
  *   T19 the application's state form made to differ from the engine's
  *   U2  the users table's check made to differ from the application's form
  *   T11 a refusal message, or a value in it, returned as the code
+ *   D2  a state added to, or removed from, the states the evaluation serves
  */
 
 afterEach(() => {
@@ -96,6 +99,16 @@ describe("the residence state's form", () => {
     expect(sql).toContain(
       `'CHECK ((residence_state ~ ''${RESIDENCE_STATE_PATTERN.source}''::text))'`
     );
+  });
+});
+
+describe("the states the evaluation serves", () => {
+  it("D2 is exactly California, and the check matches the list exactly", () => {
+    expect(SUPPORTED_RESIDENCE_STATES).toEqual(["CA"]);
+    expect(isSupportedResidenceState("CA")).toBe(true);
+    for (const value of ["NY", "TX", "DC", "ca", " CA", "CA ", "", "C", "CAL"]) {
+      expect(isSupportedResidenceState(value), JSON.stringify(value)).toBe(false);
+    }
   });
 });
 
