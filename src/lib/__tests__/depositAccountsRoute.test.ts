@@ -37,6 +37,9 @@ import { AuthApiError } from "@supabase/supabase-js";
  *       channel other than the listed value Plaid sent
  *   T22 the served-state check moved after the connection or catalog read,
  *       or removed
+ *   T23 a branch that ends without its result line, writes it twice, writes
+ *       it at another level, or puts a user, state, bank or amount value in it
+ *   T24 a result line written for a refused authentication
  * T2, T15 and T19 are in depositAccounts.test.ts; T5, T6 and T7 at the store
  * level in depositAccountsStore.test.ts.
  */
@@ -694,5 +697,237 @@ describe("POST /api/finance/deposit-accounts", () => {
     expect(res.json).toEqual({ success: true, status: "disabled" });
     expect(state.tableReads).toEqual([]);
     expect(state.plaidCalls).toBe(0);
+  });
+});
+
+describe("POST /api/finance/deposit-accounts, the result line", () => {
+  const PREFIX = "[deposit-accounts] ";
+  const METHODS = ["error", "warn", "info", "log"] as const;
+
+  /** Every line written under this route's prefix, with the console method that wrote it. */
+  function resultLines(): Array<{ method: string; line: string }> {
+    const out: Array<{ method: string; line: string }> = [];
+    spies.forEach((spy, i) => {
+      for (const args of spy.mock.calls) {
+        const line = args.map(String).join(" ");
+        if (line.indexOf(PREFIX) === 0) out.push({ method: METHODS[i], line });
+      }
+    });
+    return out;
+  }
+
+  /** Values of the request's user, state, banks and amounts that no result line may carry. */
+  const FORBIDDEN: RegExp[] = [
+    /user-a/,
+    /user-b/,
+    /tok-a/,
+    /\bCA\b/,
+    /\bNY\b/,
+    /\bca\b/,
+    /Bank \d/,
+    /Probe/,
+    /item-\d/,
+    /chk-\d/,
+    /pay-\d/,
+    /p-verified|p-draft|p-cd/,
+    /\b(1000|900|2500)\b/,
+    /PLAINTEXT|CIPHERTEXT/,
+    new RegExp(SENTINEL),
+    /@/,
+  ];
+
+  type Case = {
+    name: string;
+    setup: () => void;
+    status: number;
+    method: string;
+    line: string | RegExp;
+  };
+
+  const CASES: Case[] = [
+    {
+      name: "disabled",
+      setup: () => vi.stubEnv("FINANCE_DEPOSIT_ACCOUNTS_STATE", "off"),
+      status: 200,
+      method: "info",
+      line: "[deposit-accounts] outcome=disabled",
+    },
+    {
+      name: "Plaid not configured",
+      setup: () => {
+        state.plaidConfigured = false;
+      },
+      status: 503,
+      method: "error",
+      line: "[deposit-accounts] outcome=unconfigured code=PLAID_CRYPTO_UNCONFIGURED",
+    },
+    {
+      name: "token key not configured",
+      setup: () => {
+        state.cryptoConfigured = false;
+      },
+      status: 503,
+      method: "error",
+      line: "[deposit-accounts] outcome=unconfigured code=PLAID_CRYPTO_UNCONFIGURED",
+    },
+    {
+      name: "no users row",
+      setup: () => {
+        state.users = [];
+      },
+      status: 200,
+      method: "info",
+      line: "[deposit-accounts] outcome=state_missing",
+    },
+    {
+      name: "no state stored",
+      setup: () => {
+        state.users = [{ id: "user-a", residence_state: null }];
+      },
+      status: 200,
+      method: "info",
+      line: "[deposit-accounts] outcome=state_missing",
+    },
+    {
+      name: "state not served",
+      setup: () => {
+        state.users = [{ id: "user-a", residence_state: "NY" }];
+      },
+      status: 200,
+      method: "info",
+      line: "[deposit-accounts] outcome=state_unsupported",
+    },
+    {
+      name: "residence read failed",
+      setup: () => {
+        state.usersError = { code: "PGRST000", message: SENTINEL };
+      },
+      status: 503,
+      method: "warn",
+      line: "[deposit-accounts] outcome=residence_read_failed code=PGRST000",
+    },
+    {
+      name: "no active connection",
+      setup: () => {
+        state.connections = [{ ...connection(1, "user-a"), status: "error" }];
+      },
+      status: 200,
+      method: "info",
+      line: "[deposit-accounts] outcome=no_bank",
+    },
+    {
+      name: "connection read failed",
+      setup: () => {
+        state.connectionsError = { code: "PGRST000", message: SENTINEL };
+      },
+      status: 500,
+      method: "error",
+      line: "[deposit-accounts] outcome=connection_read_failed",
+    },
+    {
+      name: "catalog read failed",
+      setup: () => {
+        state.catalogErrorOnPage = 1;
+      },
+      status: 503,
+      method: "warn",
+      line: "[deposit-accounts] outcome=catalog_read_failed code=PGRST000",
+    },
+    {
+      name: "a bank not read",
+      setup: () => {
+        state.connections = [connection(1, "user-a"), connection(3, "user-a")];
+        state.failItems = { "item-3": "ITEM_LOGIN_REQUIRED" };
+      },
+      status: 200,
+      method: "warn",
+      line: "[deposit-accounts] outcome=banks_not_read ok=1 of=2",
+    },
+    {
+      name: "engine refused its input",
+      setup: () => {
+        state.engineError = { kind: "acct", message: "residence.state" };
+      },
+      status: 500,
+      method: "error",
+      line: "[deposit-accounts] outcome=engine_input_error code=residence_state",
+    },
+    {
+      name: "engine threw",
+      setup: () => {
+        state.engineError = { kind: "type", message: SENTINEL };
+      },
+      status: 500,
+      method: "error",
+      line: "[deposit-accounts] outcome=engine_threw error=TypeError",
+    },
+    {
+      name: "engine answer of another shape",
+      setup: () => {
+        state.engineAnswer = { schemaVersion: 1 };
+      },
+      status: 500,
+      method: "error",
+      line: "[deposit-accounts] outcome=engine_output_unexpected",
+    },
+    {
+      name: "unexpected throw",
+      setup: () => {
+        state.engineAnswer = {
+          get dataIssues(): never {
+            throw new RangeError(SENTINEL);
+          },
+        };
+      },
+      status: 500,
+      method: "error",
+      line: "[deposit-accounts] outcome=unexpected error=RangeError",
+    },
+    {
+      name: "evaluated",
+      setup: () => {},
+      status: 200,
+      method: "info",
+      line: /^\[deposit-accounts\] outcome=evaluated engine_pkg=\S+ catalog=3 ranked=\d+ rejected=\d+ excluded=\d+ date_basis=utc_fallback$/,
+    },
+  ];
+
+  it("T23 writes exactly one result line per request that passes authentication, at the branch's level, with codes and counts only", async () => {
+    for (const c of CASES) {
+      // The beforeEach state, restored for each case.
+      vi.stubEnv("FINANCE_DEPOSIT_ACCOUNTS_STATE", "on");
+      state.plaidConfigured = true;
+      state.cryptoConfigured = true;
+      state.users = [{ id: "user-a", residence_state: "CA" }];
+      state.usersError = null;
+      state.connections = [connection(1, "user-a")];
+      state.connectionsError = null;
+      state.catalogErrorOnPage = null;
+      state.catalogPages = 0;
+      state.failItems = {};
+      state.engineError = null;
+      state.engineAnswer = undefined;
+      for (const spy of spies) spy.mockClear();
+
+      c.setup();
+      const res = await call();
+      expect(res.status, c.name).toBe(c.status);
+
+      const lines = resultLines();
+      expect(lines, c.name).toHaveLength(1);
+      expect(lines[0].method, c.name).toBe(c.method);
+      if (typeof c.line === "string") expect(lines[0].line, c.name).toBe(c.line);
+      else expect(lines[0].line, c.name).toMatch(c.line);
+      for (const pattern of FORBIDDEN) expect(lines[0].line, `${c.name} ${pattern}`).not.toMatch(pattern);
+    }
+  });
+
+  it("T24 writes no result line for a refused authentication", async () => {
+    for (const token of [null, "tok-unknown"]) {
+      for (const spy of spies) spy.mockClear();
+      const res = await call(token);
+      expect(res.status).toBe(401);
+      expect(resultLines()).toEqual([]);
+    }
   });
 });
