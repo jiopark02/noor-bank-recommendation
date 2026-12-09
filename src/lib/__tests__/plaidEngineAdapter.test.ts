@@ -1920,8 +1920,14 @@ describe("the instants the engine is given", () => {
  *   - the key added to an input built without the option, or
  *     with the option set to false                            -> "without the option …"
  *   - the key sent to the screens                             -> "without the option …"
- *   - a channel value written to a console line while the
- *     transactions are read or the input is built             -> "maps each …"
+ *   - a console.log/warn/error/info line, written while the
+ *     transactions are read or the input is built, whose
+ *     text names "channel" or carries the value "in store"
+ *     or "online" in a string                                 -> "maps each …"
+ *     Each argument is read through String(), so a
+ *     transaction or other object passed as an argument
+ *     reads "[object Object]" and is not seen; "other" is
+ *     not looked for, being a common word.
  *
  * The last test guards the evaluator's side, not the mapping: it turns red
  * when the installed evaluator throws on an input whose transactions carry
@@ -1963,7 +1969,10 @@ describe("payment channel", () => {
     vi.mocked(console.log).mockClear();
     vi.mocked(console.warn).mockClear();
     // console.error and console.info are not mocked for the whole file; here
-    // they are, so a channel written to any of the four is seen.
+    // they are, so a line of any of the four whose text carries "channel",
+    // "in store" or "online" in a string is seen. Arguments are read through
+    // String(): an object passed as an argument (a transaction, say) reads
+    // "[object Object]" and is not seen by this check.
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
