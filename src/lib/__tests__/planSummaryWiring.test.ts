@@ -228,3 +228,71 @@ describe("the plan screen's summary read", () => {
     }
   });
 });
+
+// ---- the next step against the dashboard's own source ----------------------------------
+
+/** Whitespace collapsed, so a line break or indent alone changes nothing. */
+function flat(source: string): string {
+  return source.replace(/\s+/g, " ");
+}
+
+const DASH_CARD = flat(read("../../app/dashboard/StatusCard.tsx"));
+const DASH_PAGE = flat(read("../../app/dashboard/page.tsx"));
+const DASH_VIEW = flat(read("../../app/dashboard/dashboardView.ts"));
+const SHEET_FLAT = flat(SHEET);
+
+/** The money kinds whose block on the dashboard page contains `needle`. */
+function dashboardKindsDrawing(needle: string): string[] {
+  const kinds: string[] = [];
+  const re = /\{money\.kind === "(\w+)" && \(/g;
+  const starts: Array<{ kind: string; at: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(DASH_PAGE)) !== null) starts.push({ kind: m[1], at: m.index });
+  for (let i = 0; i < starts.length; i++) {
+    const block = DASH_PAGE.slice(starts[i].at, i + 1 < starts.length ? starts[i + 1].at : DASH_PAGE.length);
+    if (block.indexOf(needle) >= 0 && kinds.indexOf(starts[i].kind) < 0) kinds.push(starts[i].kind);
+  }
+  return kinds.sort();
+}
+
+describe("the plan's next step and the dashboard's", () => {
+  // Mutation: the dashboard's status card picks its action under another
+  // condition (another kind, another field, no fallback to null), or the
+  // plan's statusCardAction does, without the other following.
+  it("W16: statusCardAction picks the action under the dashboard status card's own condition", () => {
+    const card = /const action = status\.kind === "(\w+)" \? ([^:]+?) : status\.kind === "(\w+)" \? (.+?) : (null);/.exec(
+      DASH_CARD
+    );
+    expect(card, "the status card's action expression moved; re-point this probe").not.toBeNull();
+    const plan =
+      /export function statusCardAction\(status: DashboardStatus\): DashboardLink \| null \{ if \(status\.kind === "(\w+)"\) return ([^;]+); if \(status\.kind === "(\w+)"\) return ([^;]+); return (null); \}/.exec(
+        SHEET_FLAT
+      );
+    expect(plan, "statusCardAction changed shape; re-point this probe").not.toBeNull();
+    expect(plan!.slice(1).map((s) => s.trim())).toEqual(card!.slice(1).map((s) => s.trim()));
+  });
+
+  // Mutation: the dashboard draws Reconnect from something other than a
+  // connection that needs signing in again, or in other states of its money
+  // block, or draws the status card's action in another state, without the
+  // plan following.
+  it("W17: the plan draws Reconnect and the card's action in the same states, from the same decision", () => {
+    // The dashboard decides Reconnect from the connections, not the engine's pick.
+    expect(DASH_VIEW).toContain(
+      'const reconnect = view.actions.some((a) => a.kind === "relink") ? DASHBOARD_RECONNECT : null;'
+    );
+    const step = slice(SHEET_FLAT, "export function planNextStep(", "export function nextCycle(");
+    // The plan takes both from the dashboard's own answer, never from the pick.
+    expect(step).toContain("const money = dashboardMoney({");
+    expect(step).not.toMatch(/\.pick\b|nextAction\.reason/);
+    // The money kinds the dashboard page draws Reconnect in, and the plan's.
+    const reconnectPlan = /if \(\((money\.kind === "\w+"(?: \|\| money\.kind === "\w+")*)\) && money\.reconnect !== null\)/.exec(step);
+    expect(reconnectPlan, "planNextStep's Reconnect condition moved; re-point this probe").not.toBeNull();
+    const planKinds = (reconnectPlan![1].match(/"(\w+)"/g) ?? []).map((k) => k.replace(/"/g, "")).sort();
+    expect(planKinds).toEqual(dashboardKindsDrawing("money.reconnect !== null"));
+    // The money kind the dashboard page draws the status card in, and the plan's.
+    const actionPlan = /if \(money\.kind === "(\w+)"\) \{ const action = statusCardAction\(money\.status\);/.exec(step);
+    expect(actionPlan, "planNextStep's action condition moved; re-point this probe").not.toBeNull();
+    expect([actionPlan![1]]).toEqual(dashboardKindsDrawing("<StatusCard status={money.status}"));
+  });
+});
