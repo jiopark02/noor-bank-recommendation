@@ -34,6 +34,8 @@ import {
  *   M21 ensureHousehold called with the body id             -> T19
  *   M22 ensureHousehold called on a refusal or failed write -> T17
  *   M23 a failed ensure answered 500                        -> T18
+ *   M24 residence_state (null or any value) added to the
+ *       upsert payload, so a sign-in changes the stored state -> P1
  *
  * Nothing here executes the route; syncProfileRouteWiring.test.ts reads its
  * source.
@@ -175,6 +177,26 @@ describe("syncProfileForUser — preconditions and the existing-row read", () =>
     expect(d.upsertProfile).not.toHaveBeenCalled();
     expect(d.log).toHaveBeenCalledWith(
       "[sync-profile] existing-row lookup failed; not writing: code=57014"
+    );
+  });
+});
+
+describe("syncProfileForUser — a sign-in leaves the residence state alone", () => {
+  it("P1 the upsert names exactly the profile columns, never residence_state", async () => {
+    const existing = deps({ first_name: "Stored", last_name: "Name" });
+    await syncProfileForUser(
+      TOKEN_USER,
+      { first_name: "Ana", residence_state: "TX", state: "TX" },
+      existing
+    );
+    expect(Object.keys(writtenPayload(existing)).sort()).toEqual(
+      ["email", "first_name", "id", "last_name", "updated_at"]
+    );
+
+    const first = deps(null);
+    await syncProfileForUser(TOKEN_USER, { residence_state: "TX" }, first);
+    expect(Object.keys(writtenPayload(first)).sort()).toEqual(
+      ["created_at", "email", "first_name", "id", "last_name", "raw_user_meta_data", "updated_at"]
     );
   });
 });

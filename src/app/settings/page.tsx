@@ -45,6 +45,8 @@ import {
   type ReauthStep,
 } from '@/lib/accountReauthClient';
 import { SESSIONS_UI } from '@/lib/accountSessions';
+import { RESIDENCE_UI } from '@/lib/residenceClient';
+import ResidenceStateField from './ResidenceStateField';
 
 interface UserProfile {
   firstName?: string;
@@ -764,6 +766,12 @@ export default function SettingsPage() {
             chevron
             onClick={() => router.push('/settings/household')}
           />
+        </SettingsCard>
+
+        {/* ── WHERE YOU LIVE ── */}
+        <SectionLabel>{RESIDENCE_UI.section}</SectionLabel>
+        <SettingsCard>
+          <ResidenceStateField />
         </SettingsCard>
 
         {/* ── SECURITY ── */}

@@ -35,6 +35,8 @@ import { AuthApiError } from "@supabase/supabase-js";
  *   T20 an engine input built here instead of the adapter's toPackageInput
  *   T21 the input built without each transaction's payment channel, or with a
  *       channel other than the listed value Plaid sent
+ *   T22 the served-state check moved after the connection or catalog read,
+ *       or removed
  * T2, T15 and T19 are in depositAccounts.test.ts; T5, T6 and T7 at the store
  * level in depositAccountsStore.test.ts.
  */
@@ -669,6 +671,21 @@ describe("POST /api/finance/deposit-accounts", () => {
     expect(transactions[0]).toHaveProperty("paymentChannel", null);
 
     expect(consoleLines().join("\n")).not.toMatch(/channel|in store/i);
+  });
+
+  it("T22 answers state_unsupported for a state it does not serve, and reads nothing else", async () => {
+    state.users = [{ id: "user-a", residence_state: "NY" }];
+    const res = await call();
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ success: true, status: "state_unsupported" });
+    expect(res.cache).toBe("private, no-store");
+    expect(state.tableReads).toEqual(["users"]);
+    expect(state.plaidCalls).toBe(0);
+    expect(state.decryptUserIds).toEqual([]);
+    expect(state.engineInputs).toEqual([]);
+    expect(state.writes).toBe(0);
+    expect(res.text).not.toContain("NY");
+    expect(consoleLines().join("\n")).not.toContain("NY");
   });
 
   it("answers disabled, and reads nothing, with the switch off", async () => {

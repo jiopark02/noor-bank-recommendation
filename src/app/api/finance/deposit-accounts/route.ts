@@ -28,6 +28,7 @@ import {
 import {
   AcctOutputUnexpected,
   acctInputErrorCode,
+  isSupportedResidenceState,
   pickDepositAccountsAnswer,
   resolveDepositAccountsEnabled,
   type DepositAccountsResponse,
@@ -80,7 +81,9 @@ function log(level: "info" | "warn" | "error", outcome: string, fields = ""): vo
  *   2. the switch (FINANCE_DEPOSIT_ACCOUNTS_STATE): off answers
  *      `disabled` and reads nothing;
  *   3. Plaid and the token encryption key configured, else 503;
- *   4. the user's residence state: none answers `state_missing`;
+ *   4. the user's residence state: none answers `state_missing`, and one
+ *      the evaluation does not serve (SUPPORTED_RESIDENCE_STATES) answers
+ *      `state_unsupported`; either ends here, before any bank or catalog read;
  *   5. the user's own bank connections: none active answers `no_bank`;
  *   6. the whole catalog;
  *   7. the user's own banks read the way the finance summary reads them, over
@@ -137,6 +140,9 @@ async function evaluateFor(userId: string, timeZone: unknown): Promise<NextRespo
     return answered({ success: true, status: "state_missing" });
   }
   const state = residence.state;
+  if (!isSupportedResidenceState(state)) {
+    return answered({ success: true, status: "state_unsupported" });
+  }
 
   // null means the read failed, never that the user has no banks.
   const allConnections = await getAllPlaidConnections(userId);
