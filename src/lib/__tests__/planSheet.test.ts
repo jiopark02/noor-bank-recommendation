@@ -20,6 +20,7 @@ import {
   COUNTED_ONCE_NOTE,
   GAUGE_DATA_PROBLEM,
   KEPT_BACK_TOTAL_LABEL,
+  MAY_COUNT_TWICE_NOTE,
   NEXT_STEP_NONE,
   NOTHING_OWED,
   OWN_DATA_ONLY,
@@ -289,6 +290,56 @@ describe("an account in both lists", () => {
     const mine = account({ accountId: "chk", name: "Everyday", mask: null, currentCents: CASH });
     const view = nowWithShared(answerOf([mine]), [owner([{ institutionName: "Bank 1", accounts: [{ ...same, mask: null }] }])]);
     expect(figures(view.columns[2]).net.amount).toBe(formatCents(CASH + CASH));
+    expect(figures(view.columns[2]).notes).toEqual([MAY_COUNT_TWICE_NOTE]);
+  });
+
+  // Mutation: the keys to leave out taken from every account of the user,
+  // counted or not, or the counted-once note given when nothing was left out.
+  it("S20: a shared account matching one of the user's accounts that is not counted is still added, with no note", () => {
+    const travel = account({
+      accountId: "trv",
+      name: "Travel",
+      subtype: "savings",
+      mask: "7777",
+      currency: "EUR",
+      currentCents: 90_000,
+    });
+    const usdCopy = sharedAccount({ name: "Travel", subtype: "savings", mask: "7777", currentCents: 40_000 });
+    const view = nowWithShared(answerOf([CHECKING, travel]), [owner([{ institutionName: "Bank 1", accounts: [usdCopy] }])]);
+    const combined = figures(view.columns[2]);
+    expect(combined.net.amount).toBe(formatCents(CASH + 40_000));
+    expect(combined.notes).toEqual([]);
+    // With the user's copy counted (in US dollars), the shared copy is the one left out.
+    const counted = nowWithShared(answerOf([CHECKING, { ...travel, currency: "USD" }]), [
+      owner([{ institutionName: "Bank 1", accounts: [usdCopy] }]),
+    ]);
+    expect(figures(counted.columns[2]).net.amount).toBe(formatCents(CASH + 90_000));
+    expect(figures(counted.columns[2]).notes).toEqual([COUNTED_ONCE_NOTE]);
+    // A shared copy left out that would not have been counted anyway is no reason for the note.
+    const notUsd = nowWithShared(answerOf([CHECKING]), [
+      owner([{ institutionName: "Bank 1", accounts: [{ ...same, currency: "EUR" }, other] }]),
+    ]);
+    expect(figures(notUsd.columns[2]).notes).toEqual([]);
+  });
+
+  // Mutation: the may-count-twice note left out, the total withheld with it,
+  // or the note given when one side counts nothing to match against.
+  it("S21: a counted account on either side with a part missing gives the may-count-twice note and keeps the total", () => {
+    const noMask = account({ accountId: "chk", name: "Everyday", mask: null, currentCents: CASH });
+    const mineSide = nowWithShared(answerOf([noMask]), [owner([{ accounts: [other] }])]);
+    expect(figures(mineSide.columns[2])).toMatchObject({
+      net: { amount: formatCents(CASH + 50_000) },
+      notes: [MAY_COUNT_TWICE_NOTE],
+    });
+    const sharedSide = nowWithShared(answerOf(), [owner([{ accounts: [{ ...other, mask: null }] }])]);
+    expect(figures(sharedSide.columns[2])).toMatchObject({
+      net: { amount: formatCents(CASH + 50_000) },
+      notes: [MAY_COUNT_TWICE_NOTE],
+    });
+    const nothingToMatch = nowWithShared(answerOf([noMask]), [owner([{ accounts: [{ ...other, currency: "EUR" }] }])]);
+    expect(figures(nothingToMatch.columns[2]).notes).toEqual([]);
+    const allKeyed = nowWithShared(answerOf(), [owner([{ accounts: [other] }])]);
+    expect(figures(allKeyed.columns[2]).notes).toEqual([]);
   });
 });
 

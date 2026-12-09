@@ -21,7 +21,11 @@
 //     sum; the user's own column is drawn as it is either way.
 //   - An account in both lists (same bank name, type, subtype, last digits
 //     and name, each present) is counted once in the combined column, with
-//     the user's own figures. This is decided on every answer; nothing is kept.
+//     the user's own figures, when the user's total counts it; a note says so
+//     only when a shared account was left out that way. When a counted
+//     account on either side is missing one of those parts, it cannot be
+//     matched, and a note says the combined figure may count it twice. This
+//     is decided on every answer; nothing is kept.
 //   - The right column ("until the next cycle") draws only amounts the
 //     summary sent (dashboardStatus and keepBreakdown), formatted once;
 //     nothing is projected here. When the figure is held back, the column
@@ -121,6 +125,9 @@ export const COMBINED_SHARED_MISSING = "The shared accounts can't be added up ye
 export const COMBINED_NONE_COUNTED = "No account can be counted yet, so there is no combined figure.";
 export const COUNTED_ONCE_NOTE =
   "An account in both your accounts and the shared ones is counted once, with your figures.";
+/** Under the combined figure when an account could not be matched against the other side. */
+export const MAY_COUNT_TWICE_NOTE =
+  "Some accounts are missing a detail needed to match them, so an account in both lists may be counted twice here.";
 
 export const NEXT_CYCLE_TITLE = "Until your next cycle";
 export const COMING_IN_TITLE = "Coming in";
@@ -327,10 +334,23 @@ function addTotals(a: Total, b: Total): Total {
   };
 }
 
-/** The look-alike keys of the user's own accounts; an account missing a part has none. */
-function ownKeys(accounts: PlanAccount[] | null): string[] {
+/** Whether an account is one the net-worth rules count (planAccountKind). */
+function isCounted(a: PlanAccount): boolean {
+  return "counted" in planAccountKind(a);
+}
+
+/**
+ * The user's own accounts that their total actually counts: none unless a
+ * total was added up, and never one left out for its currency or type.
+ */
+function ownCounted(mine: PlanNetWorth, accounts: PlanAccount[] | null): PlanAccount[] {
+  if (mine.kind !== "total" || accounts === null) return [];
+  return accounts.filter(isCounted);
+}
+
+/** The look-alike keys of `accounts`, each once; an account missing a part has none. */
+function keysOf(accounts: PlanAccount[]): string[] {
   const keys: string[] = [];
-  if (accounts === null) return keys;
   for (let i = 0; i < accounts.length; i++) {
     const key = lookAlikeKey(accounts[i]);
     if (key !== null) pushOnce(keys, key);
@@ -340,15 +360,22 @@ function ownKeys(accounts: PlanAccount[] | null): string[] {
 
 /**
  * The combined figure: the user's total plus the shared total with every
- * shared account the user also holds left out, or why there is none.
+ * shared account the user's total already counts left out, or why there is
+ * none.
  *   shared_not_read - a shared bank was not read; checked first, so this
  *                     reason is given whatever else is missing
  *   mine_missing    - the user's own accounts were not added up
  *   shared_missing  - the shared accounts were not added up
  *   none_counted    - neither side counted any account
+ * On a total:
+ *   countedOnce   - a shared account that would have been counted was left
+ *                   out because the user's total counts the same account
+ *   mayCountTwice - both sides count an account, and a counted account on
+ *                   either side is missing a part of its look-alike key, so
+ *                   it could not be matched; the total is still given
  */
 export type Combined =
-  | { kind: "total"; total: Total; countedOnce: boolean }
+  | { kind: "total"; total: Total; countedOnce: boolean; mayCountTwice: boolean }
   | { kind: "shared_not_read" | "mine_missing" | "shared_missing" | "none_counted" };
 
 export function combinedNetWorth(mine: PlanNetWorth, accounts: PlanAccount[] | null, owners: SharedOwner[]): Combined {
@@ -356,19 +383,28 @@ export function combinedNetWorth(mine: PlanNetWorth, accounts: PlanAccount[] | n
   if (mine.kind !== "total" && mine.kind !== "empty") return { kind: "mine_missing" };
   const sharedAll = sharedNetWorth(owners);
   if (sharedAll.kind !== "total" && sharedAll.kind !== "empty") return { kind: "shared_missing" };
-  const keys = ownKeys(accounts);
+  const mineCounted = ownCounted(mine, accounts);
+  const keys = keysOf(mineCounted);
   const rest = sharedNetWorth(owners, keys);
   // rest holds a subset of sharedAll's accounts, so it is total or empty too.
   if (rest.kind !== "total" && rest.kind !== "empty") return { kind: "shared_missing" };
   if (mine.kind === "empty" && sharedAll.kind === "empty") return { kind: "none_counted" };
-  const countedOnce = sharedPlanAccounts(owners).some((s) => {
-    const key = lookAlikeKey(s.account);
+  const sharedCounted = sharedPlanAccounts(owners)
+    .map((s) => s.account)
+    .filter(isCounted);
+  const skipped = sharedCounted.filter((a) => {
+    const key = lookAlikeKey(a);
     return key !== null && keys.indexOf(key) >= 0;
   });
+  const sharedKept = sharedCounted.filter((a) => skipped.indexOf(a) < 0);
+  const unmatchable = (list: PlanAccount[]) => list.some((a) => lookAlikeKey(a) === null);
+  const mayCountTwice =
+    mineCounted.length > 0 && sharedKept.length > 0 && (unmatchable(mineCounted) || unmatchable(sharedKept));
   return {
     kind: "total",
     total: addTotals(mine.kind === "total" ? mine : ZERO, rest.kind === "total" ? rest : ZERO),
-    countedOnce,
+    countedOnce: skipped.length > 0,
+    mayCountTwice,
   };
 }
 
@@ -480,7 +516,10 @@ const COMBINED_LINE: Record<Exclude<Combined["kind"], "total">, string> = {
 
 function combinedColumn(combined: Combined): WorthColumn {
   if (combined.kind === "total") {
-    return figuresColumn(COLUMN_COMBINED, combined.total, combined.countedOnce ? [COUNTED_ONCE_NOTE] : []);
+    const notes: string[] = [];
+    if (combined.countedOnce) notes.push(COUNTED_ONCE_NOTE);
+    if (combined.mayCountTwice) notes.push(MAY_COUNT_TWICE_NOTE);
+    return figuresColumn(COLUMN_COMBINED, combined.total, notes);
   }
   return { kind: "lines", title: COLUMN_COMBINED, lines: [COMBINED_LINE[combined.kind]], notes: [] };
 }
