@@ -213,7 +213,7 @@ export type PlanNetWorth =
 const OWNED_TYPES = ["depository", "investment", "brokerage"];
 const OWED_TYPES = ["credit", "loan"];
 /** Types whose balance has no meaning below zero here: no total is drawn then. */
-const NEVER_BELOW_ZERO_TYPES = ["loan", "investment", "brokerage"];
+export const NEVER_BELOW_ZERO_TYPES: readonly string[] = ["loan", "investment", "brokerage"];
 
 function isCountedType(type: string): boolean {
   return OWNED_TYPES.indexOf(type) >= 0 || OWED_TYPES.indexOf(type) >= 0;
@@ -255,7 +255,7 @@ function nonEmpty(value: string | null): value is string {
  * one present. The engine matches copies on the same parts, so every copy it
  * counts once has the same key here. null when any part is missing.
  */
-function lookAlikeKey(a: PlanAccount): string | null {
+export function lookAlikeKey(a: PlanAccount): string | null {
   const parts = [a.institutionName, a.type, a.subtype, a.mask, a.name];
   for (let i = 0; i < parts.length; i++) {
     if (!nonEmpty(parts[i])) return null;
