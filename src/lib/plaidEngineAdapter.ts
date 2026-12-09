@@ -10,7 +10,9 @@
 // owner's id and only that owner's rows. The chat's read of the engine's
 // figures (also plaidChatState.ts) makes the summary route's full read, under
 // a log origin of its own, and runs the engine through
-// runCashFlowEngineForChat.
+// runCashFlowEngineForChat. The deposit account evaluation route makes the
+// summary route's full read too, under a log origin of its own, and hands the
+// engine input built here (toPackageInput) to the deposit account evaluator.
 //
 // Server only: it decrypts stored access tokens and calls Plaid. Client code may
 // import its TYPES (`import type`), never its values; a source probe in the test
@@ -364,7 +366,7 @@ export interface BankReadRequest {
 export interface BankReadOptions {
   itemStatus?: boolean;
   signal?: AbortSignal;
-  logOrigin?: "chat" | "chat-shared" | "household-shared" | "chat-aggregates";
+  logOrigin?: "chat" | "chat-shared" | "household-shared" | "chat-aggregates" | "deposit-accounts";
 }
 
 function originSuffix(opts: BankReadOptions): string {

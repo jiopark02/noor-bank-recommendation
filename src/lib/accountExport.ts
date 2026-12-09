@@ -75,7 +75,7 @@ export const EXPORT_SECTIONS: readonly ExportSection[] = [
   {
     key: "users",
     table: "users",
-    columns: "id, email, first_name, last_name, raw_user_meta_data, created_at, updated_at, status",
+    columns: "id, email, first_name, last_name, raw_user_meta_data, created_at, updated_at, status, residence_state",
     filterColumn: "id",
     orderColumn: "id",
     orderKeyType: "uuid",
