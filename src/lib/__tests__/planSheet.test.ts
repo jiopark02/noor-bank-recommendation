@@ -32,6 +32,7 @@ import {
   NEXT_CYCLE_NOT_READ,
   NEXT_CYCLE_TITLE,
   NEXT_STEP_NONE,
+  NEXT_STEP_NOT_READ,
   NEXT_STEP_TITLE,
   NOTHING_OWED,
   NOW_TITLE,
@@ -499,7 +500,7 @@ describe("the right column", () => {
       goingOut: { kind: "line", line: NEXT_CYCLE_NOT_READ },
       leftOver: { kind: "line", line: NEXT_CYCLE_NOT_READ },
     });
-    expect(sheet.nextStep).toEqual({ kind: "none", line: NEXT_STEP_NONE });
+    expect(sheet.nextStep).toEqual({ kind: "none", line: NEXT_STEP_NOT_READ });
   });
 
   // Mutation: a cell titled with the column's own title, so the same words
@@ -575,7 +576,8 @@ describe("the next step", () => {
           const where = `${JSON.stringify(next)} / ${sName} / ${cName}`;
           if (expected.length === 0) {
             without++;
-            expect(step, where).toEqual({ kind: "none", line: NEXT_STEP_NONE });
+            const unread = answer.response.summary === null || answer.nextAction === null;
+            expect(step, where).toEqual({ kind: "none", line: unread ? NEXT_STEP_NOT_READ : NEXT_STEP_NONE });
           } else {
             withLinks++;
             expect(step, where).toEqual({ kind: "links", links: expected });
@@ -585,6 +587,29 @@ describe("the next step", () => {
     }
     expect(withLinks).toBeGreaterThan(0);
     expect(without).toBeGreaterThan(0);
+  });
+
+  // Mutation: one sentence for both cases, the unread sentence given when a
+  // next step was read (or the other way round), or a sentence saying there
+  // is nothing to do.
+  it("S25: with no link, an unread next step and a read one have different sentences, neither saying nothing is to be done", () => {
+    expect(NEXT_STEP_NONE).not.toBe(NEXT_STEP_NOT_READ);
+    for (const line of [NEXT_STEP_NONE, NEXT_STEP_NOT_READ]) {
+      expect(line).not.toMatch(/nothing|no need|all set|all good|on track|you're fine/i);
+    }
+    // Short with no move to link: the cells show the shortfall; the step
+    // sentence must not contradict it.
+    const short = summary({ amountCents: -4_000 });
+    expect(planNextStep(answerOf([CHECKING], short, { reason: "nothing_to_do", pick: null }), "UTC", NOW)).toEqual({
+      kind: "none",
+      line: NEXT_STEP_NONE,
+    });
+    expect(planNextStep(answerOf([CHECKING], short, null), "UTC", NOW)).toEqual({ kind: "none", line: NEXT_STEP_NOT_READ });
+    expect(planNextStep(answerOf([CHECKING], null), "UTC", NOW)).toEqual({ kind: "none", line: NEXT_STEP_NOT_READ });
+    expect(planNextStep(answerOf([CHECKING], summary(), { reason: "nothing_to_do", pick: null }), "UTC", NOW)).toEqual({
+      kind: "none",
+      line: NEXT_STEP_NONE,
+    });
   });
 
   // Mutation: the reconnect read from the engine's fix_connection pick

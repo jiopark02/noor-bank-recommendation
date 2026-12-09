@@ -35,8 +35,10 @@
 //     cell of both columns keeps its frame and says why.
 //   - The next step is what the dashboard draws as links for the same answer
 //     (dashboardMoney): the status card's action and Reconnect. When the
-//     dashboard draws none, the cell says so in a sentence that asks for
-//     nothing. The engine's pick is never put into words here.
+//     dashboard draws none, the cell says either that no step is linked or,
+//     with no summary or no readable next step, that none could be read;
+//     neither says there is nothing to do. The engine's pick is never put
+//     into words here.
 //   - The bottom row is the engine's own ratios and cushion, in the plan
 //     screen's rounding (percentOf, one decimal of months). A loan-payment
 //     share of 0% or below is a sentence, not a figure, and a missing ratio
@@ -147,8 +149,18 @@ export const SHORTFALL_NOT_BROKEN_DOWN =
 export const PARTS_NOT_SENT = "The parts of this figure weren't sent, so they aren't listed.";
 export const KEPT_BACK_TOTAL_LABEL = "Kept back in total";
 
-/** The next-step cell when the dashboard draws no link for the same answer. */
-export const NEXT_STEP_NONE = "Nothing to act on here right now.";
+/**
+ * The next-step cell when the dashboard draws no link and the engine's next
+ * step was read. It says only that no step is linked, never that there is
+ * nothing to do: the cells beside it may show a shortfall.
+ */
+export const NEXT_STEP_NONE = "No step is linked here for these figures.";
+/**
+ * The next-step cell when the dashboard draws no link and there is no next
+ * step to read: the answer carried no summary, or its next step could not be
+ * read.
+ */
+export const NEXT_STEP_NOT_READ = "We couldn't read a next step from your banks just now.";
 
 export const SAVINGS_RATE_TITLE = "Savings rate";
 export const CUSHION_TITLE = "Cushion";
@@ -618,8 +630,9 @@ export function scopeChoice(shared: SharedLoad): ScopeChoice {
  *           the status card's action (a shortfall's move, or a move into
  *           savings beside a free-to-spend figure), then Reconnect while a
  *           bank needs signing in again
- *   none  - the dashboard draws no link for this answer: `line`, which asks
- *           for nothing
+ *   none  - the dashboard draws no link for this answer: `line`,
+ *           NEXT_STEP_NOT_READ when the answer carried no summary or no
+ *           readable next step, NEXT_STEP_NONE otherwise
  */
 export type NextStep = { kind: "links"; links: DashboardLink[] } | { kind: "none"; line: string };
 
@@ -700,7 +713,9 @@ export function planNextStep(answer: LoadedPlanAnswer, timeZone: string | null, 
   if ((money.kind === "ready" || money.kind === "unavailable") && money.reconnect !== null) {
     links.push(money.reconnect);
   }
-  return links.length > 0 ? { kind: "links", links } : { kind: "none", line: NEXT_STEP_NONE };
+  if (links.length > 0) return { kind: "links", links };
+  const unread = answer.response.summary === null || answer.nextAction === null;
+  return { kind: "none", line: unread ? NEXT_STEP_NOT_READ : NEXT_STEP_NONE };
 }
 
 export function nextCycle(response: ScreenSummaryResponse, next: ScreenNextAction | null): NextCycle {
