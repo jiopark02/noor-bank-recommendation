@@ -239,7 +239,8 @@ function GaugeCell({ gauge }: { gauge: Gauge }) {
  */
 export default function PlanContent() {
   const { state, retry } = usePlanSummary();
-  const shared = usePlanSharedAccounts();
+  // The shared accounts are read only while the summary answer is loaded.
+  const shared = usePlanSharedAccounts(state.kind === "loaded");
   const [scope, setScope] = useState<PlanScope>("mine");
 
   if (state.kind === "loading") {

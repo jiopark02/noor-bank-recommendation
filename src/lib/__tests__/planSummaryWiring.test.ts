@@ -39,8 +39,9 @@ const SHEET = read("../../app/plan/planSheet.ts");
 const PAGE = read("../../app/plan/page.tsx");
 
 describe("the plan screen's summary read", () => {
-  // Mutation: another route is fetched from the hook or the screen.
-  it("W1: the hook makes one request, to the summary route, and the screen makes none", () => {
+  // Mutation: another route is fetched from the hook or the screen, or a
+  // request made other than through the summary hook and the shared loader.
+  it("W1: the screen's requests are the summary hook's one request and the shared loader's read; no plan file fetches", () => {
     expect(count(HOOK, "fetch(")).toBe(1);
     expect(HOOK).toMatch(/fetch\("\/api\/finance\/summary", \{\s*method: "POST",/);
     for (const [name, source] of [
@@ -55,15 +56,28 @@ describe("the plan screen's summary read", () => {
   });
 
   // Mutation: the shared accounts read through anything but the dashboard
-  // list's loader, with another session read, more than once, or without
-  // dropping an answer that arrives after the screen has gone.
-  it("W12: the shared accounts are read once, through the shared loader, on the plan's session read", () => {
+  // list's loader, with another session read, more than once per load, or
+  // without dropping an answer that arrives after the screen has gone.
+  it("W12: the shared accounts are read through the shared loader, on the plan's session read, once per active run", () => {
     expect(count(SHARED_HOOK, "loadSharedAccounts(")).toBe(1);
     expect(SHARED_HOOK).toContain('loadSharedAccounts(() => readSession(undefined, "plan-mount"), browserHouseholdHttp)');
     expect(SHARED_HOOK).not.toMatch(/getSessionSafe|getSupabaseBearerHeaders|signOut|runSignOut/);
     expect(SHARED_HOOK).toMatch(/if \(!cancelled\) setShared\(/);
     expect(SHARED_HOOK).toMatch(/return \(\) => \{\s*cancelled = true;\s*\};/);
-    expect(count(CONTENT, "usePlanSharedAccounts()")).toBe(1);
+  });
+
+  // Mutation: the shared read started while the summary is loading, failed
+  // or answered no bank; its effect not keyed on that, so a retry does not
+  // read again; or an earlier answer kept while inactive.
+  it("W14: the shared read runs only while the summary answer is loaded, again after each retry", () => {
+    expect(count(CONTENT, "usePlanSharedAccounts(")).toBe(1);
+    expect(CONTENT).toContain('usePlanSharedAccounts(state.kind === "loaded")');
+    const effect = slice(SHARED_HOOK, "useEffect(() => {", "}, [active]);");
+    const gate = effect.indexOf('if (!active) {\n      setShared({ kind: "loading" });\n      return;\n    }');
+    expect(gate).toBeGreaterThan(-1);
+    expect(effect.indexOf("loadSharedAccounts(")).toBeGreaterThan(gate);
+    // The retry passes through loading, which turns the read off and on again.
+    expect(HOOK).toMatch(/const retry = useCallback\(\(\) => \{\s*setState\(\{ kind: "loading" \}\);\s*load\(\);/);
   });
 
   // Mutation: the second scope drawn without the choice offering it, or the
