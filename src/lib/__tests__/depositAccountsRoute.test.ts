@@ -33,6 +33,8 @@ import { AuthApiError } from "@supabase/supabase-js";
  *   T17 the Plaid configuration check removed
  *   T18 the no-store header set on some answers only
  *   T20 an engine input built here instead of the adapter's toPackageInput
+ *   T21 the input built without each transaction's payment channel, or with a
+ *       channel other than the listed value Plaid sent
  * T2, T15 and T19 are in depositAccounts.test.ts; T5, T6 and T7 at the store
  * level in depositAccountsStore.test.ts.
  */
@@ -632,6 +634,41 @@ describe("POST /api/finance/deposit-accounts", () => {
     expect(input.schemaVersion).toBe(1);
     expect(input.residence).toEqual({ state: "CA" });
     expect(input.catalog.map((r: Row) => r.productId)).toEqual(["p-cd", "p-draft", "p-verified"]);
+  });
+
+  it("T21 gives the evaluator each transaction's payment channel: a listed value as Plaid sent it, null when Plaid sent none; and logs none", async () => {
+    // For this test only, Plaid's transaction answer carries a listed channel:
+    // the shared fake's answer, each transaction with payment_channel added.
+    // The shared fake itself is unchanged, so no other test's input changes.
+    const { plaidClient } = (await import("@/lib/plaid")) as unknown as {
+      plaidClient: { transactionsGet: (req: unknown) => Promise<{ data: { transactions: Row[] } & Row }> };
+    };
+    const original = plaidClient.transactionsGet;
+    const withChannel = vi.spyOn(plaidClient, "transactionsGet").mockImplementation(async (req) => {
+      const res = await original.call(plaidClient, req);
+      return {
+        data: {
+          ...res.data,
+          transactions: res.data.transactions.map((t) => ({ ...t, payment_channel: "in store" })),
+        },
+      };
+    });
+    let res = await call();
+    expect(res.json.status).toBe("evaluated");
+    expect(withChannel).toHaveBeenCalled();
+    let transactions = state.engineInputs[0].cf.transactions as Row[];
+    expect(transactions.map((t) => [t.transactionId, t.paymentChannel])).toEqual([["pay-1", "in store"]]);
+
+    // Plaid's answer as the shared fake sends it: no payment_channel at all.
+    withChannel.mockRestore();
+    res = await call();
+    expect(res.json.status).toBe("evaluated");
+    expect(state.engineInputs).toHaveLength(2);
+    transactions = state.engineInputs[1].cf.transactions as Row[];
+    expect(transactions.map((t) => [t.transactionId, t.paymentChannel])).toEqual([["pay-1", null]]);
+    expect(transactions[0]).toHaveProperty("paymentChannel", null);
+
+    expect(consoleLines().join("\n")).not.toMatch(/channel|in store/i);
   });
 
   it("answers disabled, and reads nothing, with the switch off", async () => {
