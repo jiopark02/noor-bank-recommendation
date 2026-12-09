@@ -19,7 +19,13 @@ import {
  * Mutations that turn this file red:
  *   - the short amount taken from safe-to-spend while the engine picked a
  *     shortfall in checking, or from the pick when it did not  -> T2
- *   - an action row given to the free state                     -> T3
+ *   - an action row given to the free state for a pick that is
+ *     not a move into savings                                   -> T3
+ *   - a move into savings given to the short state              -> T2
+ *   - a move into savings left off the free state, drawn with
+ *     no amount or 0, drawn above the free-to-spend amount,
+ *     left off when equal to it, or worded with an account or
+ *     as the app moving the money                               -> T6
  *   - an amount, or the first person, in a held-back sentence    -> T4
  *   - an amount the card draws that is not one the summary sent,
  *     formatted once (a sum, a difference, the safety floor
@@ -157,8 +163,8 @@ describe("T3: free, with no action row", () => {
     });
   });
 
-  it("every pick that is not a shortfall in checking leaves the free state without an action", () => {
-    for (const kind of ["pay_card", "move_to_emergency", "review_recurring", "safe_spend", "fix_connection"] as const) {
+  it("every pick that is not a shortfall in checking or a move into savings leaves the free state without an action", () => {
+    for (const kind of ["pay_card", "review_recurring", "safe_spend", "fix_connection"] as const) {
       const status = dashboardStatus(READY, computed(), picked(kind));
       expect(status.kind, kind).toBe("free");
       expect(status, kind).not.toHaveProperty("action");
@@ -186,6 +192,52 @@ describe("T3: free, with no action row", () => {
   it("no sentence promises safety", () => {
     const status = dashboardStatus(READY, computed(), null);
     expect(JSON.stringify(status)).not.toMatch(/\bsafe(?:ly)?\b|guarantee|\bnever\b/i);
+  });
+});
+
+describe("T6: free, with the engine's move into savings as its action", () => {
+  it("move_to_emergency with an amount: the free line stays, and the move is the link row", () => {
+    const breakdown = keepBreakdown(computed(), picked("move_to_emergency"));
+    expect(dashboardStatus(READY, computed(), picked("move_to_emergency"))).toEqual({
+      kind: "free",
+      line: "$735.00 free to spend through Nov 30",
+      action: { href: "/money", label: `Move ${formatCents(PICKED_CENTS)} to savings` },
+      breakdown,
+    });
+    expect(formatCents(PICKED_CENTS)).toBe("$123.45");
+  });
+
+  it("move_to_emergency with no amount, or 0, gives no action at all", () => {
+    for (const amount of [null, 0]) {
+      const status = dashboardStatus(READY, computed(), picked("move_to_emergency", amount));
+      expect(status.kind, String(amount)).toBe("free");
+      expect(status, String(amount)).not.toHaveProperty("action");
+    }
+  });
+
+  it("a move above the free-to-spend amount gives no action at all", () => {
+    const status = dashboardStatus(READY, computed(), picked("move_to_emergency", SAFE_TO_SPEND_CENTS + 1));
+    expect(status.kind).toBe("free");
+    expect(status).not.toHaveProperty("action");
+  });
+
+  it("a move equal to the free-to-spend amount is still the link row", () => {
+    expect(dashboardStatus(READY, computed(), picked("move_to_emergency", SAFE_TO_SPEND_CENTS))).toMatchObject({
+      kind: "free",
+      line: "$735.00 free to spend through Nov 30",
+      action: { href: "/money", label: "Move $735.00 to savings" },
+    });
+  });
+
+  it("the move's words name no account and do not say the app moves the money", () => {
+    const status = dashboardStatus(READY, computed(), picked("move_to_emergency"));
+    const label = status.kind === "free" ? status.action?.label : undefined;
+    expect(label).toBe("Move $123.45 to savings");
+    expect(label).not.toMatch(
+      /\bauto\w*|\bwe\b|\bwe'll\b|\bus\b|\bour\b|\bNoor\b|for you|\bschedul\w*|\bmoving\b|\bmoved\b|\btransfer\w*/i
+    );
+    // Nothing account-shaped: no institution name, account id or mask.
+    expect(label).not.toMatch(/Bank|Chase|account|item-|\*\*|\d{4}\b(?!\.)/i);
   });
 });
 
