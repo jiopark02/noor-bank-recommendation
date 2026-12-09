@@ -23,8 +23,9 @@ import {
  *     not a move into savings                                   -> T3
  *   - a move into savings given to the short state              -> T2
  *   - a move into savings left off the free state, drawn with
- *     no amount or 0, or worded with an account or as the app
- *     moving the money                                          -> T6
+ *     no amount or 0, drawn above the free-to-spend amount,
+ *     left off when equal to it, or worded with an account or
+ *     as the app moving the money                               -> T6
  *   - an amount, or the first person, in a held-back sentence    -> T4
  *   - an amount the card draws that is not one the summary sent,
  *     formatted once (a sum, a difference, the safety floor
@@ -212,6 +213,20 @@ describe("T6: free, with the engine's move into savings as its action", () => {
       expect(status.kind, String(amount)).toBe("free");
       expect(status, String(amount)).not.toHaveProperty("action");
     }
+  });
+
+  it("a move above the free-to-spend amount gives no action at all", () => {
+    const status = dashboardStatus(READY, computed(), picked("move_to_emergency", SAFE_TO_SPEND_CENTS + 1));
+    expect(status.kind).toBe("free");
+    expect(status).not.toHaveProperty("action");
+  });
+
+  it("a move equal to the free-to-spend amount is still the link row", () => {
+    expect(dashboardStatus(READY, computed(), picked("move_to_emergency", SAFE_TO_SPEND_CENTS))).toMatchObject({
+      kind: "free",
+      line: "$735.00 free to spend through Nov 30",
+      action: { href: "/money", label: "Move $735.00 to savings" },
+    });
   });
 
   it("the move's words name no account and do not say the app moves the money", () => {

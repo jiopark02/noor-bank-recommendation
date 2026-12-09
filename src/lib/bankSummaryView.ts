@@ -1557,7 +1557,8 @@ function shortfallPick(
 
 /**
  * The amount of the engine's pick when it is a move into savings
- * (move_to_emergency) with an amount above zero, or null.
+ * (move_to_emergency) with an amount above zero, or null. Whether the card
+ * draws it also depends on the free-to-spend amount (dashboardStatus).
  */
 function savingsMoveCents(next: ScreenNextAction | null): number | null {
   const pick = next === null ? null : next.pick;
@@ -1618,8 +1619,9 @@ export function keepBreakdown(
  *   short     - draw a status dot and `line`; `action`, when not null, is a
  *               link row under it to where the move can be made
  *   free      - draw a status dot and `line`; `action`, present only when the
- *               engine picked a move into savings, is a link row under it
- *               to where the user can make that move themselves
+ *               engine picked a move into savings whose amount is above zero
+ *               and not above the free-to-spend amount, is a link row under
+ *               it to where the user can make that move themselves
  *   held_back - draw a grey dot and `line`, which names no amount
  * `breakdown`, when not null, is what the status line opens to (keepBreakdown).
  */
@@ -1638,8 +1640,11 @@ export type DashboardStatus =
  *      card; the safe-to-spend amount is not drawn beside it.
  *   3. Otherwise the safe-to-spend amount: 0 or more is free to spend, below
  *      0 is short by its absolute value, with no action. Free to spend
- *      carries the engine's move into savings (move_to_emergency) with an
- *      amount above zero as its action; short by never does.
+ *      carries the engine's move into savings (move_to_emergency) as its
+ *      action when the move's amount is above zero and not above the
+ *      free-to-spend amount; a larger move would contradict the line above
+ *      it, so it is left out, never cut down to fit. Short by never carries
+ *      it.
  * The engine picks a shortfall only when it computed the figure, so rule 1
  * never hides a shortfall the figure would have shown.
  *
@@ -1683,7 +1688,9 @@ export function dashboardStatus(
   const word = s.horizon.rule === "next_income_date" ? "until" : "through";
   const line = `${formatCents(s.amountCents)} free to spend ${word} ${day}`;
   const toSavings = savingsMoveCents(next);
-  if (toSavings === null) return { kind: "free", line, breakdown };
+  // Compared only: the two amounts come from different parts of the
+  // engine's answer, and the card draws neither changed.
+  if (toSavings === null || toSavings > s.amountCents) return { kind: "free", line, breakdown };
   return {
     kind: "free",
     line,
