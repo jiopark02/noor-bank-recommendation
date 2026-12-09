@@ -69,6 +69,10 @@ const ROUTES: Record<string, Row> = {
     kind: "gate",
     reason: "the money figures",
   },
+  "app/api/finance/deposit-accounts/route.ts": {
+    kind: "gate",
+    reason: "the deposit account evaluation",
+  },
   "app/api/plaid/create-link-token/route.ts": {
     kind: "gate",
     reason: "starting a new bank connection",

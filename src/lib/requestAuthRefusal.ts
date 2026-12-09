@@ -34,6 +34,7 @@ export type AuthRefusalRoute =
   | "plaid-connections"
   | "account-delete"
   | "finance-summary"
+  | "finance-deposit-accounts"
   | "plaid-disconnect"
   | "plaid-relink"
   | "plaid-exchange-token"
