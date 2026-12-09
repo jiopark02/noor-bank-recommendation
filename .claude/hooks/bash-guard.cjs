@@ -25,11 +25,14 @@
 //   - commits when git is not found on PATH (absolute entries only)
 //   - runs git in another directory with the global option -C (as its own
 //     word or with the path attached), also after other global options that
-//     are flags, carry their value after "=", or are listed in
-//     GIT_GLOBAL_WITH_VALUE, whose separate value the guard skips; -C after
-//     the subcommand (git log -C, git commit -C HEAD) is that subcommand's
-//     own option and passes. A rule that reads the command alone answers
-//     first; the -C block comes before the guard runs any git
+//     are listed in GIT_GLOBAL_FLAGS, carry their value after "=", or are
+//     listed in GIT_GLOBAL_WITH_VALUE, whose separate value the guard skips;
+//     -C after the subcommand (git log -C, git commit -C HEAD) is that
+//     subcommand's own option and passes. A rule that reads the command alone
+//     answers first; the -C block comes before the guard runs any git
+//   - runs git with any other option before the subcommand (one in neither
+//     list and without "="), since a separate value it takes would be read
+//     as the subcommand and hide the rest of the command from every git rule
 //   - force-pushes (--force, -f, --force-with-lease, +refspec)
 //   - edits in place with sed (-i / --in-place), which rewrites CRLF files
 // Anything else exits 0 with no output, so the normal permission flow applies.
@@ -49,9 +52,10 @@
 //     a shell keyword such as if / then / while, !, an uppercase GIT, a
 //     wrapper outside env / command / exec / time / nohup (timeout 5 git ...),
 //     or a backtick substitution, which is not analysed as $( ) is
-//   - a global option that takes a separate value and is not in
-//     GIT_GLOBAL_WITH_VALUE (git --shallow-file <file> ...): its value is read
-//     as the subcommand, so every git rule misses the rest of the command
+//   - a global option the lists describe wrongly: one in GIT_GLOBAL_FLAGS or
+//     spelled with "=" that git would still read with a separate value, or
+//     one in GIT_GLOBAL_WITH_VALUE that git reads without one; the lists
+//     follow the git(1) options of the git release they were checked against
 //   - a cd earlier on the line: the core.hooksPath and hook-file reads use
 //     the hook cwd (a commit with the user's own git -C is blocked before
 //     them; the guard passes that directory to the git it runs as -C)
@@ -113,6 +117,8 @@ const MESSAGES = {
     "bash-guard: commit -F / --file names a UNC or device path, which the guard does not open; write the message to a local file and pass that.",
   gitDashC:
     "bash-guard: git -C <dir> is blocked; run the git command from the current directory without -C.",
+  gitUnknownGlobal:
+    "bash-guard: a git global option the guard does not know (before the subcommand) is blocked, since a value it takes could hide the subcommand; drop the option or ask the operator.",
   push: "bash-guard: force push is blocked; push without force or ask the operator.",
   sed: "bash-guard: sed -i rewrites line endings on this CRLF tree; use the Edit tool or perl -i and check the CR count.",
 };
@@ -467,7 +473,30 @@ function parseArgs(args, valueLetters, longWithValue, attachedOnly = [], abbrevi
   return { longs, shortLetters, operands, values };
 }
 
-const GIT_GLOBAL_WITH_VALUE = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--attr-source"];
+// Global options git reads before the subcommand. Those that take a separate
+// value (the next word) are in GIT_GLOBAL_WITH_VALUE; those that take none
+// are in GIT_GLOBAL_FLAGS (--exec-path takes its value only after "=").
+// Anything else in that position is blocked: an option the guard does not
+// know may take a separate value, which would then be read as the subcommand
+// and hide the rest of the command from every git rule.
+const GIT_GLOBAL_WITH_VALUE = [
+  "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file",
+];
+const GIT_GLOBAL_FLAGS = [
+  "-v", "--version", "-h", "--help", "-p", "--paginate", "-P", "--no-pager",
+  "--exec-path", "--html-path", "--man-path", "--info-path",
+  "--bare", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice",
+  "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
+];
+
+// True for a global option the guard can step over without reading a value
+// from the next word: a known flag, a long option with its value after "=",
+// or -C with the path attached.
+function isSingleWordGlobalOption(a) {
+  if (GIT_GLOBAL_FLAGS.includes(a)) return true;
+  if (a.startsWith("--") && a.indexOf("=") > 2) return true;
+  return a.startsWith("-C") && a.length > 2;
+}
 
 // Git accepts any unambiguous prefix of a long option, so --al is --all and
 // --upd is --update. A long option counts as one of the given names when it
@@ -746,8 +775,10 @@ function checkCommand(cmd, cwd, depth) {
           repoDir = path.resolve(repoDir, v);
         }
         k += 2;
-      } else {
+      } else if (isSingleWordGlobalOption(a)) {
         k += 1;
+      } else {
+        return MESSAGES.gitUnknownGlobal;
       }
     }
     const sub = args[k];

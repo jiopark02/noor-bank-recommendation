@@ -868,3 +868,90 @@ describe("bash-guard: git -C in global-option position is blocked", () => {
     }
   });
 });
+
+describe("bash-guard: git global options before the subcommand", () => {
+  let hooked: string;
+  beforeAll(() => {
+    hooked = makeRepo(".githooks");
+  });
+  afterAll(() => {
+    fs.rmSync(hooked, { recursive: true, force: true });
+  });
+
+  // --shallow-file takes a separate value, which is skipped, so the rules of
+  // the real subcommand still answer.
+  const ruleAfterValue: Array<[string, string]> = [
+    ["git --shallow-file x push --force", "force push"],
+    ["git --shallow-file x -C . status", "git -C <dir> is blocked"],
+    ["git --shallow-file x commit -a -m y", "commit -a"],
+    ["git --shallow-file x add -A", "whole-tree staging"],
+    ["git --namespace ns push --force", "force push"],
+    // --exec-path takes its value only after "=", so the next word is the subcommand.
+    ["git --exec-path push --force", "force push"],
+  ];
+  for (const [command, reason] of ruleAfterValue) {
+    it(`blocks with the subcommand's own rule: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain(reason);
+    });
+  }
+
+  const unknown = [
+    "git --frobnicate x push --force",
+    "git --frobnicate status",
+    "git --super-prefix sub/ status",
+    "git --no-pag log",
+    "git -x status",
+    "git -pP log",
+    "git -ccore.autocrlf=false status",
+    "git -- status",
+    "git --no-pager --frobnicate x commit -m y",
+  ];
+  for (const command of unknown) {
+    it(`blocks an option the guard does not know: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain("global option the guard does not know");
+    });
+  }
+
+  const passed = [
+    "git --version",
+    "git -v",
+    "git --help",
+    "git -h",
+    "git --no-pager log",
+    "git -P log",
+    "git -p log",
+    "git --paginate log",
+    "git --git-dir=.git status",
+    "git --work-tree=. status",
+    "git --exec-path",
+    "git --exec-path=/x status",
+    "git --html-path",
+    "git --list-cmds=main",
+    "git --shallow-file x status",
+    "git --shallow-file x push origin main",
+    "git --attr-source HEAD status",
+    "git --attr-source=HEAD status",
+    "git --namespace ns log",
+    "git --bare status",
+    "git --no-replace-objects log",
+    "git --no-lazy-fetch status",
+    "git --no-optional-locks status",
+    "git --no-advice status",
+    "git --literal-pathspecs status",
+    "git --glob-pathspecs status",
+    "git --noglob-pathspecs status",
+    "git --icase-pathspecs status",
+    "git -c core.autocrlf=false --no-pager log",
+  ];
+  for (const command of passed) {
+    it(`passes: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+    });
+  }
+});
