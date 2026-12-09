@@ -40,6 +40,7 @@ export type AuthRefusalRoute =
   | "plaid-exchange-token"
   | "plaid-create-link-token"
   | "account-export"
+  | "account-residence"
   | "auth-sync-profile";
 
 /**

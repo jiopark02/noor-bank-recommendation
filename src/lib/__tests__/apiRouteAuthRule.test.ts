@@ -93,6 +93,10 @@ const ROUTES: Record<string, Row> = {
     kind: "gate",
     reason: "the account data export",
   },
+  "app/api/account/residence/route.ts": {
+    kind: "gate",
+    reason: "the user's residence state, read and written",
+  },
   "app/api/auth/sync-profile/route.ts": {
     kind: "gate",
     reason: "the profile row written after sign-in",
