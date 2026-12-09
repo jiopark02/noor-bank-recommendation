@@ -6,7 +6,7 @@ import {
   BANK_SCREEN_FETCH_TIMEOUT_MS,
   withFetchTimeout,
 } from "@/lib/screenFetchTimeout";
-import { planSummaryAnswer, type PlanSummaryAnswer } from "@/lib/planView";
+import { planSheetAnswer, type PlanSheetAnswer } from "@/app/plan/planSheet";
 
 /**
  *   loading - no answer yet
@@ -18,7 +18,7 @@ export type PlanSummaryState =
   | { kind: "loading" }
   | { kind: "none" }
   | { kind: "failed" }
-  | (Extract<PlanSummaryAnswer, { kind: "loaded" }> & { timeZone: string | null });
+  | (Extract<PlanSheetAnswer, { kind: "loaded" }> & { timeZone: string | null });
 
 /**
  * The plan screen's one read of the finance summary, for the signed-in user
@@ -51,7 +51,7 @@ export function usePlanSummary(): { state: PlanSummaryState; retry: () => void }
             signal,
           });
           const body: unknown = await response.json().catch(() => null);
-          return planSummaryAnswer(response.ok, body);
+          return planSheetAnswer(response.ok, body);
         }
       );
       next = answer.kind === "loaded" ? { ...answer, timeZone } : answer;

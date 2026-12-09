@@ -95,7 +95,7 @@ export default function PlanPage() {
   return (
     <div className="min-h-screen bg-white">
       <Header />
-      <main className="max-w-2xl mx-auto px-[22px] py-8">
+      <main className="max-w-6xl mx-auto px-[22px] py-8">
         <h1 className="font-display text-[30px] text-ui-ink">Plan</h1>
         <PlanContent />
       </main>

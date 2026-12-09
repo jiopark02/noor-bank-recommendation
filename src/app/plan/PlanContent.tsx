@@ -1,34 +1,274 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { usePlanSummary } from "@/hooks/usePlanSummary";
-import {
-  CUSHION_BLOCK_TITLE,
-  FLOW_BLOCK_TITLE,
-  NOT_ENOUGH_HISTORY,
-  PLAN_LOAD_FAILED,
-  PLAN_NO_CONNECTION,
-  PLAN_TRY_AGAIN,
-  planScreen,
-} from "@/lib/planView";
+import { usePlanSharedAccounts } from "@/hooks/usePlanSharedAccounts";
+import { PLAN_LOAD_FAILED, PLAN_NO_CONNECTION, PLAN_TRY_AGAIN } from "@/lib/planView";
 import { BLOCK_NO_CONNECTION, DASHBOARD_CONNECT_LINK } from "@/app/dashboard/dashboardView";
-import { BalanceSide } from "./PlanCharts";
+import {
+  ASSETS_TITLE,
+  COMING_IN_TITLE,
+  DEBTS_TITLE,
+  GOING_OUT_TITLE,
+  LEFT_OVER_TITLE,
+  NET_WORTH_TITLE,
+  NEXT_STEP_TITLE,
+  NOTHING_OWED,
+  NOT_ADDED_UP,
+  NOW_TITLE,
+  OWN_DATA_ONLY,
+  nowWithShared,
+  planSheet,
+  planSheetNoBank,
+  scopeChoice,
+  type Gauge,
+  type NextCycle,
+  type NextStep,
+  type NowMine,
+  type NowWithShared,
+  type PlanScope,
+  type ScopeChoice,
+  type WorthColumn,
+} from "./planSheet";
+import { AmountLine, BalanceSide, Cell, CellLine, CellNote, PartList, TotalRow } from "./PlanCharts";
 
 // The dashboard's status block: the surface background and no border.
 const STATUS_FRAME = "rounded-ui-lg bg-ui-surface px-4 py-4";
 
-// A sentence saying a figure is not there yet is muted; a figure's sentence
-// keeps ink.
-function lineColour(line: string): string {
-  return line === NOT_ENOUGH_HISTORY ? "text-ui-muted" : "text-ui-ink";
+function ScopeButtons({
+  choice,
+  scope,
+  onChoose,
+}: {
+  choice: ScopeChoice;
+  scope: PlanScope;
+  onChoose: (next: PlanScope) => void;
+}) {
+  if (choice.kind === "none") return null;
+  if (choice.kind === "failed") return <p className="mt-4 text-[14px] text-ui-muted">{choice.line}</p>;
+  return (
+    <div role="group" aria-label={choice.label} className="mt-4 inline-flex rounded-ui-lg border border-ui-line p-1">
+      {choice.options.map((option) => (
+        <button
+          key={option.scope}
+          type="button"
+          aria-pressed={scope === option.scope}
+          onClick={() => onChoose(option.scope)}
+          className={`min-h-[44px] rounded-ui-lg px-4 text-[14px] ${
+            scope === option.scope ? "bg-ui-ink text-white" : "text-ui-ink"
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function NowMineCells({ mine }: { mine: NowMine }) {
+  return (
+    <div className="mt-3 grid gap-3">
+      <Cell heading={ASSETS_TITLE}>
+        {mine.kind === "total" && <BalanceSide side={mine.assets} fill="own" />}
+        {mine.kind === "lines" && <CellLine line={NOT_ADDED_UP} />}
+        {mine.kind === "blank" && <CellLine line={mine.line} />}
+      </Cell>
+      <Cell heading={DEBTS_TITLE}>
+        {mine.kind === "total" && mine.debts !== null && <BalanceSide side={mine.debts} fill="owe" />}
+        {mine.kind === "total" && mine.debts === null && <CellLine line={NOTHING_OWED} />}
+        {mine.kind === "lines" && <CellLine line={NOT_ADDED_UP} />}
+        {mine.kind === "blank" && <CellLine line={mine.line} />}
+      </Cell>
+      <Cell heading={NET_WORTH_TITLE}>
+        {mine.kind === "total" && (
+          <p className="mt-2 font-display text-[24px] text-ui-ink ui-amount">{mine.netWorth.amount}</p>
+        )}
+        {mine.kind === "lines" && mine.lines.map((line, i) => <CellLine key={`${i}-${line}`} line={line} />)}
+        {mine.kind === "blank" && <CellLine line={mine.line} />}
+        {mine.notCounted.map((note, i) => (
+          <CellNote key={`${i}-${note}`} note={note} />
+        ))}
+      </Cell>
+    </div>
+  );
+}
+
+function ColumnCell({ column }: { column: WorthColumn }) {
+  return (
+    <Cell heading={column.title}>
+      {column.kind === "figures" && (
+        <>
+          <div className="mt-2">
+            <TotalRow row={column.owned} />
+            <PartList parts={column.ownedParts} />
+          </div>
+          <div className="mt-2 border-t border-ui-line pt-2">
+            <TotalRow row={column.owed} />
+            <PartList parts={column.owedParts} />
+          </div>
+          <div className="mt-2 border-t border-ui-line pt-2">
+            <TotalRow row={column.net} />
+          </div>
+        </>
+      )}
+      {column.kind === "lines" && column.lines.map((line, i) => <CellLine key={`${i}-${line}`} line={line} />)}
+      {column.notes.map((note, i) => (
+        <CellNote key={`${i}-${note}`} note={note} />
+      ))}
+    </Cell>
+  );
+}
+
+function NowSharedCells({ view }: { view: NowWithShared }) {
+  return (
+    <>
+      <div className="mt-3 grid gap-3 xl:grid-cols-3">
+        {view.columns.map((column) => (
+          <ColumnCell key={column.title} column={column} />
+        ))}
+      </div>
+      <p className="mt-3 text-[13px] text-ui-muted">{view.note}</p>
+    </>
+  );
 }
 
 /**
- * The plan screen's figures. Mounted only after the page has confirmed the
- * session. Every sentence comes from planScreen; this file only lays them out.
+ * The right column. Its title is drawn once, as the column's heading; the
+ * four cells below each carry their own title and are drawn in every state.
+ */
+function NextCycleCells({ cycle, step, ownOnly }: { cycle: NextCycle; step: NextStep; ownOnly: boolean }) {
+  return (
+    <section aria-label={cycle.title}>
+      <h2 className="font-display text-[20px] text-ui-ink">{cycle.title}</h2>
+      {ownOnly && <p className="mt-1 text-[13px] text-ui-muted">{OWN_DATA_ONLY}</p>}
+      <div className="mt-3 grid gap-3">
+        <Cell heading={COMING_IN_TITLE}>
+          <CellLine line={cycle.comingIn} />
+        </Cell>
+        <Cell heading={GOING_OUT_TITLE}>
+          {cycle.goingOut.kind === "line" && <CellLine line={cycle.goingOut.line} />}
+          {cycle.goingOut.kind === "lines" && (
+            <>
+              <ul className="mt-2">
+                {cycle.goingOut.lines.map((line) => (
+                  <AmountLine key={line.label} line={line} />
+                ))}
+              </ul>
+              <ul className="mt-2 border-t border-ui-line pt-2">
+                <AmountLine line={cycle.goingOut.total} strong />
+              </ul>
+              <CellNote note={cycle.goingOut.note} />
+            </>
+          )}
+        </Cell>
+        <Cell heading={LEFT_OVER_TITLE}>
+          {cycle.leftOver.kind === "line" && <CellLine line={cycle.leftOver.line} />}
+          {cycle.leftOver.kind === "lines" && (
+            <>
+              <ul className="mt-2">
+                {cycle.leftOver.lines.map((line) => (
+                  <AmountLine key={line.label} line={line} />
+                ))}
+              </ul>
+              <ul className="mt-2 border-t border-ui-line pt-2">
+                <AmountLine line={cycle.leftOver.result} strong />
+              </ul>
+            </>
+          )}
+        </Cell>
+        <NextStepCell step={step} />
+      </div>
+    </section>
+  );
+}
+
+/** The dashboard's links for the same answer, or the sentence when it draws none. */
+function NextStepCell({ step }: { step: NextStep }) {
+  return (
+    <Cell heading={NEXT_STEP_TITLE}>
+      {step.kind === "none" && <CellLine line={step.line} />}
+      {step.kind === "links" && (
+        <ul className="mt-1">
+          {step.links.map((link) => (
+            <li key={link.label}>
+              <Link
+                href={link.href}
+                className="inline-flex min-h-[44px] items-center text-[15px] text-ui-ink underline underline-offset-2"
+              >
+                {link.label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Cell>
+  );
+}
+
+function GaugeCell({ gauge }: { gauge: Gauge }) {
+  return (
+    <Cell heading={gauge.title}>
+      {gauge.kind === "figure" && (
+        <>
+          <p className="mt-2 font-display text-[24px] text-ui-ink ui-amount">{gauge.figure}</p>
+          <CellNote note={gauge.caption} />
+        </>
+      )}
+      {gauge.kind === "line" && <CellLine line={gauge.line} />}
+    </Cell>
+  );
+}
+
+/**
+ * The sheet's two columns and its bottom row. The column titles are drawn
+ * once each, as headings; every cell under them is drawn whatever the state.
+ */
+function SheetBody({
+  mine,
+  withShared = null,
+  cycle,
+  step,
+  ownOnly = false,
+  gauges,
+}: {
+  mine: NowMine;
+  withShared?: NowWithShared | null;
+  cycle: NextCycle;
+  step: NextStep;
+  ownOnly?: boolean;
+  gauges: Gauge[];
+}) {
+  return (
+    <>
+      <div className="mt-8 grid gap-8 lg:grid-cols-2">
+        <section aria-label={NOW_TITLE}>
+          <h2 className="font-display text-[20px] text-ui-ink">{NOW_TITLE}</h2>
+          {withShared === null ? <NowMineCells mine={mine} /> : <NowSharedCells view={withShared} />}
+        </section>
+        <NextCycleCells cycle={cycle} step={step} ownOnly={ownOnly} />
+      </div>
+
+      <div className="mt-8 grid gap-3 sm:grid-cols-3">
+        {gauges.map((gauge) => (
+          <GaugeCell key={gauge.title} gauge={gauge} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+/**
+ * The plan screen's sheet. Mounted only after the page has confirmed the
+ * session. Every sentence and amount comes from planSheet.ts; this file only
+ * lays them out: "now" on the left, the stretch until the next cycle on the
+ * right, the ratios in a row below. On a narrow window the columns stack.
  */
 export default function PlanContent() {
   const { state, retry } = usePlanSummary();
+  // The shared accounts are read only while the summary answer is loaded.
+  const shared = usePlanSharedAccounts(state.kind === "loaded");
+  const [scope, setScope] = useState<PlanScope>("mine");
 
   if (state.kind === "loading") {
     return (
@@ -38,11 +278,11 @@ export default function PlanContent() {
     );
   }
 
-  // No bank connected: the same layout as the dashboard's. A status block on
-  // the surface asks for a bank once and links to Money; every block the
-  // screen draws with figures keeps its title and says, in one muted
-  // sentence, that it shows up once a bank is connected.
+  // No bank connected: a status block on the surface asks for a bank once and
+  // links to Money; every cell of the sheet keeps its frame and title and
+  // says, in one sentence, that it shows up once a bank is connected.
   if (state.kind === "none") {
+    const blank = planSheetNoBank(BLOCK_NO_CONNECTION);
     return (
       <div className="font-ui">
         <div className={`mt-6 ${STATUS_FRAME}`}>
@@ -54,19 +294,14 @@ export default function PlanContent() {
             {DASHBOARD_CONNECT_LINK.label}
           </Link>
         </div>
-        {[FLOW_BLOCK_TITLE, CUSHION_BLOCK_TITLE].map((title) => (
-          <section key={title} className="mt-10">
-            <h2 className="font-display text-[20px] text-ui-ink">{title}</h2>
-            <p className="mt-2 text-[15px] text-ui-muted">{BLOCK_NO_CONNECTION}</p>
-          </section>
-        ))}
+        <SheetBody mine={blank.mine} cycle={blank.nextCycle} step={blank.nextStep} gauges={blank.gauges} />
       </div>
     );
   }
 
   if (state.kind === "failed") {
     return (
-      <div className="mt-6">
+      <div className="mt-6 max-w-md">
         <p className="font-ui text-[15px] text-ui-ink">{PLAN_LOAD_FAILED}</p>
         <button
           type="button"
@@ -79,71 +314,32 @@ export default function PlanContent() {
     );
   }
 
-  const screen = planScreen(state, state.timeZone);
-  const { netWorth, indicators } = screen;
+  const sheet = planSheet(state, state.timeZone, new Date());
+  const choice = scopeChoice(shared);
+  // The second scope is drawn only while the choice offers it.
+  const withShared =
+    scope === "with_shared" && choice.kind === "choice" && shared.kind === "loaded" && shared.owners !== null
+      ? nowWithShared(state, shared.owners)
+      : null;
 
   return (
     <div className="font-ui">
-      {screen.asOf !== "" && <p className="mt-1 text-[13px] text-ui-muted">{screen.asOf}</p>}
+      {sheet.asOf !== "" && <p className="mt-1 text-[13px] text-ui-muted">{sheet.asOf}</p>}
 
-      {screen.topNote !== null && (
-        <p className="mt-6 rounded-ui-lg bg-ui-surface px-4 py-3 text-[14px] text-ui-ink">
-          {screen.topNote}
-        </p>
+      {sheet.topNote !== null && (
+        <p className="mt-6 rounded-ui-lg bg-ui-surface px-4 py-3 text-[14px] text-ui-ink">{sheet.topNote}</p>
       )}
 
-      <section className="mt-8">
-        {netWorth.kind === "total" && (
-          <>
-            <p className="font-display text-[24px] leading-snug text-ui-ink">{netWorth.sentence}</p>
-            {netWorth.own.kind === "side" && <BalanceSide side={netWorth.own.side} fill="own" />}
-            {netWorth.own.kind === "parts" && (
-              <dl className="mt-5">
-                {netWorth.own.parts.map((part) => (
-                  <div key={part.label} className="flex justify-between py-1 font-ui text-[14px]">
-                    <dt className="text-ui-muted">{part.label}</dt>
-                    <dd className="text-ui-ink ui-amount">{part.amount}</dd>
-                  </div>
-                ))}
-              </dl>
-            )}
-            {netWorth.owe !== null && <BalanceSide side={netWorth.owe} fill="owe" />}
-          </>
-        )}
-        {netWorth.kind === "lines" &&
-          netWorth.lines.map((line, i) => (
-            <p key={`${i}-${line}`} className="mt-2 text-[15px] text-ui-ink">
-              {line}
-            </p>
-          ))}
-        {netWorth.notCounted.map((line, i) => (
-          <p key={`${i}-${line}`} className="mt-2 text-[13px] text-ui-muted">
-            {line}
-          </p>
-        ))}
-      </section>
+      <ScopeButtons choice={choice} scope={withShared === null ? "mine" : scope} onChoose={setScope} />
 
-      {indicators.flow.length > 0 && (
-        <section className="mt-10">
-          <h2 className="font-display text-[20px] text-ui-ink">{FLOW_BLOCK_TITLE}</h2>
-          {indicators.flow.map((line) => (
-            <p key={line} className={`mt-2 text-[15px] ${lineColour(line)}`}>
-              {line}
-            </p>
-          ))}
-        </section>
-      )}
-
-      {indicators.cushion.length > 0 && (
-        <section className="mt-10">
-          <h2 className="font-display text-[20px] text-ui-ink">{CUSHION_BLOCK_TITLE}</h2>
-          {indicators.cushion.map((line) => (
-            <p key={line} className={`mt-2 text-[15px] ${lineColour(line)}`}>
-              {line}
-            </p>
-          ))}
-        </section>
-      )}
+      <SheetBody
+        mine={sheet.mine}
+        withShared={withShared}
+        cycle={sheet.nextCycle}
+        step={sheet.nextStep}
+        ownOnly={withShared !== null}
+        gauges={sheet.gauges}
+      />
     </div>
   );
 }
