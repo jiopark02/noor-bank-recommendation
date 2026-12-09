@@ -886,7 +886,8 @@ describe("bash-guard: git global options before the subcommand", () => {
     ["git --shallow-file x commit -a -m y", "commit -a"],
     ["git --shallow-file x add -A", "whole-tree staging"],
     ["git --namespace ns push --force", "force push"],
-    // --exec-path takes its value only after "=", so the next word is the subcommand.
+    // Without "=", --exec-path makes git print the path and exit; the guard
+    // still reads the next word as the subcommand, which can only over-block.
     ["git --exec-path push --force", "force push"],
   ];
   for (const [command, reason] of ruleAfterValue) {
@@ -930,6 +931,8 @@ describe("bash-guard: git global options before the subcommand", () => {
     "git --exec-path",
     "git --exec-path=/x status",
     "git --html-path",
+    "git --man-path",
+    "git --info-path",
     "git --list-cmds=main",
     "git --shallow-file x status",
     "git --shallow-file x push origin main",
@@ -952,6 +955,45 @@ describe("bash-guard: git global options before the subcommand", () => {
       const r = run(command, hooked);
       expect(r.stderr).toBe("");
       expect(r.status).toBe(0);
+    });
+  }
+
+  // git turns -v / --version into "git version" and -h / --help into
+  // "git help", and every word after it is an argument of that subcommand, so
+  // git runs neither push nor -C here.
+  const versionOrHelp = [
+    "git --version --build-options",
+    "git -v --build-options",
+    "git --help -a",
+    "git --help -g",
+    "git -h -a",
+    "git --no-pager --version --build-options",
+    "git --version push --force",
+    "git --help push --force",
+    "git --help commit -a",
+    "git --version --frobnicate x push --force",
+    "git --version -C . status",
+  ];
+  for (const command of versionOrHelp) {
+    it(`passes words after version or help: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+    });
+  }
+
+  // Options before -v / --version / -h / --help are still read as global ones.
+  const beforeVersionOrHelp: Array<[string, string]> = [
+    ["git -C . --version", "git -C <dir> is blocked"],
+    ["git -C . --help push", "git -C <dir> is blocked"],
+    ["git --frobnicate --version", "global option the guard does not know"],
+    ["git -c core.hooksPath=/x --help", "core.hooksPath"],
+  ];
+  for (const [command, reason] of beforeVersionOrHelp) {
+    it(`blocks an option before version or help: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain(reason);
     });
   }
 });

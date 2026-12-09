@@ -31,8 +31,12 @@
 //     subcommand's own option and passes. A rule that reads the command alone
 //     answers first; the -C block comes before the guard runs any git
 //   - runs git with any other option before the subcommand (one in neither
-//     list and without "="), since a separate value it takes would be read
-//     as the subcommand and hide the rest of the command from every git rule
+//     list, and not a "--" long option with its value after "="), since a
+//     separate value it takes would be read as the subcommand and hide the
+//     rest of the command from every git rule. -v / --version / -h / --help
+//     end the global options: git turns them into the version or help
+//     subcommand and passes it every later word, so those words (-C, push
+//     --force or an unknown option alike) pass
 //   - force-pushes (--force, -f, --force-with-lease, +refspec)
 //   - edits in place with sed (-i / --in-place), which rewrites CRLF files
 // Anything else exits 0 with no output, so the normal permission flow applies.
@@ -48,14 +52,18 @@
 //   - config pulled in by -c include.path=... or includeIf
 //   - a GIT_COMMON_DIR assignment
 //   - git that is not the first word of a simple command, which every git
-//     rule here (add, commit, push and -C alike) misses: a { ...; } group,
-//     a shell keyword such as if / then / while, !, an uppercase GIT, a
-//     wrapper outside env / command / exec / time / nohup (timeout 5 git ...),
-//     or a backtick substitution, which is not analysed as $( ) is
+//     rule here (add, commit, push, -C and the unknown global option block
+//     alike) misses: a { ...; } group, a shell keyword such as if / then /
+//     while, !, an uppercase GIT, a wrapper outside env / command / exec /
+//     time / nohup (timeout 5 git ...), or a backtick substitution, which is
+//     not analysed as $( ) is
 //   - a global option the lists describe wrongly: one in GIT_GLOBAL_FLAGS or
 //     spelled with "=" that git would still read with a separate value, or
 //     one in GIT_GLOBAL_WITH_VALUE that git reads without one; the lists
-//     follow the git(1) options of the git release they were checked against
+//     follow the git(1) options of the git release they were checked against,
+//     plus --shallow-file, which git(1) does not document but git accepts
+//   - --exec-path=<dir>, which makes git look for its subcommand programs in
+//     another directory
 //   - a cd earlier on the line: the core.hooksPath and hook-file reads use
 //     the hook cwd (a commit with the user's own git -C is blocked before
 //     them; the guard passes that directory to the git it runs as -C)
@@ -475,15 +483,22 @@ function parseArgs(args, valueLetters, longWithValue, attachedOnly = [], abbrevi
 
 // Global options git reads before the subcommand. Those that take a separate
 // value (the next word) are in GIT_GLOBAL_WITH_VALUE; those that take none
-// are in GIT_GLOBAL_FLAGS (--exec-path takes its value only after "=").
-// Anything else in that position is blocked: an option the guard does not
-// know may take a separate value, which would then be read as the subcommand
-// and hide the rest of the command from every git rule.
+// are in GIT_GLOBAL_FLAGS. Anything else in that position is blocked: an
+// option the guard does not know may take a separate value, which would then
+// be read as the subcommand and hide the rest of the command from every git
+// rule. --shallow-file is not in git(1); it is listed because the git program
+// accepts it, with a separate value.
+// --exec-path takes its value only after "="; without one, it and --html-path,
+// --man-path and --info-path make git print a path and exit. The guard still
+// reads the next word as the subcommand, which can only over-block.
 const GIT_GLOBAL_WITH_VALUE = [
   "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file",
 ];
+// git turns these into the version or help subcommand, and every word after
+// them is an argument of that subcommand, not a global option.
+const GIT_GLOBAL_AS_SUBCOMMAND = ["-v", "--version", "-h", "--help"];
 const GIT_GLOBAL_FLAGS = [
-  "-v", "--version", "-h", "--help", "-p", "--paginate", "-P", "--no-pager",
+  "-p", "--paginate", "-P", "--no-pager",
   "--exec-path", "--html-path", "--man-path", "--info-path",
   "--bare", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice",
   "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
@@ -758,6 +773,8 @@ function checkCommand(cmd, cwd, depth) {
     let dashC = false;
     while (k < args.length && args[k].startsWith("-")) {
       const a = args[k];
+      // Read as the subcommand below, which no rule of its own matches.
+      if (GIT_GLOBAL_AS_SUBCOMMAND.includes(a)) break;
       if (a.startsWith("-C")) dashC = true;
       if (a.startsWith("--config-env=") && HOOKS_PATH_SETTING.test(a.slice("--config-env=".length))) {
         return MESSAGES.hooksPathOverride;
