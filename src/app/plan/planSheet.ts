@@ -28,14 +28,18 @@
 //     is decided on every answer; nothing is kept.
 //   - The right column ("until the next cycle") draws only amounts the
 //     summary sent (dashboardStatus and keepBreakdown), formatted once;
-//     nothing is projected here. When the figure is held back, the column
-//     draws its frame and the reason.
+//     nothing is projected here. Moves the user approved are listed under
+//     what is left over, not under what goes out. When the figure is held
+//     back, the answer carried no summary, or no bank is connected, every
+//     cell of both columns keeps its frame and says why.
 //   - The next step is what the dashboard draws as links for the same answer
 //     (dashboardMoney): the status card's action and Reconnect. When the
 //     dashboard draws none, the cell says so in a sentence that asks for
 //     nothing. The engine's pick is never put into words here.
 //   - The bottom row is the engine's own ratios and cushion, in the plan
-//     screen's rounding (percentOf, one decimal of months).
+//     screen's rounding (percentOf, one decimal of months). A loan-payment
+//     share of 0% or below is a sentence, not a figure, and a missing ratio
+//     is a neutral sentence of its own cell.
 //   - A missing figure is a sentence, never $0.
 //   - The second scope's words say what it holds: the user's accounts and the
 //     accounts shared with them, never a whole household's.
@@ -149,7 +153,12 @@ export const SAVINGS_RATE_TITLE = "Savings rate";
 export const CUSHION_TITLE = "Cushion";
 export const DEBT_PAYMENTS_TITLE = "Loan payments";
 export const GAUGE_DATA_PROBLEM = "We couldn't work this out from your bank data.";
-export const SAVINGS_RATE_NOT_APPLICABLE = "No money coming in was found, so there is no rate.";
+/** The savings-rate cell when the summary has no rate to show for its months. */
+export const SAVINGS_RATE_NONE = "There's no savings rate to show for these months.";
+/** The loan-payments cell when the summary has no share to show for its months. */
+export const LOAN_SHARE_NONE = "There's no loan payment share to show for these months.";
+/** The loan-payments cell when the share, in whole percent, is 0 or below. */
+export const LOAN_PAYMENTS_NOT_SEEN = "No loan payments show up in these months.";
 export const CUSHION_NOT_APPLICABLE = "There is nothing to measure a cushion against yet.";
 
 // ---- the answer ------------------------------------------------------------------
@@ -421,11 +430,13 @@ export interface SheetRow {
  *           is null when nothing is owed) and the net worth
  *   lines - no total: the net-worth cell draws `lines`, the assets and
  *           debts cells NOT_ADDED_UP
- * `notCounted` names the accounts left out, in both kinds.
+ *   blank - no bank connected: each of the three cells draws `line`
+ * `notCounted` names the accounts left out, in every kind.
  */
 export type NowMine =
   | { kind: "total"; assets: CompositionSide; debts: CompositionSide | null; netWorth: SheetRow; notCounted: string[] }
-  | { kind: "lines"; lines: string[]; notCounted: string[] };
+  | { kind: "lines"; lines: string[]; notCounted: string[] }
+  | { kind: "blank"; line: string; notCounted: string[] };
 
 export function nowMine(worth: PlanNetWorth): NowMine {
   const figure = netWorthFigure(worth);
@@ -587,22 +598,29 @@ export function scopeChoice(shared: SharedLoad): ScopeChoice {
 export type NextStep = { kind: "links"; links: DashboardLink[] } | { kind: "none"; line: string };
 
 /**
- *   held   - the figure is held back: its frame draws `line`, the reason
- *   figure - the cells: coming in, going out (lines then the total kept
- *            back) and left over (lines then the result). A cell with
- *            nothing to list draws its `line`.
- * The next step is decided apart (planNextStep), so it is drawn in every
- * state of this column.
+ * The right column: its title and three of its cells, every cell present in
+ * every state so each keeps its frame.
+ *   comingIn - one sentence; no amount is ever drawn here
+ *   goingOut - what the figure keeps back, each part then the total, or a
+ *              sentence when there is none to list
+ *   leftOver - spendable cash, the moves the user approved, what is kept
+ *              back, then the result; or a sentence
+ * When the figure is held back, or the answer carried no summary, each of
+ * the three cells draws the reason. The next step is decided apart
+ * (planNextStep) and drawn in every state too.
  */
-export type NextCycle =
-  | { kind: "held"; title: string; line: string }
-  | {
-      kind: "figure";
-      title: string;
-      comingIn: string;
-      goingOut: { kind: "lines"; lines: BreakdownLine[]; total: BreakdownLine; note: string } | { kind: "line"; line: string };
-      leftOver: { kind: "lines"; lines: BreakdownLine[]; result: BreakdownLine } | { kind: "line"; line: string };
-    };
+export type CycleCell<T> = T | { kind: "line"; line: string };
+
+export interface NextCycle {
+  title: string;
+  comingIn: string;
+  goingOut: CycleCell<{ kind: "lines"; lines: BreakdownLine[]; total: BreakdownLine; note: string }>;
+  leftOver: CycleCell<{ kind: "lines"; lines: BreakdownLine[]; result: BreakdownLine }>;
+}
+
+function cycleSays(title: string, line: string): NextCycle {
+  return { title, comingIn: line, goingOut: { kind: "line", line }, leftOver: { kind: "line", line } };
+}
 
 function cycleTitle(summary: ScreenSummary): string {
   const h = summary.safeToSpend.horizon;
@@ -659,21 +677,18 @@ export function planNextStep(answer: LoadedPlanAnswer, timeZone: string | null, 
   return links.length > 0 ? { kind: "links", links } : { kind: "none", line: NEXT_STEP_NONE };
 }
 
-export function nextCycle(response: ScreenSummaryResponse, next: ScreenNextAction | null): NextCycle | null {
+export function nextCycle(response: ScreenSummaryResponse, next: ScreenNextAction | null): NextCycle {
   const summary = response.summary;
-  if (summary === null) return null;
+  if (summary === null) return cycleSays(NEXT_CYCLE_TITLE, NEXT_CYCLE_NOT_READ);
   const view = decideBankView({ hasActiveConnection: true, fetchState: "loaded", response });
   const status = dashboardStatus(view, summary, next);
   const title = cycleTitle(summary);
-  if (status.kind === "held_back") {
-    return { kind: "held", title, line: status.line };
-  }
+  if (status.kind === "held_back") return cycleSays(title, status.line);
   const comingIn = comingInLine(summary);
   // The engine picked a shortfall in checking: the card states it, and the
   // breakdown of what is kept back does not explain it (dashboardStatus).
   if (status.kind === "short" && status.action !== null) {
     return {
-      kind: "figure",
       title,
       comingIn,
       goingOut: { kind: "line", line: SHORTFALL_NOT_BROKEN_DOWN },
@@ -683,26 +698,23 @@ export function nextCycle(response: ScreenSummaryResponse, next: ScreenNextActio
   const b = status.breakdown;
   if (b === null) {
     return {
-      kind: "figure",
       title,
       comingIn,
       goingOut: { kind: "line", line: PARTS_NOT_SENT },
       leftOver: { kind: "line", line: status.line },
     };
   }
-  const out: BreakdownLine[] = [];
-  if (b.approvedMoves !== null) out.push(b.approvedMoves);
-  for (let i = 0; i < b.kept.length; i++) out.push(b.kept[i]);
+  // Moves the user approved are not something kept back, so they are listed
+  // only in Left over, where they are taken from spendable cash.
   const left: BreakdownLine[] = [b.spendable];
   if (b.approvedMoves !== null) left.push(b.approvedMoves);
   left.push(b.keptBack);
   return {
-    kind: "figure",
     title,
     comingIn,
     goingOut: {
       kind: "lines",
-      lines: out,
+      lines: b.kept.slice(),
       total: { ...b.keptBack, label: KEPT_BACK_TOTAL_LABEL },
       note: b.note,
     },
@@ -744,21 +756,29 @@ export function planGauges(insights: ScreenInsights | null): [Gauge, Gauge, Gaug
           ? `Of the money that came in, kept, on average over ${over}.`
           : `More went out than came in, on average over ${over}.`,
     };
-    loans = {
-      kind: "figure",
-      title: DEBT_PAYMENTS_TITLE,
-      figure: `${percentOf(average.value.debtPaymentRatioBp)}%`,
-      caption: `Of the money that came in, paid toward loans, on average over ${over}.`,
-    };
+    // Decided by the whole percent shown, as the plan's flow lines are: a
+    // share that rounds to 0 or below is no figure, only a sentence.
+    const share = percentOf(average.value.debtPaymentRatioBp);
+    loans =
+      share > 0
+        ? {
+            kind: "figure",
+            title: DEBT_PAYMENTS_TITLE,
+            figure: `${share}%`,
+            caption: `Of the money that came in, paid toward loans, on average over ${over}.`,
+          }
+        : say(DEBT_PAYMENTS_TITLE, LOAN_PAYMENTS_NOT_SEEN);
   } else {
-    const line =
+    // Each cell has its own sentence; none says why the ratio is missing
+    // beyond what the summary's reason states.
+    const missing = (none: string) =>
       average.kind === "value" || average.kind === "not_enough_history"
         ? NOT_ENOUGH_HISTORY
         : average.kind === "hidden"
-          ? SAVINGS_RATE_NOT_APPLICABLE
+          ? none
           : GAUGE_DATA_PROBLEM;
-    rate = say(SAVINGS_RATE_TITLE, line);
-    loans = say(DEBT_PAYMENTS_TITLE, line);
+    rate = say(SAVINGS_RATE_TITLE, missing(SAVINGS_RATE_NONE));
+    loans = say(DEBT_PAYMENTS_TITLE, missing(LOAN_SHARE_NONE));
   }
 
   let cushion: Gauge;
@@ -793,8 +813,8 @@ export interface PlanSheet {
   asOf: string;
   topNote: string | null;
   mine: NowMine;
-  /** null when the answer carried no summary: the column draws NEXT_CYCLE_TITLE and the reason. */
-  nextCycle: NextCycle | null;
+  /** Every cell is present; with no summary each says NEXT_CYCLE_NOT_READ. */
+  nextCycle: NextCycle;
   /** Drawn in every state of the right column. */
   nextStep: NextStep;
   gauges: [Gauge, Gauge, Gauge];
@@ -813,5 +833,20 @@ export function planSheet(answer: LoadedPlanAnswer, timeZone: string | null, now
   };
 }
 
-/** Said in the right column when the answer carried no summary. */
+/** Said in each cell of the right column when the answer carried no summary. */
 export const NEXT_CYCLE_NOT_READ = "We couldn't work out this stretch from your banks just now.";
+
+/**
+ * The sheet with no bank connected: every cell of both columns and of the
+ * bottom row keeps its frame and says `line`, which the screen sets to the
+ * dashboard's own sentence for that state. No date, note or scope choice.
+ */
+export function planSheetNoBank(line: string): Omit<PlanSheet, "asOf" | "topNote"> {
+  const say = (title: string): Gauge => ({ kind: "line", title, line });
+  return {
+    mine: { kind: "blank", line, notCounted: [] },
+    nextCycle: cycleSays(NEXT_CYCLE_TITLE, line),
+    nextStep: { kind: "none", line },
+    gauges: [say(SAVINGS_RATE_TITLE), say(CUSHION_TITLE), say(DEBT_PAYMENTS_TITLE)],
+  };
+}

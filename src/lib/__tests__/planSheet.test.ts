@@ -19,10 +19,23 @@ import {
   COMBINED_SHARED_NOT_READ,
   COUNTED_ONCE_NOTE,
   GAUGE_DATA_PROBLEM,
+  ASSETS_TITLE,
+  COMING_IN_TITLE,
+  DEBTS_TITLE,
+  GOING_OUT_TITLE,
   KEPT_BACK_TOTAL_LABEL,
+  LEFT_OVER_TITLE,
+  LOAN_PAYMENTS_NOT_SEEN,
+  LOAN_SHARE_NONE,
   MAY_COUNT_TWICE_NOTE,
+  NET_WORTH_TITLE,
+  NEXT_CYCLE_NOT_READ,
+  NEXT_CYCLE_TITLE,
   NEXT_STEP_NONE,
+  NEXT_STEP_TITLE,
   NOTHING_OWED,
+  NOW_TITLE,
+  SAVINGS_RATE_NONE,
   OWN_DATA_ONLY,
   SCOPE_GROUP_LABEL,
   SCOPE_MINE_LABEL,
@@ -39,6 +52,7 @@ import {
   planGauges,
   planSheet,
   planSheetAnswer,
+  planSheetNoBank,
   scopeChoice,
   sharedNetWorth,
   type LoadedPlanAnswer,
@@ -392,7 +406,6 @@ describe("the right column", () => {
   it("S8: every amount is one the summary sent, formatted once", () => {
     const s = summary();
     const cycle = nextCycle(answerOf().response, { reason: "nothing_to_do", pick: null });
-    if (cycle === null || cycle.kind !== "figure") throw new Error("expected figure");
     const t = s.safeToSpend.totals!;
     const sent = [
       AMOUNT,
@@ -414,6 +427,12 @@ describe("the right column", () => {
     expect(cycle.goingOut.total).toMatchObject({ label: KEPT_BACK_TOTAL_LABEL, cents: KEEP, amount: formatCents(KEEP) });
     expect(cycle.leftOver.result).toMatchObject({ cents: AMOUNT, amount: formatCents(AMOUNT) });
     expect(cycle.leftOver.lines.map((l) => l.cents)).toEqual([SPENDABLE, PENDING, KEEP]);
+    // Moves the user approved are listed under Left over only; Going out
+    // lists what is kept back, and its lines are exactly the kept parts.
+    expect(cycle.leftOver.lines.map((l) => l.label)).toContain("Moves you've approved");
+    expect(cycle.goingOut.lines.map((l) => l.label)).not.toContain("Moves you've approved");
+    expect(cycle.goingOut.lines.every((l) => l.takenAway === undefined)).toBe(true);
+    expect(cycle.goingOut.lines.map((l) => l.cents)).not.toContain(PENDING);
     // The cells' sentences carry no amount: nothing coming in is projected.
     expect(cycle.comingIn).not.toMatch(DOLLARS);
     expect(cycle.title).toBe(`Through ${formatCalendarDay("2026-11-30")}`);
@@ -430,7 +449,6 @@ describe("the right column", () => {
     const pick: ScreenNextAction = { reason: "best", pick: { kind: "cover_bills", amountCents: 12_345 } };
     const answer = answerOf([CHECKING], summary(), pick);
     expect(nextCycle(answer.response, pick)).toMatchObject({
-      kind: "figure",
       goingOut: { kind: "line", line: SHORTFALL_NOT_BROKEN_DOWN },
       leftOver: { kind: "line", line: `${formatCents(12_345)} short by ${formatCalendarDay("2026-11-30")}` },
     });
@@ -444,19 +462,42 @@ describe("the right column", () => {
   it("S11: a held-back figure gives the frame and the reason, with no amount", () => {
     const held = summary({ status: "unavailable", reason: "history_incomplete" });
     const cycle = nextCycle(answerOf([CHECKING], held).response, { reason: "best", pick: { kind: "pay_card", amountCents: 500 } });
+    const line = HIDDEN_SAFE_TO_SPEND_ANSWER.history_incomplete;
     expect(cycle).toEqual({
-      kind: "held",
-      title: "Until your next cycle",
-      line: HIDDEN_SAFE_TO_SPEND_ANSWER.history_incomplete,
+      title: NEXT_CYCLE_TITLE,
+      comingIn: line,
+      goingOut: { kind: "line", line },
+      leftOver: { kind: "line", line },
     });
     expect(strings(cycle).join(" ")).not.toMatch(DOLLARS);
     const notShown = nextCycle(answerOf([CHECKING], summary({ showable: false })).response, null);
-    expect(notShown?.kind).toBe("held");
+    expect(notShown.goingOut).toEqual({ kind: "line", line: HIDDEN_SAFE_TO_SPEND_ANSWER.other });
   });
 
-  // Mutation: a missing summary drawn as a column of zeros.
-  it("S12: no summary gives no column figures", () => {
-    expect(planSheet(answerOf([CHECKING], null), "UTC", NOW).nextCycle).toBeNull();
+  // Mutation: a missing summary drawn as a column of zeros, or a cell dropped.
+  it("S12: no summary gives every cell its frame and the reason, no figure", () => {
+    const sheet = planSheet(answerOf([CHECKING], null), "UTC", NOW);
+    expect(sheet.nextCycle).toEqual({
+      title: NEXT_CYCLE_TITLE,
+      comingIn: NEXT_CYCLE_NOT_READ,
+      goingOut: { kind: "line", line: NEXT_CYCLE_NOT_READ },
+      leftOver: { kind: "line", line: NEXT_CYCLE_NOT_READ },
+    });
+    expect(sheet.nextStep).toEqual({ kind: "none", line: NEXT_STEP_NONE });
+  });
+
+  // Mutation: a cell titled with the column's own title, so the same words
+  // are drawn twice, in any state.
+  it("S22: the column title is never a cell title, in any state", () => {
+    const cellTitles = [COMING_IN_TITLE, GOING_OUT_TITLE, LEFT_OVER_TITLE, NEXT_STEP_TITLE];
+    const titles = [
+      nextCycle(answerOf().response, null).title,
+      nextCycle(answerOf([CHECKING], summary({ status: "unavailable", reason: "history_incomplete" })).response, null).title,
+      nextCycle(answerOf([CHECKING], null).response, null).title,
+      planSheetNoBank("x").nextCycle.title,
+    ];
+    for (const t of titles) expect(cellTitles).not.toContain(t);
+    for (const t of [ASSETS_TITLE, DEBTS_TITLE, NET_WORTH_TITLE]) expect(t).not.toBe(NOW_TITLE);
   });
 });
 
@@ -565,6 +606,46 @@ describe("cells with no data", () => {
     for (const g of planGauges(null)) expect(g).toMatchObject({ kind: "line", line: GAUGE_DATA_PROBLEM });
     const gauges = planGauges(insights());
     expect(gauges.map((g) => (g.kind === "figure" ? g.figure : g.line))).toEqual(["20%", "2.5 months", "12%"]);
+  });
+
+  // Mutation: a missing ratio explained by a reading of its own (no money
+  // came in), both ratio cells sharing one sentence, or a loan share of 0%
+  // or below drawn as a figure.
+  it("S23: a missing ratio is a neutral sentence of its own cell; a loan share at or below 0% is a sentence", () => {
+    const withAverage = (missing: "not_applicable" | "not_enough_history" | "data_problem"): ScreenInsights => {
+      const base = insights();
+      return { ...base, monthlyFlow: { ...base.monthlyFlow, average: { value: null, missing } } };
+    };
+    const [rate, , loans] = planGauges(withAverage("not_applicable"));
+    expect(rate).toEqual({ kind: "line", title: "Savings rate", line: SAVINGS_RATE_NONE });
+    expect(loans).toEqual({ kind: "line", title: "Loan payments", line: LOAN_SHARE_NONE });
+    expect(SAVINGS_RATE_NONE).not.toBe(LOAN_SHARE_NONE);
+    for (const line of [SAVINGS_RATE_NONE, LOAN_SHARE_NONE, LOAN_PAYMENTS_NOT_SEEN]) {
+      expect(line).not.toMatch(/came in|no income|no money|because/i);
+    }
+    expect(planGauges(withAverage("not_enough_history"))[2]).toMatchObject({ line: "Not enough history yet." });
+    expect(planGauges(withAverage("data_problem"))[2]).toMatchObject({ line: GAUGE_DATA_PROBLEM });
+    for (const bp of [0, 49, -150]) {
+      const base = insights();
+      const value = { ...base.monthlyFlow.average.value!, debtPaymentRatioBp: bp };
+      const ins = { ...base, monthlyFlow: { ...base.monthlyFlow, average: { value, missing: null } } };
+      expect(planGauges(ins)[2], String(bp)).toEqual({ kind: "line", title: "Loan payments", line: LOAN_PAYMENTS_NOT_SEEN });
+    }
+  });
+
+  // Mutation: a cell of the no-bank sheet dropped, or given a figure.
+  it("S24: with no bank connected, every cell of both columns and the bottom row draws the sentence", () => {
+    const line = "Shows up once a bank is connected.";
+    const blank = planSheetNoBank(line);
+    expect(blank.mine).toEqual({ kind: "blank", line, notCounted: [] });
+    expect(blank.nextCycle).toEqual({
+      title: NEXT_CYCLE_TITLE,
+      comingIn: line,
+      goingOut: { kind: "line", line },
+      leftOver: { kind: "line", line },
+    });
+    expect(blank.nextStep).toEqual({ kind: "none", line });
+    expect(blank.gauges.map((g) => g.kind === "line" && g.line)).toEqual([line, line, line]);
   });
 
   // Mutation: an owe side of $0.00 drawn with a bar, or the debts cell dropped.

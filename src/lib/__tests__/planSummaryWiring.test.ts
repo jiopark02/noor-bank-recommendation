@@ -196,11 +196,26 @@ describe("the plan screen's summary read", () => {
   // frame with a sentence.
   it("W11: the assets, debts and net worth cells each draw a sentence when there is no total", () => {
     expect(count(CONTENT, "<BalanceSide side={mine.assets}")).toBe(1);
-    expect(CONTENT).toContain(
-      '{mine.kind === "total" ? <BalanceSide side={mine.assets} fill="own" /> : <CellLine line={NOT_ADDED_UP} />}'
-    );
-    expect(CONTENT).toContain('{mine.kind === "lines" && <CellLine line={NOT_ADDED_UP} />}');
+    expect(CONTENT).toContain('{mine.kind === "total" && <BalanceSide side={mine.assets} fill="own" />}');
+    expect(count(CONTENT, '{mine.kind === "lines" && <CellLine line={NOT_ADDED_UP} />}')).toBe(2);
     expect(CONTENT).toContain('{mine.kind === "lines" && mine.lines.map(');
+    // With no bank, each of the three cells draws the sentence.
+    expect(count(CONTENT, '{mine.kind === "blank" && <CellLine line={mine.line} />}')).toBe(3);
+  });
+
+  // Mutation: a right-column cell drawn only in some states, a cell titled
+  // with the column's own title, or the no-bank screen laid out apart from
+  // the sheet's cells.
+  it("W15: the right column's four cells are drawn unconditionally, under one column title", () => {
+    const column = slice(CONTENT, "function NextCycleCells(", "function NextStepCell(");
+    for (const title of ["COMING_IN_TITLE", "GOING_OUT_TITLE", "LEFT_OVER_TITLE"]) {
+      expect(count(column, `<Cell heading={${title}}>`), title).toBe(1);
+    }
+    expect(count(column, "<NextStepCell step={step} />")).toBe(1);
+    expect(column).not.toMatch(/cycle === null|cycle\.kind|heading=\{cycle\.title\}|heading=\{title\}/);
+    expect(CONTENT).not.toMatch(/heading=\{(title|cycle\.title|NOW_TITLE)\}/);
+    expect(CONTENT).toContain("const blank = planSheetNoBank(BLOCK_NO_CONNECTION);");
+    expect(count(CONTENT, "<SheetBody")).toBe(2);
   });
 
   // T14. Mutations: the spending chart's section put back on the plan
