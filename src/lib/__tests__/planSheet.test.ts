@@ -37,6 +37,7 @@ import {
   NOTHING_OWED,
   NOW_TITLE,
   SAVINGS_RATE_NONE,
+  UNDER_ONE_PERCENT,
   OWN_DATA_ONLY,
   SCOPE_GROUP_LABEL,
   SCOPE_MINE_LABEL,
@@ -666,12 +667,32 @@ describe("cells with no data", () => {
     }
     expect(planGauges(withAverage("not_enough_history"))[2]).toMatchObject({ line: "Not enough history yet." });
     expect(planGauges(withAverage("data_problem"))[2]).toMatchObject({ line: GAUGE_DATA_PROBLEM });
-    for (const bp of [0, 49, -150]) {
+    const loansAt = (bp: number) => {
       const base = insights();
       const value = { ...base.monthlyFlow.average.value!, debtPaymentRatioBp: bp };
-      const ins = { ...base, monthlyFlow: { ...base.monthlyFlow, average: { value, missing: null } } };
-      expect(planGauges(ins)[2], String(bp)).toEqual({ kind: "line", title: "Loan payments", line: LOAN_PAYMENTS_NOT_SEEN });
+      return planGauges({ ...base, monthlyFlow: { ...base.monthlyFlow, average: { value, missing: null } } })[2];
+    };
+    // At or below 0 before rounding: a sentence. -49 would round to 0 too,
+    // and -50 to -1: both are still below 0, so still the sentence.
+    for (const bp of [0, -1, -49, -50, -150]) {
+      expect(loansAt(bp), String(bp)).toEqual({ kind: "line", title: "Loan payments", line: LOAN_PAYMENTS_NOT_SEEN });
     }
+  });
+
+  // Mutation: the loan share decided on the whole percent instead of the
+  // ratio before rounding (a small share drawn as a sentence or as 0%), or
+  // the under-1% figure kept past half a percent.
+  it("S26: a loan share above 0 that rounds to 0% reads as under 1%; from half a percent it is the whole percent", () => {
+    const loansAt = (bp: number) => {
+      const base = insights();
+      const value = { ...base.monthlyFlow.average.value!, debtPaymentRatioBp: bp };
+      return planGauges({ ...base, monthlyFlow: { ...base.monthlyFlow, average: { value, missing: null } } })[2];
+    };
+    expect(loansAt(1)).toMatchObject({ kind: "figure", figure: UNDER_ONE_PERCENT });
+    expect(loansAt(49)).toMatchObject({ kind: "figure", figure: UNDER_ONE_PERCENT });
+    expect(loansAt(50)).toMatchObject({ kind: "figure", figure: "1%" });
+    expect(loansAt(1150)).toMatchObject({ kind: "figure", figure: "12%" });
+    expect(UNDER_ONE_PERCENT).not.toMatch(/^0%$/);
   });
 
   // Mutation: a cell of the no-bank sheet dropped, or given a figure.

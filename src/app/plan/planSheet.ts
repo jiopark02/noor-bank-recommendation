@@ -41,8 +41,9 @@
 //     into words here.
 //   - The bottom row is the engine's own ratios and cushion, in the plan
 //     screen's rounding (percentOf, one decimal of months). A loan-payment
-//     share of 0% or below is a sentence, not a figure, and a missing ratio
-//     is a neutral sentence of its own cell.
+//     share at or below 0 before rounding is a sentence, not a figure; one
+//     above 0 that rounds to 0% reads as under 1%. A missing ratio is a
+//     neutral sentence of its own cell.
 //   - A missing figure is a sentence, never $0.
 //   - The second scope's words say what it holds: the user's accounts and the
 //     accounts shared with them, never a whole household's.
@@ -170,8 +171,10 @@ export const GAUGE_DATA_PROBLEM = "We couldn't work this out from your bank data
 export const SAVINGS_RATE_NONE = "There's no savings rate to show for these months.";
 /** The loan-payments cell when the summary has no share to show for its months. */
 export const LOAN_SHARE_NONE = "There's no loan payment share to show for these months.";
-/** The loan-payments cell when the share, in whole percent, is 0 or below. */
+/** The loan-payments cell when the share, before rounding, is 0 or below. */
 export const LOAN_PAYMENTS_NOT_SEEN = "No loan payments show up in these months.";
+/** The loan-payments figure when the share is above 0 but rounds to 0%. */
+export const UNDER_ONE_PERCENT = "Under 1%";
 export const CUSHION_NOT_APPLICABLE = "There is nothing to measure a cushion against yet.";
 
 // ---- the answer ------------------------------------------------------------------
@@ -797,18 +800,21 @@ export function planGauges(insights: ScreenInsights | null): [Gauge, Gauge, Gaug
           ? `Of the money that came in, kept, on average over ${over}.`
           : `More went out than came in, on average over ${over}.`,
     };
-    // Decided by the whole percent shown, as the plan's flow lines are: a
-    // share that rounds to 0 or below is no figure, only a sentence.
-    const share = percentOf(average.value.debtPaymentRatioBp);
+    // Decided by the ratio before rounding: at or below 0 no loan payment
+    // shows up, so the cell is a sentence; above 0 but under half a percent
+    // it would round to 0%, so it reads as under 1%; otherwise the whole
+    // percent.
+    const bp = average.value.debtPaymentRatioBp;
+    const share = percentOf(bp);
     loans =
-      share > 0
-        ? {
+      bp <= 0
+        ? say(DEBT_PAYMENTS_TITLE, LOAN_PAYMENTS_NOT_SEEN)
+        : {
             kind: "figure",
             title: DEBT_PAYMENTS_TITLE,
-            figure: `${share}%`,
+            figure: share === 0 ? UNDER_ONE_PERCENT : `${share}%`,
             caption: `Of the money that came in, paid toward loans, on average over ${over}.`,
-          }
-        : say(DEBT_PAYMENTS_TITLE, LOAN_PAYMENTS_NOT_SEEN);
+          };
   } else {
     // Each cell has its own sentence; none says why the ratio is missing
     // beyond what the summary's reason states.
