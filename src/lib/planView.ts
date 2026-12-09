@@ -1,9 +1,11 @@
 // =============================================================================
-// What the plan screen shows from a finance summary.
+// The figures the plan, dashboard and money screens read from a finance
+// summary: what the user owns and owes, the ratios, and the spending months.
 //
 // Pure and client-safe: it imports only from bankSummaryView.ts and types.
-// Every sentence the screen draws is written here, so the rules below are
-// executed by tests rather than read from page source:
+// The plan screen's sheet (src/app/plan/planSheet.ts) composes these
+// functions and writes its own sentences. The rules below are executed by
+// tests rather than read from page source:
 //   - What the user owns and owes is added up only when every bank was read,
 //     every counted account reported a balance, no loan, investment or
 //     brokerage account is below zero, and no two counted accounts look like
@@ -1000,9 +1002,12 @@ export interface PlanScreen {
 }
 
 /**
- * Everything the screen draws for one loaded answer. `timeZone` is the zone
- * the summary request carried, so the dates follow the same calendar the
- * server counted in.
+ * A one-column summary of one loaded answer: the date line, the top note,
+ * what the user owns and owes, and the flow and cushion lines. The plan
+ * screen itself draws planSheet (src/app/plan/planSheet.ts), which composes
+ * the same functions; the dashboard's tests compare their date and net-worth
+ * lines against this. `timeZone` is the zone the summary request carried, so
+ * the dates follow the same calendar the server counted in.
  */
 export function planScreen(
   answer: Extract<PlanSummaryAnswer, { kind: "loaded" }>,

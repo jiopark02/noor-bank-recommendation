@@ -34,6 +34,7 @@ function count(source: string, needle: string): number {
 const HOOK = read("../../hooks/usePlanSummary.ts");
 const CONTENT = read("../../app/plan/PlanContent.tsx");
 const CHARTS = read("../../app/plan/PlanCharts.tsx");
+const SHEET = read("../../app/plan/planSheet.ts");
 const PAGE = read("../../app/plan/page.tsx");
 
 describe("the plan screen's summary read", () => {
@@ -41,7 +42,12 @@ describe("the plan screen's summary read", () => {
   it("W1: the hook makes one request, to the summary route, and the screen makes none", () => {
     expect(count(HOOK, "fetch(")).toBe(1);
     expect(HOOK).toMatch(/fetch\("\/api\/finance\/summary", \{\s*method: "POST",/);
-    for (const [name, source] of [["PlanContent", CONTENT], ["PlanCharts", CHARTS], ["page", PAGE]]) {
+    for (const [name, source] of [
+      ["PlanContent", CONTENT],
+      ["PlanCharts", CHARTS],
+      ["planSheet", SHEET],
+      ["page", PAGE],
+    ]) {
       expect(source, name).not.toMatch(/\bfetch\(/);
     }
   });
@@ -65,7 +71,7 @@ describe("the plan screen's summary read", () => {
   it("W3: the request and its body read run under the bank screens' limit", () => {
     const timed = slice(HOOK, "withFetchTimeout(", "next = ");
     expect(timed).toMatch(/^withFetchTimeout\(\s*BANK_SCREEN_FETCH_TIMEOUT_MS,\s*async \(signal\) =>/);
-    const request = slice(timed, '"/api/finance/summary"', "planSummaryAnswer(");
+    const request = slice(timed, '"/api/finance/summary"', "planSheetAnswer(");
     expect(request).toMatch(/\n\s*signal,\n/);
     expect(request).toContain("await response.json()");
   });
@@ -86,7 +92,13 @@ describe("the plan screen's summary read", () => {
 
   // Mutation: any of the plan files writes browser storage or logs.
   it("W5: nothing is written to browser storage or the console", () => {
-    for (const [name, source] of [["hook", HOOK], ["PlanContent", CONTENT], ["PlanCharts", CHARTS], ["page", PAGE]]) {
+    for (const [name, source] of [
+      ["hook", HOOK],
+      ["PlanContent", CONTENT],
+      ["PlanCharts", CHARTS],
+      ["planSheet", SHEET],
+      ["page", PAGE],
+    ]) {
       expect(source, name).not.toMatch(/localStorage|sessionStorage|document\.cookie|indexedDB/);
       expect(source, name).not.toMatch(/\bconsole\./);
     }
@@ -106,18 +118,22 @@ describe("the plan screen's summary read", () => {
 
   // Mutation: the screen reads the response body itself instead of through
   // the parsers.
-  it("W7: the screen draws only what the parsers and planScreen return", () => {
-    expect(HOOK).toContain("planSummaryAnswer(response.ok, body)");
+  it("W7: the screen draws only what the parsers and planSheet return", () => {
+    expect(HOOK).toContain("planSheetAnswer(response.ok, body)");
     expect(CONTENT).not.toMatch(/\.json\(\)/);
-    expect(CONTENT).toContain("planScreen(state, state.timeZone)");
+    expect(CONTENT).toContain("planSheet(state, state.timeZone)");
     expect(CHARTS).not.toMatch(/\.json\(\)|\bfetch\(/);
+    // Amounts are formatted in planSheet, never in the components.
+    for (const [name, source] of [["PlanContent", CONTENT], ["PlanCharts", CHARTS]]) {
+      expect(source, name).not.toMatch(/formatCents|toFixed|Intl\.|Cents\s*[-+*/]/);
+    }
   });
 
   // F9 — mutation: the date line drawn without its condition, so a screen with
   // no bank read draws an empty paragraph.
   it("W9: the date line is drawn only when there is one", () => {
-    expect(count(CONTENT, "{screen.asOf}")).toBe(1);
-    expect(CONTENT).toMatch(/\{screen\.asOf !== "" && <p[^>]*>\{screen\.asOf\}<\/p>\}/);
+    expect(count(CONTENT, "{sheet.asOf}")).toBe(1);
+    expect(CONTENT).toMatch(/\{sheet\.asOf !== "" && <p[^>]*>\{sheet\.asOf\}<\/p>\}/);
   });
 
   // Mutation: the spending bar maps row.segments instead of row.bars. The bar
@@ -128,20 +144,23 @@ describe("the plan screen's summary read", () => {
     expect(bars).not.toContain("row.segments");
   });
 
-  // Mutation: the owe side drawn without its condition, so a null side is
-  // handed to BalanceSide.
-  it("W10: the owe side is drawn only when planView gives one", () => {
-    expect(count(CONTENT, "<BalanceSide side={netWorth.owe}")).toBe(1);
-    expect(CONTENT).toContain('{netWorth.owe !== null && <BalanceSide side={netWorth.owe} fill="owe" />}');
+  // Mutation: the debts side drawn without its condition, so a null side is
+  // handed to BalanceSide, or the debts cell left empty when nothing is owed.
+  it("W10: the debts side is drawn only when planSheet gives one, else its sentence", () => {
+    expect(count(CONTENT, "<BalanceSide side={mine.debts}")).toBe(1);
+    expect(CONTENT).toContain('{mine.kind === "total" && mine.debts !== null && <BalanceSide side={mine.debts} fill="owe" />}');
+    expect(CONTENT).toContain('{mine.kind === "total" && mine.debts === null && <CellLine line={NOTHING_OWED} />}');
   });
 
-  // Mutation: the own side drawn with its heading and bar whatever its form,
-  // or its parts not drawn when it has no heading.
-  it("W11: the own side is drawn in the form planView gives", () => {
-    expect(CONTENT).toContain('{netWorth.own.kind === "side" && <BalanceSide side={netWorth.own.side} fill="own" />}');
-    expect(CONTENT).toContain('{netWorth.own.kind === "parts" && (');
-    expect(CONTENT).toContain("netWorth.own.parts.map(");
-    expect(count(CONTENT, "<BalanceSide side={netWorth.own")).toBe(1);
+  // Mutation: a cell dropped when it has no data, instead of keeping its
+  // frame with a sentence.
+  it("W11: the assets, debts and net worth cells each draw a sentence when there is no total", () => {
+    expect(count(CONTENT, "<BalanceSide side={mine.assets}")).toBe(1);
+    expect(CONTENT).toContain(
+      '{mine.kind === "total" ? <BalanceSide side={mine.assets} fill="own" /> : <CellLine line={NOT_ADDED_UP} />}'
+    );
+    expect(CONTENT).toContain('{mine.kind === "lines" && <CellLine line={NOT_ADDED_UP} />}');
+    expect(CONTENT).toContain('{mine.kind === "lines" && mine.lines.map(');
   });
 
   // T14. Mutations: the spending chart's section put back on the plan

@@ -2,30 +2,149 @@
 
 import Link from "next/link";
 import { usePlanSummary } from "@/hooks/usePlanSummary";
-import {
-  CUSHION_BLOCK_TITLE,
-  FLOW_BLOCK_TITLE,
-  NOT_ENOUGH_HISTORY,
-  PLAN_LOAD_FAILED,
-  PLAN_NO_CONNECTION,
-  PLAN_TRY_AGAIN,
-  planScreen,
-} from "@/lib/planView";
+import { PLAN_LOAD_FAILED, PLAN_NO_CONNECTION, PLAN_TRY_AGAIN } from "@/lib/planView";
 import { BLOCK_NO_CONNECTION, DASHBOARD_CONNECT_LINK } from "@/app/dashboard/dashboardView";
-import { BalanceSide } from "./PlanCharts";
+import {
+  ASSETS_TITLE,
+  COMING_IN_TITLE,
+  CUSHION_TITLE,
+  DEBTS_TITLE,
+  DEBT_PAYMENTS_TITLE,
+  GOING_OUT_TITLE,
+  LEFT_OVER_TITLE,
+  NET_WORTH_TITLE,
+  NEXT_CYCLE_NOT_READ,
+  NEXT_CYCLE_TITLE,
+  NEXT_STEP_TITLE,
+  NOTHING_OWED,
+  NOT_ADDED_UP,
+  NOW_TITLE,
+  SAVINGS_RATE_TITLE,
+  planSheet,
+  type Gauge,
+  type NextCycle,
+  type NowMine,
+} from "./planSheet";
+import { AmountLine, BalanceSide, Cell, CellLine, CellNote } from "./PlanCharts";
 
 // The dashboard's status block: the surface background and no border.
 const STATUS_FRAME = "rounded-ui-lg bg-ui-surface px-4 py-4";
 
-// A sentence saying a figure is not there yet is muted; a figure's sentence
-// keeps ink.
-function lineColour(line: string): string {
-  return line === NOT_ENOUGH_HISTORY ? "text-ui-muted" : "text-ui-ink";
+function NowMineCells({ mine }: { mine: NowMine }) {
+  return (
+    <div className="mt-3 grid gap-3">
+      <Cell heading={ASSETS_TITLE}>
+        {mine.kind === "total" ? <BalanceSide side={mine.assets} fill="own" /> : <CellLine line={NOT_ADDED_UP} />}
+      </Cell>
+      <Cell heading={DEBTS_TITLE}>
+        {mine.kind === "total" && mine.debts !== null && <BalanceSide side={mine.debts} fill="owe" />}
+        {mine.kind === "total" && mine.debts === null && <CellLine line={NOTHING_OWED} />}
+        {mine.kind === "lines" && <CellLine line={NOT_ADDED_UP} />}
+      </Cell>
+      <Cell heading={NET_WORTH_TITLE}>
+        {mine.kind === "total" && (
+          <p className="mt-2 font-display text-[24px] text-ui-ink ui-amount">{mine.netWorth.amount}</p>
+        )}
+        {mine.kind === "lines" && mine.lines.map((line, i) => <CellLine key={`${i}-${line}`} line={line} />)}
+        {mine.notCounted.map((note, i) => (
+          <CellNote key={`${i}-${note}`} note={note} />
+        ))}
+      </Cell>
+    </div>
+  );
+}
+
+function NextCycleCells({ cycle }: { cycle: NextCycle | null }) {
+  const title = cycle === null ? NEXT_CYCLE_TITLE : cycle.title;
+  return (
+    <section aria-label={title}>
+      <h2 className="font-display text-[20px] text-ui-ink">{title}</h2>
+      <div className="mt-3 grid gap-3">
+        {cycle === null && (
+          <Cell heading={title}>
+            <CellLine line={NEXT_CYCLE_NOT_READ} />
+          </Cell>
+        )}
+        {cycle !== null && cycle.kind === "held" && (
+          <Cell heading={title}>
+            <CellLine line={cycle.line} />
+          </Cell>
+        )}
+        {cycle !== null && cycle.kind === "figure" && (
+          <>
+            <Cell heading={COMING_IN_TITLE}>
+              <CellLine line={cycle.comingIn} />
+            </Cell>
+            <Cell heading={GOING_OUT_TITLE}>
+              {cycle.goingOut.kind === "line" && <CellLine line={cycle.goingOut.line} />}
+              {cycle.goingOut.kind === "lines" && (
+                <>
+                  <ul className="mt-2">
+                    {cycle.goingOut.lines.map((line) => (
+                      <AmountLine key={line.label} line={line} />
+                    ))}
+                  </ul>
+                  <ul className="mt-2 border-t border-ui-line pt-2">
+                    <AmountLine line={cycle.goingOut.total} strong />
+                  </ul>
+                  <CellNote note={cycle.goingOut.note} />
+                </>
+              )}
+            </Cell>
+            <Cell heading={LEFT_OVER_TITLE}>
+              {cycle.leftOver.kind === "line" && <CellLine line={cycle.leftOver.line} />}
+              {cycle.leftOver.kind === "lines" && (
+                <>
+                  <ul className="mt-2">
+                    {cycle.leftOver.lines.map((line) => (
+                      <AmountLine key={line.label} line={line} />
+                    ))}
+                  </ul>
+                  <ul className="mt-2 border-t border-ui-line pt-2">
+                    <AmountLine line={cycle.leftOver.result} strong />
+                  </ul>
+                </>
+              )}
+            </Cell>
+          </>
+        )}
+        {cycle !== null && (
+          <Cell heading={NEXT_STEP_TITLE}>
+            <CellLine line={cycle.next.line} />
+            {cycle.next.link !== null && (
+              <Link
+                href={cycle.next.link.href}
+                className="-mb-3 inline-flex min-h-[44px] items-center text-[15px] text-ui-ink underline underline-offset-2"
+              >
+                {cycle.next.link.label}
+              </Link>
+            )}
+          </Cell>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function GaugeCell({ gauge }: { gauge: Gauge }) {
+  return (
+    <Cell heading={gauge.title}>
+      {gauge.kind === "figure" && (
+        <>
+          <p className="mt-2 font-display text-[24px] text-ui-ink ui-amount">{gauge.figure}</p>
+          <CellNote note={gauge.caption} />
+        </>
+      )}
+      {gauge.kind === "line" && <CellLine line={gauge.line} />}
+    </Cell>
+  );
 }
 
 /**
- * The plan screen's figures. Mounted only after the page has confirmed the
- * session. Every sentence comes from planScreen; this file only lays them out.
+ * The plan screen's sheet. Mounted only after the page has confirmed the
+ * session. Every sentence and amount comes from planSheet.ts; this file only
+ * lays them out: "now" on the left, the stretch until the next cycle on the
+ * right, the ratios in a row below. On a narrow window the columns stack.
  */
 export default function PlanContent() {
   const { state, retry } = usePlanSummary();
@@ -38,9 +157,8 @@ export default function PlanContent() {
     );
   }
 
-  // No bank connected: the same layout as the dashboard's. A status block on
-  // the surface asks for a bank once and links to Money; every block the
-  // screen draws with figures keeps its title and says, in one muted
+  // No bank connected: a status block on the surface asks for a bank once and
+  // links to Money; every cell keeps its frame and title and says, in one
   // sentence, that it shows up once a bank is connected.
   if (state.kind === "none") {
     return (
@@ -54,19 +172,27 @@ export default function PlanContent() {
             {DASHBOARD_CONNECT_LINK.label}
           </Link>
         </div>
-        {[FLOW_BLOCK_TITLE, CUSHION_BLOCK_TITLE].map((title) => (
-          <section key={title} className="mt-10">
-            <h2 className="font-display text-[20px] text-ui-ink">{title}</h2>
-            <p className="mt-2 text-[15px] text-ui-muted">{BLOCK_NO_CONNECTION}</p>
-          </section>
-        ))}
+        <div className="mt-8 grid gap-6 lg:grid-cols-2">
+          {[NOW_TITLE, NEXT_CYCLE_TITLE].map((title) => (
+            <Cell key={title} heading={title}>
+              <CellLine line={BLOCK_NO_CONNECTION} />
+            </Cell>
+          ))}
+        </div>
+        <div className="mt-6 grid gap-3 sm:grid-cols-3">
+          {[SAVINGS_RATE_TITLE, CUSHION_TITLE, DEBT_PAYMENTS_TITLE].map((title) => (
+            <Cell key={title} heading={title}>
+              <CellLine line={BLOCK_NO_CONNECTION} />
+            </Cell>
+          ))}
+        </div>
       </div>
     );
   }
 
   if (state.kind === "failed") {
     return (
-      <div className="mt-6">
+      <div className="mt-6 max-w-md">
         <p className="font-ui text-[15px] text-ui-ink">{PLAN_LOAD_FAILED}</p>
         <button
           type="button"
@@ -79,71 +205,29 @@ export default function PlanContent() {
     );
   }
 
-  const screen = planScreen(state, state.timeZone);
-  const { netWorth, indicators } = screen;
+  const sheet = planSheet(state, state.timeZone);
 
   return (
     <div className="font-ui">
-      {screen.asOf !== "" && <p className="mt-1 text-[13px] text-ui-muted">{screen.asOf}</p>}
+      {sheet.asOf !== "" && <p className="mt-1 text-[13px] text-ui-muted">{sheet.asOf}</p>}
 
-      {screen.topNote !== null && (
-        <p className="mt-6 rounded-ui-lg bg-ui-surface px-4 py-3 text-[14px] text-ui-ink">
-          {screen.topNote}
-        </p>
+      {sheet.topNote !== null && (
+        <p className="mt-6 rounded-ui-lg bg-ui-surface px-4 py-3 text-[14px] text-ui-ink">{sheet.topNote}</p>
       )}
 
-      <section className="mt-8">
-        {netWorth.kind === "total" && (
-          <>
-            <p className="font-display text-[24px] leading-snug text-ui-ink">{netWorth.sentence}</p>
-            {netWorth.own.kind === "side" && <BalanceSide side={netWorth.own.side} fill="own" />}
-            {netWorth.own.kind === "parts" && (
-              <dl className="mt-5">
-                {netWorth.own.parts.map((part) => (
-                  <div key={part.label} className="flex justify-between py-1 font-ui text-[14px]">
-                    <dt className="text-ui-muted">{part.label}</dt>
-                    <dd className="text-ui-ink ui-amount">{part.amount}</dd>
-                  </div>
-                ))}
-              </dl>
-            )}
-            {netWorth.owe !== null && <BalanceSide side={netWorth.owe} fill="owe" />}
-          </>
-        )}
-        {netWorth.kind === "lines" &&
-          netWorth.lines.map((line, i) => (
-            <p key={`${i}-${line}`} className="mt-2 text-[15px] text-ui-ink">
-              {line}
-            </p>
-          ))}
-        {netWorth.notCounted.map((line, i) => (
-          <p key={`${i}-${line}`} className="mt-2 text-[13px] text-ui-muted">
-            {line}
-          </p>
+      <div className="mt-8 grid gap-8 lg:grid-cols-2">
+        <section aria-label={NOW_TITLE}>
+          <h2 className="font-display text-[20px] text-ui-ink">{NOW_TITLE}</h2>
+          <NowMineCells mine={sheet.mine} />
+        </section>
+        <NextCycleCells cycle={sheet.nextCycle} />
+      </div>
+
+      <div className="mt-8 grid gap-3 sm:grid-cols-3">
+        {sheet.gauges.map((gauge) => (
+          <GaugeCell key={gauge.title} gauge={gauge} />
         ))}
-      </section>
-
-      {indicators.flow.length > 0 && (
-        <section className="mt-10">
-          <h2 className="font-display text-[20px] text-ui-ink">{FLOW_BLOCK_TITLE}</h2>
-          {indicators.flow.map((line) => (
-            <p key={line} className={`mt-2 text-[15px] ${lineColour(line)}`}>
-              {line}
-            </p>
-          ))}
-        </section>
-      )}
-
-      {indicators.cushion.length > 0 && (
-        <section className="mt-10">
-          <h2 className="font-display text-[20px] text-ui-ink">{CUSHION_BLOCK_TITLE}</h2>
-          {indicators.cushion.map((line) => (
-            <p key={line} className={`mt-2 text-[15px] ${lineColour(line)}`}>
-              {line}
-            </p>
-          ))}
-        </section>
-      )}
+      </div>
     </div>
   );
 }
