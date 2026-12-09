@@ -118,8 +118,14 @@ async function evaluate(request: NextRequest): Promise<NextResponse> {
   }
 
   // The same body and code the finance summary sends for the same condition.
-  if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
-    log("error", "unconfigured", " code=PLAID_CRYPTO_UNCONFIGURED");
+  // Both are checked so the log line names what is missing: plaid_config
+  // (credentials, or an environment name it does not recognize), token_key,
+  // or both. The answer is the same whichever is missing.
+  const plaidReady = isPlaidConfigured();
+  const keyReady = isPlaidTokenCryptoConfigured();
+  if (!plaidReady || !keyReady) {
+    const cause = !plaidReady && !keyReady ? "both" : !plaidReady ? "plaid_config" : "token_key";
+    log("error", "unconfigured", ` code=PLAID_CRYPTO_UNCONFIGURED cause=${cause}`);
     return NextResponse.json(
       { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
       { status: 503 }

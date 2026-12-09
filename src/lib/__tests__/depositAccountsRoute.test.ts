@@ -38,8 +38,11 @@ import { AuthApiError } from "@supabase/supabase-js";
  *   T22 the served-state check moved after the connection or catalog read,
  *       or removed
  *   T23 a branch that ends without its result line, writes it twice, writes
- *       it at another level, or puts a user, state, bank or amount value in it
+ *       it at another level, or puts a user, state, bank or amount value in
+ *       it; the configuration line naming another missing setting than the
+ *       one missing (one test per branch, each from the beforeEach state)
  *   T24 a result line written for a refused authentication
+ *   T25 an outcome the route logs that no T23 case covers
  * T2, T15 and T19 are in depositAccounts.test.ts; T5, T6 and T7 at the store
  * level in depositAccountsStore.test.ts.
  */
@@ -759,7 +762,7 @@ describe("POST /api/finance/deposit-accounts, the result line", () => {
       },
       status: 503,
       method: "error",
-      line: "[deposit-accounts] outcome=unconfigured code=PLAID_CRYPTO_UNCONFIGURED",
+      line: "[deposit-accounts] outcome=unconfigured code=PLAID_CRYPTO_UNCONFIGURED cause=plaid_config",
     },
     {
       name: "token key not configured",
@@ -768,7 +771,17 @@ describe("POST /api/finance/deposit-accounts, the result line", () => {
       },
       status: 503,
       method: "error",
-      line: "[deposit-accounts] outcome=unconfigured code=PLAID_CRYPTO_UNCONFIGURED",
+      line: "[deposit-accounts] outcome=unconfigured code=PLAID_CRYPTO_UNCONFIGURED cause=token_key",
+    },
+    {
+      name: "neither Plaid nor the token key configured",
+      setup: () => {
+        state.plaidConfigured = false;
+        state.cryptoConfigured = false;
+      },
+      status: 503,
+      method: "error",
+      line: "[deposit-accounts] outcome=unconfigured code=PLAID_CRYPTO_UNCONFIGURED cause=both",
     },
     {
       name: "no users row",
@@ -834,6 +847,19 @@ describe("POST /api/finance/deposit-accounts, the result line", () => {
       line: "[deposit-accounts] outcome=catalog_read_failed code=PGRST000",
     },
     {
+      // Every row failing to decrypt makes the bank read throw before any call.
+      name: "no stored token decrypts",
+      setup: () => {
+        state.connections = [
+          { ...connection(1, "user-a"), access_token: "unreadable-1" },
+          { ...connection(3, "user-a"), access_token: "unreadable-3" },
+        ];
+      },
+      status: 500,
+      method: "error",
+      line: "[deposit-accounts] outcome=bank_read_threw code=none",
+    },
+    {
       name: "a bank not read",
       setup: () => {
         state.connections = [connection(1, "user-a"), connection(3, "user-a")];
@@ -892,34 +918,41 @@ describe("POST /api/finance/deposit-accounts, the result line", () => {
     },
   ];
 
-  it("T23 writes exactly one result line per request that passes authentication, at the branch's level, with codes and counts only", async () => {
-    for (const c of CASES) {
-      // The beforeEach state, restored for each case.
-      vi.stubEnv("FINANCE_DEPOSIT_ACCOUNTS_STATE", "on");
-      state.plaidConfigured = true;
-      state.cryptoConfigured = true;
-      state.users = [{ id: "user-a", residence_state: "CA" }];
-      state.usersError = null;
-      state.connections = [connection(1, "user-a")];
-      state.connectionsError = null;
-      state.catalogErrorOnPage = null;
-      state.catalogPages = 0;
-      state.failItems = {};
-      state.engineError = null;
-      state.engineAnswer = undefined;
-      for (const spy of spies) spy.mockClear();
+  /** The outcome a case's expected line names. */
+  function outcomeOf(c: Case): string {
+    const source = typeof c.line === "string" ? c.line : c.line.source;
+    const m = /outcome=([a-z_]+)/.exec(source);
+    if (m === null) throw new Error(`case ${c.name} names no outcome`);
+    return m[1];
+  }
 
+  // Each case is its own test and starts from the beforeEach state.
+  it.each(CASES)(
+    "T23 $name: exactly one result line, at the branch's level, with codes and counts only",
+    async (c) => {
       c.setup();
       const res = await call();
-      expect(res.status, c.name).toBe(c.status);
+      expect(res.status).toBe(c.status);
 
       const lines = resultLines();
-      expect(lines, c.name).toHaveLength(1);
-      expect(lines[0].method, c.name).toBe(c.method);
-      if (typeof c.line === "string") expect(lines[0].line, c.name).toBe(c.line);
-      else expect(lines[0].line, c.name).toMatch(c.line);
-      for (const pattern of FORBIDDEN) expect(lines[0].line, `${c.name} ${pattern}`).not.toMatch(pattern);
+      expect(lines).toHaveLength(1);
+      expect(lines[0].method).toBe(c.method);
+      if (typeof c.line === "string") expect(lines[0].line).toBe(c.line);
+      else expect(lines[0].line).toMatch(c.line);
+      for (const pattern of FORBIDDEN) expect(lines[0].line, String(pattern)).not.toMatch(pattern);
     }
+  );
+
+  it("T25 has a T23 case for every outcome the route logs", () => {
+    const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+    const source = readFileSync(path.join(SRC, "app/api/finance/deposit-accounts/route.ts"), "utf8");
+    const logged = new Set<string>();
+    const logCall = /\blog\(\s*"(?:info|warn|error)",\s*"([a-z_]+)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = logCall.exec(source)) !== null) logged.add(m[1]);
+    expect(logged.size).toBeGreaterThan(0);
+    const covered = new Set(CASES.map(outcomeOf));
+    expect(Array.from(covered).sort()).toEqual(Array.from(logged).sort());
   });
 
   it("T24 writes no result line for a refused authentication", async () => {
