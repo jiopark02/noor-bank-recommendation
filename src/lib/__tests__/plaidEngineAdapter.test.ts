@@ -39,7 +39,7 @@ import {
   type PlaidReadCalls,
   type StoredConnectionRow,
 } from "../plaidEngineAdapter";
-import { analyzeCashFlow } from "@sungwon0162/cf-engine";
+import { analyzeCashFlow, evaluateAccounts, type AcctInput } from "@sungwon0162/cf-engine";
 import { PlaidTokenCryptoError } from "../plaidTokenCrypto";
 
 /**
@@ -1907,5 +1907,135 @@ describe("the instants the engine is given", () => {
     expect(input.accounts[0].balanceAsOf).toBeNull();
     expect(input.connections[0].lastSuccessfulUpdate).toBeNull();
     expect(vi.mocked(console.warn).mock.calls).toEqual([["[finance-engine] instant_rewrite_nulled=1"]]);
+  });
+});
+
+/*
+ * A transaction's payment channel, given to the deposit account evaluator.
+ *
+ * Mutations that turn this block red:
+ *   - a value outside the evaluator's list passed on, or a casing
+ *     folded                                                  -> "maps each …"
+ *   - Plaid's null or a missing value given as a channel      -> "maps each …"
+ *   - the key added to an input built without the option
+ *     (the finance summary's and the chat's)                  -> "without the option …"
+ *   - the key sent to the screens                             -> "without the option …"
+ *   - a mapped value the evaluator refuses                    -> "the evaluator accepts …"
+ *   - the channel written to a log line                       -> "maps each …"
+ */
+describe("payment channel", () => {
+  const CASES: Array<[string, unknown, string | null]> = [
+    ["online", TransactionPaymentChannelEnum.Online, "online"],
+    ["in store", TransactionPaymentChannelEnum.InStore, "in store"],
+    ["other", TransactionPaymentChannelEnum.Other, "other"],
+    ["null", null, null],
+    ["missing", undefined, null],
+    ["upper case", "ONLINE", null],
+    ["underscore", "in_store", null],
+    ["unlisted value", "atm", null],
+    ["not a string", 1, null],
+  ];
+
+  /** One transaction per case, in CASES order, payment_channel set (or left out) as given. */
+  async function readCases() {
+    const transactions = CASES.map(([label, value], i) => {
+      const t: Record<string, unknown> = { ...txn(`t${i}-${label}`) };
+      if (value === undefined) delete t.payment_channel;
+      else t.payment_channel = value;
+      return t as unknown as Transaction;
+    });
+    const { plaid } = fakePlaid({
+      TOKEN_1: { pages: [{ transactions, total: transactions.length }] },
+    });
+    return readBankData(USER, [row(1)], ALL, RANGE, deps(plaid));
+  }
+
+  function logged(): string {
+    return [vi.mocked(console.log), vi.mocked(console.warn)]
+      .flatMap((spy) => spy.mock.calls)
+      .map((args) => args.map(String).join(" "))
+      .join("\n");
+  }
+
+  it("maps each Plaid value, null and a missing one to the evaluator's value, and logs none", async () => {
+    vi.mocked(console.log).mockClear();
+    vi.mocked(console.warn).mockClear();
+    const read = await readCases();
+    const input = toPackageInput(read, DATES, { paymentChannel: true });
+    expect(input.transactions).toHaveLength(CASES.length);
+    expect(input.transactions.map((t) => [t.transactionId, t.paymentChannel])).toEqual(
+      CASES.map(([label, , expected], i) => [`t${i}-${label}`, expected])
+    );
+    for (const t of input.transactions) expect(t).toHaveProperty("paymentChannel");
+    expect(logged()).not.toMatch(/channel|in store|online/i);
+  });
+
+  it("without the option the input is the same as before the field, and the screens never get it", async () => {
+    const read = await readCases();
+    const plain = toPackageInput(read, DATES);
+    for (const t of plain.transactions) {
+      expect(Object.keys(t).sort()).toEqual([
+        "accountId",
+        "amountCents",
+        "currency",
+        "date",
+        "legacyCategory",
+        "merchantEntityId",
+        "pending",
+        "pfcDetailed",
+        "pfcPrimary",
+        "transactionId",
+      ]);
+    }
+    const withChannel = toPackageInput(read, DATES, { paymentChannel: false });
+    expect(withChannel).toEqual(plain);
+    const asked = toPackageInput(read, DATES, { paymentChannel: true });
+    expect(
+      asked.transactions.map((t) => {
+        const { paymentChannel: _dropped, ...rest } = t;
+        return rest;
+      })
+    ).toEqual(plain.transactions);
+    expect({ ...asked, transactions: plain.transactions }).toEqual(plain);
+    for (const t of read.transactions) expect(toDisplayTransaction(t)).not.toHaveProperty("paymentChannel");
+    for (const t of displayTransactions(read, RANGE)) expect(t).not.toHaveProperty("paymentChannel");
+  });
+
+  it("the evaluator accepts every value the mapping can give", async () => {
+    const read = await readCases();
+    // A product made up for the test, of the catalog's form, so the
+    // evaluator has a product to replay the transactions against.
+    const product = {
+      schemaVersion: "acct-catalog-0",
+      productId: "p-1",
+      productType: "checking",
+      productName: "Probe",
+      institution: { name: "Probe Bank", charter: "bank", insurer: "FDIC", certId: "0" },
+      deposit: { passThrough: { isPassThrough: false, partnerBank: null } },
+      availability: { states: "nationwide", online: true, branchRequired: false },
+      eligibility: [],
+      openingDeposit: 0,
+      fees: [],
+      overdraftProgram: null,
+      atmRebate: null,
+      interest: null,
+      cd: null,
+      provenance: {
+        sources: [{ url: "u", docType: "d", retrievedAt: "2026-11-01T00:00:00Z", sha256: "x", pages: null }],
+        asOf: "2026-11-01",
+        fieldSources: { eligibility: 0 },
+        collection: { method: "human", checkedBy: null, checkedAt: null },
+        status: "verified",
+      },
+    };
+    const input: AcctInput = {
+      schemaVersion: 1,
+      cf: toPackageInput(read, DATES, { paymentChannel: true }),
+      residence: { state: "CA" },
+      catalog: [product] as unknown as AcctInput["catalog"],
+    };
+    const out = evaluateAccounts(input) as unknown as { rejected: unknown[]; groups: unknown[] };
+    expect(out.rejected).toEqual([]);
+    expect(out.groups.length).toBeGreaterThan(0);
   });
 });

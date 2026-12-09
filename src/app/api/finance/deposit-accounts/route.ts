@@ -181,12 +181,18 @@ async function evaluateFor(userId: string, timeZone: unknown): Promise<NextRespo
     return answered({ success: true, status: "banks_not_read" });
   }
 
-  const cf = toPackageInput(read, {
-    ...userToday,
-    nowIso: now.toISOString(),
-    readWindow,
-    period,
-  });
+  // The evaluator reads each transaction's payment channel; the cash-flow
+  // engine's other callers build their input without it.
+  const cf = toPackageInput(
+    read,
+    {
+      ...userToday,
+      nowIso: now.toISOString(),
+      readWindow,
+      period,
+    },
+    { paymentChannel: true }
+  );
   // The catalog records go to the evaluator as stored: it judges each one,
   // and reports a record it does not accept as rejected, not as an error.
   const input: AcctInput = {

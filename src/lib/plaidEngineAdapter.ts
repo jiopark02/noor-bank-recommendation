@@ -12,7 +12,8 @@
 // a log origin of its own, and runs the engine through
 // runCashFlowEngineForChat. The deposit account evaluation route makes the
 // summary route's full read too, under a log origin of its own, and hands the
-// engine input built here (toPackageInput) to the deposit account evaluator.
+// engine input built here (toPackageInput) to the deposit account evaluator;
+// it alone asks for each transaction's payment channel in that input.
 //
 // Server only: it decrypts stored access tokens and calls Plaid. Client code may
 // import its TYPES (`import type`), never its values; a source probe in the test
@@ -554,9 +555,35 @@ export function mapAccount(
   };
 }
 
+/**
+ * The payment channels the deposit account evaluator reads on a transaction:
+ * Plaid's own payment_channel values, spelled as Plaid sends them.
+ */
+export type EnginePaymentChannel = "online" | "in store" | "other";
+
+const PAYMENT_CHANNELS: ReadonlyArray<EnginePaymentChannel> = ["online", "in store", "other"];
+
+/**
+ * Plaid's payment_channel when it is exactly one of EnginePaymentChannel, and
+ * null for anything else: null, missing, another value or another casing. A
+ * value outside the evaluator's list is never passed on; null tells the
+ * evaluator the channel is unknown.
+ */
+export function paymentChannelOf(raw: unknown): EnginePaymentChannel | null {
+  for (let i = 0; i < PAYMENT_CHANNELS.length; i++) {
+    if (raw === PAYMENT_CHANNELS[i]) return PAYMENT_CHANNELS[i];
+  }
+  return null;
+}
+
 /** A transaction as read: what the screens show plus what only the engine needs. */
 export interface ReadTransaction extends DisplayTransaction {
   merchantEntityId: string | null;
+  /**
+   * Given to the engine only when toPackageInput is asked for it
+   * (PackageInputOptions.paymentChannel); never to the screens.
+   */
+  paymentChannel: EnginePaymentChannel | null;
 }
 
 /**
@@ -600,6 +627,7 @@ export function mapTransaction(txn: Transaction): ReadTransaction {
     pfcPrimary: pfc ? textOrNull(pfc.primary) : null,
     pfcDetailed: pfc ? textOrNull(pfc.detailed) : null,
     merchantEntityId: nonEmpty(txn.merchant_entity_id) ? txn.merchant_entity_id : null,
+    paymentChannel: paymentChannelOf(txn.payment_channel),
   };
 }
 
@@ -1819,13 +1847,30 @@ export function engineProfileOf(setting: EngineSetting, userToday: UserToday): U
  */
 export const SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY: "hide" | "show" = "hide";
 
+/** What toPackageInput adds beyond the cash-flow engine's own fields. */
+export interface PackageInputOptions {
+  /**
+   * true: each transaction also carries `paymentChannel` (an
+   * EnginePaymentChannel, or null when unknown). Only the deposit account
+   * evaluator reads it. The engine counts every key of its input in the
+   * answer's input hash, read or not, so an input built without this option
+   * carries no such key at all and is the same as before the field existed.
+   */
+  paymentChannel?: boolean;
+}
+
 /**
  * The read as the engine package takes it: only the fields its contract
  * names, with each account's balanceAsOf and each connection's
  * lastSuccessfulUpdate written in the zone today was taken in
- * (engineInstantWriter). The read itself is not changed.
+ * (engineInstantWriter), plus what `opts` asks for. The read itself is not
+ * changed.
  */
-export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput {
+export function toPackageInput(
+  read: BankRead,
+  dates: EngineInputDates,
+  opts: PackageInputOptions = {}
+): CfInput {
   const instants = engineInstantWriter(dates);
   const stream = (s: EngineRecurringStream) => ({
     streamId: s.streamId,
@@ -1890,6 +1935,7 @@ export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput
       pfcDetailed: t.pfcDetailed,
       legacyCategory: t.category.slice(),
       merchantEntityId: t.merchantEntityId,
+      ...(opts.paymentChannel === true ? { paymentChannel: t.paymentChannel } : {}),
     })),
     recurring: {
       streams: read.streams.map(stream),

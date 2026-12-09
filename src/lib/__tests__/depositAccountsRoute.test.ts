@@ -33,6 +33,7 @@ import { AuthApiError } from "@supabase/supabase-js";
  *   T17 the Plaid configuration check removed
  *   T18 the no-store header set on some answers only
  *   T20 an engine input built here instead of the adapter's toPackageInput
+ *   T21 the input built without each transaction's payment channel
  * T2, T15 and T19 are in depositAccounts.test.ts; T5, T6 and T7 at the store
  * level in depositAccountsStore.test.ts.
  */
@@ -632,6 +633,15 @@ describe("POST /api/finance/deposit-accounts", () => {
     expect(input.schemaVersion).toBe(1);
     expect(input.residence).toEqual({ state: "CA" });
     expect(input.catalog.map((r: Row) => r.productId)).toEqual(["p-cd", "p-draft", "p-verified"]);
+  });
+
+  it("T21 gives the evaluator each transaction's payment channel, null when Plaid sent none, and logs none", async () => {
+    const res = await call();
+    expect(res.json.status).toBe("evaluated");
+    const transactions = state.engineInputs[0].cf.transactions as Row[];
+    expect(transactions.map((t) => [t.transactionId, t.paymentChannel])).toEqual([["pay-1", null]]);
+    expect(transactions[0]).toHaveProperty("paymentChannel", null);
+    expect(consoleLines().join("\n")).not.toMatch(/channel/i);
   });
 
   it("answers disabled, and reads nothing, with the switch off", async () => {
