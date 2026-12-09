@@ -5,12 +5,14 @@ import { readSession } from "@/lib/supabase-browser";
 import { browserHouseholdHttp } from "@/lib/householdClient";
 import {
   RESIDENCE_UI,
+  afterResidenceReload,
   afterResidenceSave,
   loadResidence,
   residenceOptions,
   residenceToSend,
   saveResidence,
   selectValueFor,
+  type ResidenceLoad,
 } from "@/lib/residenceClient";
 
 /**
@@ -24,7 +26,9 @@ import {
  * only when the choice differs from the stored value (residenceToSend). How a
  * save ended, the sentence it shows and whether the stored value is read
  * again are decided in residenceClient.ts (ResidenceSaveOutcome,
- * afterResidenceSave): only a save whose outcome is unknown reads it again.
+ * afterResidenceSave): only a save whose outcome is unknown reads it again,
+ * and that read decides the sentence (afterResidenceReload): "Saved." when the
+ * stored value is now what was sent, the not-confirmed sentence otherwise.
  *
  * The visible label names the select only while the select is drawn; while
  * the value loads or cannot be read, the same words are plain text.
@@ -41,13 +45,15 @@ export default function ResidenceStateField() {
   const mountedRef = useRef(true);
   const savingRef = useRef(false);
 
-  const reload = useCallback(async (): Promise<void> => {
+  // Answers what it read, for a caller that decides from it; null when the
+  // field was taken off the screen before the answer.
+  const reload = useCallback(async (): Promise<ResidenceLoad | null> => {
     setView("loading");
     const result = await loadResidence(
       () => readSession(undefined, "settings-mount"),
       browserHouseholdHttp
     );
-    if (!mountedRef.current) return;
+    if (!mountedRef.current) return null;
     if (result.kind === "ready") {
       setStored(result.state);
       setSelected(selectValueFor(result.state));
@@ -55,6 +61,7 @@ export default function ResidenceStateField() {
     } else {
       setView("failed");
     }
+    return result;
   }, []);
 
   useEffect(() => {
@@ -86,7 +93,12 @@ export default function ResidenceStateField() {
     }
     setSaving(false);
     setNotice({ text: next.notice, failed: outcome !== "saved" });
-    if (next.reload) await reload();
+    if (!next.reload) return;
+    const sent = request.state;
+    const reread = await reload();
+    if (reread === null) return;
+    const after = afterResidenceReload(sent, reread);
+    setNotice({ text: after.notice, failed: !after.confirmed });
   };
 
   return (

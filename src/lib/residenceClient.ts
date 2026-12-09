@@ -12,9 +12,11 @@ import { withFetchTimeout } from "./screenFetchTimeout";
  * The residence state field on the settings screen: what it offers, which
  * option shows as chosen, whether there is anything to save, the one request
  * that reads and the one that saves, and how a save ended. The screen only
- * lays these out. Client-safe: no server module is imported here, by value or
- * through another module (a test follows the imports), and nothing here reads
- * or writes browser storage.
+ * lays these out. Meant to be client-safe: a test follows the static value
+ * imports from this file and from the field, through every module under src,
+ * and fails if they reach one of the server modules or packages it names. It
+ * does not see a dynamic import() or a server module it does not name.
+ * Nothing here reads or writes browser storage.
  *
  * A stored value the field does not offer (a code of the stored form that is
  * not in US_STATES) is shown as itself and stays chosen until the user picks
@@ -135,12 +137,15 @@ export const RESIDENCE_NOT_WRITTEN_503_CODES: ReadonlyArray<string> = [
 /**
  * How a save ended, as far as the field can know:
  *   saved       the server answered 2xx: the state is stored
- *   signed_out  401: the session was not accepted; nothing was written
+ *   signed_out  the session has ended: the server answered 401, or the session
+ *               read found no session, so nothing was sent; nothing was
+ *               written either way
  *   no_profile  409: the user has no profile row yet; nothing was written
  *   refused     any other 4xx: turned away before any write
- *   not_saved   certainly not stored: no request went out (no session, or
- *               the session could not be read), or a 503 whose code says the
- *               route stopped before any write
+ *   not_saved   certainly not stored: no request went out because the session
+ *               could not be confirmed (the read failed or gave no usable
+ *               answer), or a 503 whose code says the route stopped before
+ *               any write
  *   unknown     everything else: no answer was read (a timeout or the
  *               network), or another 5xx or status. The state may or may
  *               not have been stored.
@@ -176,7 +181,7 @@ export async function saveResidence(
     const outcome = await withFetchTimeout(timeoutMs, (signal) =>
       householdCall(session, http, RESIDENCE_PATH, "PUT", { state }, signal)
     );
-    if (outcome.kind === "session") return "not_saved";
+    if (outcome.kind === "session") return outcome.reason === "ended" ? "signed_out" : "not_saved";
     if (outcome.kind !== "answer") return "unknown";
     const status = outcome.status;
     if (status >= 200 && status <= 299) return "saved";
@@ -199,7 +204,8 @@ export async function saveResidence(
  * sentence to show; every outcome but "saved" is shown as a failure. Only an
  * unknown outcome reads again, since what the server now holds is then the
  * only way the field can show whether it changed; after every other outcome
- * the stored value is known (saved) or known to be unchanged.
+ * the stored value is known (saved) or known to be unchanged. The read's
+ * answer then decides the sentence (afterResidenceReload).
  */
 export function afterResidenceSave(outcome: ResidenceSaveOutcome): { reload: boolean; notice: string } {
   switch (outcome) {
@@ -221,4 +227,21 @@ export function afterResidenceSave(outcome: ResidenceSaveOutcome): { reload: boo
       return unhandled;
     }
   }
+}
+
+/**
+ * The sentence after a save whose outcome was unknown, once the stored value
+ * was read again. `sent` is the state the save sent (null for clearing).
+ * Confirmed only when the read answered and the stored value is now exactly
+ * what was sent; a failed read, or any other stored value, keeps the
+ * not-confirmed sentence, since the field still cannot say the save landed.
+ */
+export function afterResidenceReload(
+  sent: string | null,
+  reread: ResidenceLoad
+): { confirmed: boolean; notice: string } {
+  if (reread.kind === "ready" && reread.state === sent) {
+    return { confirmed: true, notice: RESIDENCE_UI.saved };
+  }
+  return { confirmed: false, notice: RESIDENCE_UI.unconfirmed };
 }

@@ -12,6 +12,7 @@ import {
   RESIDENCE_NOT_WRITTEN_503_CODES,
   RESIDENCE_PATH,
   RESIDENCE_UI,
+  afterResidenceReload,
   afterResidenceSave,
   loadResidence,
   residenceOptions,
@@ -43,6 +44,12 @@ import {
  *   C7  a browser module of the field importing depositAccounts.ts or another
  *       server module by value, directly or through another module
  *   C8  the label's htmlFor drawn while the select it names is not
+ *   C9  a session that has ended read as not saved, or one that could not be
+ *       confirmed read as signed out, or either sending the request
+ *   C10 a re-read after an unknown save called saved when it failed or found
+ *       another value, or kept as not confirmed when it found the value sent
+ *   C11 the field deciding the sentence after the re-read itself, or from
+ *       anything but the value it sent and what the re-read answered
  */
 
 const SESSION = {
@@ -71,7 +78,7 @@ function fakeHttp(answer: { status: number; json: unknown } | null | "hang"): {
 }
 
 describe("saving (C1)", () => {
-  it("reads the outcome from the status alone, and sends only { state }", async () => {
+  it("reads the outcome from the status (and, for a 503, its code), and sends only { state }", async () => {
     const cases: Array<[{ status: number; json: unknown } | null, string]> = [
       [{ status: 200, json: { ok: true } }, "saved"],
       [{ status: 204, json: {} }, "saved"],
@@ -94,7 +101,7 @@ describe("saving (C1)", () => {
     expect(cleared.sent[0].body).toEqual({ state: null });
   });
 
-  it("is unknown after a timeout; not saved, with nothing sent, when the session cannot be read or there is none", async () => {
+  it("is unknown after a timeout; not saved, with nothing sent, when the session cannot be read", async () => {
     const hung = fakeHttp("hang");
     expect(await saveResidence(async () => SESSION, hung.http, "CA", 5)).toBe("unknown");
     const unreadable = fakeHttp({ status: 200, json: {} });
@@ -105,7 +112,7 @@ describe("saving (C1)", () => {
     ).toBe("not_saved");
     expect(unreadable.sent).toEqual([]);
     const none = fakeHttp({ status: 200, json: {} });
-    expect(await saveResidence(async () => NONE, none.http, "CA")).toBe("not_saved");
+    expect(await saveResidence(async () => NONE, none.http, "CA")).toBe("signed_out");
     expect(none.sent).toEqual([]);
   });
 
@@ -381,5 +388,51 @@ describe("the field's label (C8)", () => {
     expect(select).toBeGreaterThan(FIELD.indexOf('{view === "ready" && ('));
     // Loading and failed views show the same words as plain text.
     expect(FIELD.slice(otherwise, otherwise + 120)).toContain("{RESIDENCE_UI.label}");
+  });
+});
+
+describe("a session that ended and one that could not be confirmed (C9)", () => {
+  it("an ended session is signed out and an unconfirmed one is not saved; neither sends", async () => {
+    const cases: Array<[SessionReadResult, string]> = [
+      [NONE, "signed_out"],
+      [{ status: "unavailable" } as unknown as SessionReadResult, "not_saved"],
+      [{ status: "session", session: { access_token: "" } } as unknown as SessionReadResult, "not_saved"],
+      [{ status: "session", session: {} } as unknown as SessionReadResult, "not_saved"],
+    ];
+    for (const [session, expected] of cases) {
+      const { http, sent } = fakeHttp({ status: 200, json: {} });
+      expect(await saveResidence(async () => session, http, "CA"), JSON.stringify(session)).toBe(expected);
+      expect(sent).toEqual([]);
+    }
+  });
+});
+
+describe("the sentence after a re-read that follows an unknown save (C10)", () => {
+  it("is saved only when the re-read answered with exactly the value sent", () => {
+    const saved = { confirmed: true, notice: RESIDENCE_UI.saved };
+    const unconfirmed = { confirmed: false, notice: RESIDENCE_UI.unconfirmed };
+    expect(afterResidenceReload("CA", { kind: "ready", state: "CA" })).toEqual(saved);
+    expect(afterResidenceReload(null, { kind: "ready", state: null })).toEqual(saved);
+    expect(afterResidenceReload("CA", { kind: "ready", state: "NY" })).toEqual(unconfirmed);
+    expect(afterResidenceReload("CA", { kind: "ready", state: null })).toEqual(unconfirmed);
+    expect(afterResidenceReload(null, { kind: "ready", state: "CA" })).toEqual(unconfirmed);
+    expect(afterResidenceReload("CA", { kind: "unavailable" })).toEqual(unconfirmed);
+    expect(afterResidenceReload(null, { kind: "unavailable" })).toEqual(unconfirmed);
+  });
+});
+
+describe("the field applies the re-read's sentence (C11)", () => {
+  const FIELD = read("../../app/settings/ResidenceStateField.tsx");
+
+  it("re-reads only after an unknown save, and decides from the value sent and the re-read", () => {
+    expect(FIELD).toContain("if (!next.reload) return;");
+    expect(FIELD).toContain("const sent = request.state;");
+    expect(FIELD).toContain("const reread = await reload();");
+    expect(FIELD).toContain("if (reread === null) return;");
+    expect(FIELD).toContain("const after = afterResidenceReload(sent, reread);");
+    expect(FIELD).toContain("setNotice({ text: after.notice, failed: !after.confirmed });");
+    const decide = FIELD.indexOf("afterResidenceReload(sent, reread)");
+    expect(FIELD.indexOf("const reread = await reload();")).toBeLessThan(decide);
+    expect(FIELD.split("afterResidenceReload(").length - 1).toBe(1);
   });
 });
