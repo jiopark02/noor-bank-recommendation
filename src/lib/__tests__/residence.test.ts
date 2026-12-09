@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import * as depositAccounts from "../depositAccounts";
+import * as residence from "../residence";
 import {
   RESIDENCE_STATE_PATTERN,
   SUPPORTED_RESIDENCE_STATES,
@@ -13,6 +15,8 @@ import { US_STATES, isUsStateCode, parseResidenceBody } from "../residence";
  *       District of Columbia left out, or a code listed twice
  *   B2  a served state that is not in the list
  *   B3  isUsStateCode answering by form, or by any case or spacing
+ *   B4  depositAccounts.ts defining its own stored-form check instead of
+ *       passing on residence.ts's
  */
 
 const EXPECTED = [
@@ -49,5 +53,12 @@ describe("US_STATES", () => {
     }
     expect(parseResidenceBody({ state: null })).toEqual({ state: null });
     expect(parseResidenceBody({ state: "CA" })).toEqual({ state: "CA" });
+  });
+});
+
+describe("the stored form has one definition", () => {
+  it("B4 depositAccounts.ts passes on residence.ts's pattern and check, the same objects", () => {
+    expect(depositAccounts.RESIDENCE_STATE_PATTERN).toBe(residence.RESIDENCE_STATE_PATTERN);
+    expect(depositAccounts.isResidenceState).toBe(residence.isResidenceState);
   });
 });

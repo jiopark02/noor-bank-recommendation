@@ -1,13 +1,30 @@
 /**
- * The residence state a user can store: what is offered, what a request may
- * ask for, and the one decision of a write. Pure: no client, no clock, no
- * storage, so the server and the screens share it.
+ * The residence state a user can store: its stored form, what is offered,
+ * what a request may ask for, and the one decision of a write. Pure: no
+ * client, no clock, no storage and no import of another module's values, so
+ * the server and the screens share it. depositAccounts.ts re-exports the
+ * stored form for the server. The residence state field's modules
+ * (residenceClient.ts and ResidenceStateField.tsx) take it from here: a test
+ * follows their value imports and fails if they reach depositAccounts.ts. No
+ * other browser module is checked.
  *
  * The list is the application's own and is checked here, on the server. The
  * users table's check, where its migration is applied, holds only the form,
  * two capital letters: a last line of defence, not the list.
  */
-import { isResidenceState } from "./depositAccounts";
+
+/**
+ * The form of a stored residence state, which the deposit account engine also
+ * accepts: two ASCII capital letters and nothing else. The users table's
+ * check in its migration (users_residence_state_format) carries the same
+ * pattern; tests hold that file and the engine's own check to this one. It
+ * is a form, not a list of states.
+ */
+export const RESIDENCE_STATE_PATTERN = /^[A-Z]{2}$/;
+
+export function isResidenceState(value: unknown): value is string {
+  return typeof value === "string" && RESIDENCE_STATE_PATTERN.test(value);
+}
 
 /** The fifty states and the District of Columbia, by their two-letter code. */
 export const US_STATES: ReadonlyArray<{ code: string; name: string }> = [
