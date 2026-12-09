@@ -1,7 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { usePlanSummary } from "@/hooks/usePlanSummary";
+import { usePlanSharedAccounts } from "@/hooks/usePlanSharedAccounts";
 import { PLAN_LOAD_FAILED, PLAN_NO_CONNECTION, PLAN_TRY_AGAIN } from "@/lib/planView";
 import { BLOCK_NO_CONNECTION, DASHBOARD_CONNECT_LINK } from "@/app/dashboard/dashboardView";
 import {
@@ -19,16 +21,53 @@ import {
   NOTHING_OWED,
   NOT_ADDED_UP,
   NOW_TITLE,
+  OWN_DATA_ONLY,
   SAVINGS_RATE_TITLE,
+  nowWithShared,
   planSheet,
+  scopeChoice,
   type Gauge,
   type NextCycle,
   type NowMine,
+  type NowWithShared,
+  type PlanScope,
+  type ScopeChoice,
+  type WorthColumn,
 } from "./planSheet";
-import { AmountLine, BalanceSide, Cell, CellLine, CellNote } from "./PlanCharts";
+import { AmountLine, BalanceSide, Cell, CellLine, CellNote, PartList, TotalRow } from "./PlanCharts";
 
 // The dashboard's status block: the surface background and no border.
 const STATUS_FRAME = "rounded-ui-lg bg-ui-surface px-4 py-4";
+
+function ScopeButtons({
+  choice,
+  scope,
+  onChoose,
+}: {
+  choice: ScopeChoice;
+  scope: PlanScope;
+  onChoose: (next: PlanScope) => void;
+}) {
+  if (choice.kind === "none") return null;
+  if (choice.kind === "failed") return <p className="mt-4 text-[14px] text-ui-muted">{choice.line}</p>;
+  return (
+    <div role="group" aria-label={choice.label} className="mt-4 inline-flex rounded-ui-lg border border-ui-line p-1">
+      {choice.options.map((option) => (
+        <button
+          key={option.scope}
+          type="button"
+          aria-pressed={scope === option.scope}
+          onClick={() => onChoose(option.scope)}
+          className={`min-h-[44px] rounded-ui-lg px-4 text-[14px] ${
+            scope === option.scope ? "bg-ui-ink text-white" : "text-ui-ink"
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function NowMineCells({ mine }: { mine: NowMine }) {
   return (
@@ -54,11 +93,51 @@ function NowMineCells({ mine }: { mine: NowMine }) {
   );
 }
 
-function NextCycleCells({ cycle }: { cycle: NextCycle | null }) {
+function ColumnCell({ column }: { column: WorthColumn }) {
+  return (
+    <Cell heading={column.title}>
+      {column.kind === "figures" && (
+        <>
+          <div className="mt-2">
+            <TotalRow row={column.owned} />
+            <PartList parts={column.ownedParts} />
+          </div>
+          <div className="mt-2 border-t border-ui-line pt-2">
+            <TotalRow row={column.owed} />
+            <PartList parts={column.owedParts} />
+          </div>
+          <div className="mt-2 border-t border-ui-line pt-2">
+            <TotalRow row={column.net} />
+          </div>
+        </>
+      )}
+      {column.kind === "lines" && column.lines.map((line, i) => <CellLine key={`${i}-${line}`} line={line} />)}
+      {column.notes.map((note, i) => (
+        <CellNote key={`${i}-${note}`} note={note} />
+      ))}
+    </Cell>
+  );
+}
+
+function NowSharedCells({ view }: { view: NowWithShared }) {
+  return (
+    <>
+      <div className="mt-3 grid gap-3 xl:grid-cols-3">
+        {view.columns.map((column) => (
+          <ColumnCell key={column.title} column={column} />
+        ))}
+      </div>
+      <p className="mt-3 text-[13px] text-ui-muted">{view.note}</p>
+    </>
+  );
+}
+
+function NextCycleCells({ cycle, ownOnly }: { cycle: NextCycle | null; ownOnly: boolean }) {
   const title = cycle === null ? NEXT_CYCLE_TITLE : cycle.title;
   return (
     <section aria-label={title}>
       <h2 className="font-display text-[20px] text-ui-ink">{title}</h2>
+      {ownOnly && <p className="mt-1 text-[13px] text-ui-muted">{OWN_DATA_ONLY}</p>}
       <div className="mt-3 grid gap-3">
         {cycle === null && (
           <Cell heading={title}>
@@ -148,6 +227,8 @@ function GaugeCell({ gauge }: { gauge: Gauge }) {
  */
 export default function PlanContent() {
   const { state, retry } = usePlanSummary();
+  const shared = usePlanSharedAccounts();
+  const [scope, setScope] = useState<PlanScope>("mine");
 
   if (state.kind === "loading") {
     return (
@@ -206,6 +287,12 @@ export default function PlanContent() {
   }
 
   const sheet = planSheet(state, state.timeZone);
+  const choice = scopeChoice(shared);
+  // The second scope is drawn only while the choice offers it.
+  const withShared =
+    scope === "with_shared" && choice.kind === "choice" && shared.kind === "loaded" && shared.owners !== null
+      ? nowWithShared(state, shared.owners)
+      : null;
 
   return (
     <div className="font-ui">
@@ -215,12 +302,14 @@ export default function PlanContent() {
         <p className="mt-6 rounded-ui-lg bg-ui-surface px-4 py-3 text-[14px] text-ui-ink">{sheet.topNote}</p>
       )}
 
+      <ScopeButtons choice={choice} scope={withShared === null ? "mine" : scope} onChoose={setScope} />
+
       <div className="mt-8 grid gap-8 lg:grid-cols-2">
         <section aria-label={NOW_TITLE}>
           <h2 className="font-display text-[20px] text-ui-ink">{NOW_TITLE}</h2>
-          <NowMineCells mine={sheet.mine} />
+          {withShared === null ? <NowMineCells mine={sheet.mine} /> : <NowSharedCells view={withShared} />}
         </section>
-        <NextCycleCells cycle={sheet.nextCycle} />
+        <NextCycleCells cycle={sheet.nextCycle} ownOnly={withShared !== null} />
       </div>
 
       <div className="mt-8 grid gap-3 sm:grid-cols-3">

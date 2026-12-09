@@ -32,6 +32,7 @@ function count(source: string, needle: string): number {
 }
 
 const HOOK = read("../../hooks/usePlanSummary.ts");
+const SHARED_HOOK = read("../../hooks/usePlanSharedAccounts.ts");
 const CONTENT = read("../../app/plan/PlanContent.tsx");
 const CHARTS = read("../../app/plan/PlanCharts.tsx");
 const SHEET = read("../../app/plan/planSheet.ts");
@@ -46,10 +47,34 @@ describe("the plan screen's summary read", () => {
       ["PlanContent", CONTENT],
       ["PlanCharts", CHARTS],
       ["planSheet", SHEET],
+      ["shared hook", SHARED_HOOK],
       ["page", PAGE],
     ]) {
       expect(source, name).not.toMatch(/\bfetch\(/);
     }
+  });
+
+  // Mutation: the shared accounts read through anything but the dashboard
+  // list's loader, with another session read, more than once, or without
+  // dropping an answer that arrives after the screen has gone.
+  it("W12: the shared accounts are read once, through the shared loader, on the plan's session read", () => {
+    expect(count(SHARED_HOOK, "loadSharedAccounts(")).toBe(1);
+    expect(SHARED_HOOK).toContain('loadSharedAccounts(() => readSession(undefined, "plan-mount"), browserHouseholdHttp)');
+    expect(SHARED_HOOK).not.toMatch(/getSessionSafe|getSupabaseBearerHeaders|signOut|runSignOut/);
+    expect(SHARED_HOOK).toMatch(/if \(!cancelled\) setShared\(/);
+    expect(SHARED_HOOK).toMatch(/return \(\) => \{\s*cancelled = true;\s*\};/);
+    expect(count(CONTENT, "usePlanSharedAccounts()")).toBe(1);
+  });
+
+  // Mutation: the second scope drawn without the choice offering it, or the
+  // right column drawn in the second scope without saying it is the user's
+  // own data.
+  it("W13: the second scope is drawn only while offered, and the right column then says it is the user's only", () => {
+    expect(CONTENT).toContain('scope === "with_shared" && choice.kind === "choice"');
+    expect(count(CONTENT, "nowWithShared(")).toBe(1);
+    expect(CONTENT).toContain("ownOnly={withShared !== null}");
+    expect(CONTENT).toContain("{ownOnly && <p");
+    expect(CONTENT).toContain('if (choice.kind === "none") return null;');
   });
 
   // Mutation: the body asks for the transaction list, or carries anything
@@ -94,6 +119,7 @@ describe("the plan screen's summary read", () => {
   it("W5: nothing is written to browser storage or the console", () => {
     for (const [name, source] of [
       ["hook", HOOK],
+      ["shared hook", SHARED_HOOK],
       ["PlanContent", CONTENT],
       ["PlanCharts", CHARTS],
       ["planSheet", SHEET],
