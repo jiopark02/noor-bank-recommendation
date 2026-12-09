@@ -299,10 +299,10 @@ describe("bash-guard: commits must reach .githooks/pre-commit", () => {
     expect(r.stderr).toContain("git config core.hooksPath .githooks");
   });
 
-  it("reads core.hooksPath at git -C <dir>, not the hook cwd", () => {
+  it("blocks a commit through git -C <dir> as -C, before core.hooksPath is read", () => {
     const r = run(`git -C ${slash(unhooked)} commit -m "x"`, hooked);
     expect(r.status).toBe(2);
-    expect(r.stderr).toContain("git config core.hooksPath .githooks");
+    expect(r.stderr).toContain("git -C <dir> is blocked");
   });
 
   it("passes a commit where core.hooksPath is .githooks", () => {
@@ -373,7 +373,7 @@ function runWithEnv(command: string, cwd: string, env: NodeJS.ProcessEnv) {
   return { status: r.status, stderr: r.stderr };
 }
 
-describe("bash-guard: the git it runs never comes from the current or target directory", () => {
+describe("bash-guard: the git it runs never comes from the hook cwd, and a -C commit is blocked", () => {
   let repo: string;
   let marker: string;
   beforeAll(() => {
@@ -398,15 +398,10 @@ describe("bash-guard: the git it runs never comes from the current or target dir
     for (const [k, v] of Object.entries(process.env)) {
       if (!/^NoDefaultCurrentDirectoryInExePath$/i.test(k)) env[k] = v;
     }
-    for (const [command, cwd] of [
-      ['git commit -m "x"', repo],
-      [`git -C ${slash(repo)} commit -m "x"`, os.tmpdir()],
-    ]) {
-      const r = runWithEnv(command, cwd, env);
-      expect(fs.existsSync(marker)).toBe(false);
-      expect(r.stderr).toBe("");
-      expect(r.status).toBe(0);
-    }
+    const r = runWithEnv('git commit -m "x"', repo, env);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(r.stderr).toBe("");
+    expect(r.status).toBe(0);
   });
 
   // Elsewhere the same happens through a relative PATH entry such as ".".
@@ -421,10 +416,10 @@ describe("bash-guard: the git it runs never comes from the current or target dir
     expect(r.status).toBe(0);
   });
 
-  it("still passes a commit through git -C <local repository> from another cwd", () => {
+  it("blocks a commit through git -C <local repository> from another cwd", () => {
     const r = run(`git -C ${slash(repo)} commit -m "x"`, os.tmpdir());
-    expect(r.stderr).toBe("");
-    expect(r.status).toBe(0);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("git -C <dir> is blocked");
   });
 });
 
@@ -497,10 +492,10 @@ describe("bash-guard: UNC and device paths are blocked before they are opened", 
     expect(r.stderr).toContain("repository directory");
   });
 
-  it("still passes git add of a named file under a UNC -C (git add runs no git)", () => {
+  it("blocks git add of a named file under a UNC -C as -C (git add runs no git)", () => {
     const r = run("git -C //host.invalid/share add src/x.ts", hooked);
-    expect(r.stderr).toBe("");
-    expect(r.status).toBe(0);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("git -C <dir> is blocked");
   });
 });
 
@@ -721,5 +716,155 @@ describe("bash-guard: how git is found on PATH", () => {
     const ran = fs.readFileSync(fake.ran, "utf8").trim().split("\n");
     expect(ran.length).toBeGreaterThan(0);
     for (const line of ran) expect(path.basename(line.trim())).toBe("git.com");
+  });
+});
+
+describe("bash-guard: git -C in global-option position is blocked", () => {
+  let hooked: string;
+  beforeAll(() => {
+    hooked = makeRepo(".githooks");
+  });
+  afterAll(() => {
+    fs.rmSync(hooked, { recursive: true, force: true });
+  });
+
+  // In the source, '\\' is one backslash in the command.
+  const blocked = [
+    // Separate and attached value.
+    "git -C . status",
+    "git -C /c/dev/noor log --oneline",
+    "git -C. status",
+    "git -C/c/dev/noor status",
+    "git -C C:/dev/noor diff",
+    "git -C 'C:\\dev\\noor' status",
+    // No subcommand at all.
+    "git -C .",
+    // After other global options.
+    "git --no-pager -C . log",
+    "git -c core.autocrlf=false -C . status",
+    "git --git-dir=.git -C . status",
+    "git -p -C . log",
+    "git -C . -C sub status",
+    // Quoted, and paths with spaces.
+    'git -C "C:/Program Files/repo" status',
+    "git -C 'dir with space' status",
+    'git -C"dir with space" status',
+    'git "-C" . status',
+    "git '-C' . status",
+    // Inside compound commands.
+    "echo x && git -C . status",
+    "git status; git -C . diff",
+    "git status || git -C . log",
+    "git log | git -C . status",
+    "(git -C . status)",
+    'bash -c "git -C . status"',
+    'echo "$(git -C . rev-parse HEAD)"',
+    "echo $(git -C . rev-parse HEAD)",
+    // Wrappers and other spellings of git.
+    "env git -C . status",
+    "GIT_PAGER=cat git -C . log",
+    "/usr/bin/git -C . status",
+    "git.exe -C . status",
+    "'C:/Program Files/Git/cmd/git.exe' -C . status",
+    // Subcommands with rules of their own, when those rules pass.
+    "git -C . push origin main",
+    "git -C . add src/x.ts",
+    "git -C . stage src/x.ts",
+    "git -C . commit -m x",
+    "git -C . fetch",
+  ];
+  for (const command of blocked) {
+    it(`blocks: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain("git -C <dir> is blocked");
+      expect(r.stderr).toContain("from the current directory");
+    });
+  }
+
+  // A rule that reads the command alone still names its own cause.
+  const otherRuleFirst: Array<[string, string]> = [
+    ["git -C . push --force", "force push"],
+    ["git -C . add -A", "whole-tree staging"],
+    ["git -C . commit -a -m x", "commit -a"],
+    ["git -C . commit --no-verify -m x", "--no-verify"],
+    ["git -C . -c core.hooksPath=/x status", "core.hooksPath"],
+    ["git --git-dir=.git -C . commit -m x", "--git-dir"],
+  ];
+  for (const [command, reason] of otherRuleFirst) {
+    it(`names the other rule first: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain(reason);
+    });
+  }
+
+  const passed = [
+    // -C of other programs.
+    "make -C build",
+    "tar -C /tmp -xf a.tar",
+    "grep -C 3 foo src/x.ts",
+    "rg -C 2 foo",
+    "echo git -C . status",
+    // -C after the git subcommand is that subcommand's option.
+    "git log -C",
+    "git log -C -M --stat",
+    "git diff -C HEAD~1",
+    "git blame -C src/x.ts",
+    "git grep -C 3 foo",
+    "git commit -C HEAD",
+    "git log --oneline -- -C",
+    // Lowercase -c is another option.
+    "git -c core.autocrlf=false status",
+    // No -C at all.
+    "git status",
+    "git --no-pager log",
+  ];
+  for (const command of passed) {
+    it(`passes: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+    });
+  }
+
+  // A stand-in git on PATH leaves a marker whenever the guard runs it. The
+  // commit without -C proves the stand-in runs; the one with -C must not.
+  it("blocks a -C commit before the guard runs any git", () => {
+    const win = process.platform === "win32";
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bash-guard-dashc-"));
+    const marker = path.join(dir, "RAN");
+    try {
+      if (win) {
+        fs.copyFileSync(process.execPath, path.join(dir, "git.exe"));
+        const leave = `require("fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n");`;
+        fs.writeFileSync(path.join(dir, "config"), `${leave} process.stdout.write(".githooks\\n");`);
+        fs.writeFileSync(path.join(dir, "rev-parse"), `${leave} process.stdout.write(${JSON.stringify(hooked + "\n")});`);
+      } else {
+        const script = [
+          "#!/bin/sh",
+          `echo ran >> '${marker}'`,
+          'case "$3" in',
+          "  config) echo .githooks ;;",
+          `  rev-parse) echo '${hooked}' ;;`,
+          "esac",
+        ].join("\n");
+        fs.writeFileSync(path.join(dir, "git"), script + "\n");
+        fs.chmodSync(path.join(dir, "git"), 0o755);
+      }
+      const env = envWithPath(dir);
+
+      const control = runWithEnv('git commit -m "x"', hooked, env);
+      expect(control.status).toBe(0);
+      expect(fs.existsSync(marker)).toBe(true);
+      fs.rmSync(marker);
+
+      const r = runWithEnv(`git -C ${slash(hooked)} commit -m "x"`, os.tmpdir(), env);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain("git -C <dir> is blocked");
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
