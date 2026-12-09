@@ -23,6 +23,11 @@
 //     path or starts a process in one, since on Windows that alone can
 //     authenticate to a remote host
 //   - commits when git is not found on PATH (absolute entries only)
+//   - runs git in another directory with the global option -C (as its own
+//     word or with the path attached, after any other global options); -C
+//     after the subcommand (git log -C, git commit -C HEAD) is that
+//     subcommand's own option and passes. A rule that reads the command alone
+//     answers first; the -C block comes before the guard runs any git
 //   - force-pushes (--force, -f, --force-with-lease, +refspec)
 //   - edits in place with sed (-i / --in-place), which rewrites CRLF files
 // Anything else exits 0 with no output, so the normal permission flow applies.
@@ -43,8 +48,6 @@
 //     are seen only in front of the git word itself
 //   - prefixes of --no-verify shorter than --no-veri
 //   - edits to .githooks/pre-commit itself, or to git config other than by -c
-//   - a relative -F path under git -C <dir>, which is resolved against the
-//     hook cwd, not <dir>
 //   - a network share reached indirectly: the UNC and device check reads only
 //     how a path is spelled, so a share mapped to a drive letter (Z:\...), a
 //     junction or symbolic link to one, a .git file whose gitdir (or a
@@ -97,6 +100,8 @@ const MESSAGES = {
     "bash-guard: commit is blocked because its repository directory (git -C, the hook cwd or the repository top) is a UNC or device path, which the guard does not open; commit from a local checkout.",
   networkMessageFile:
     "bash-guard: commit -F / --file names a UNC or device path, which the guard does not open; write the message to a local file and pass that.",
+  gitDashC:
+    "bash-guard: git -C <dir> is blocked; run the git command from the current directory without -C.",
   push: "bash-guard: force push is blocked; push without force or ask the operator.",
   sed: "bash-guard: sed -i rewrites line endings on this CRLF tree; use the Edit tool or perl -i and check the CR count.",
 };
@@ -612,7 +617,7 @@ function isNoVerify(longName) {
   return longName.length >= "--no-veri".length && "--no-verify".startsWith(longName);
 }
 
-function checkGitCommit(args, raw, cwd, repoDir, networkDirArg) {
+function checkGitCommit(args, raw, cwd, repoDir, networkDirArg, dashC) {
   const p = parseArgs(
     args,
     ["m", "F", "c", "C", "t", "u", "S"],
@@ -647,6 +652,8 @@ function checkGitCommit(args, raw, cwd, repoDir, networkDirArg) {
     }
   }
   if (networkDirArg || isNetworkOrDevicePath(repoDir)) return MESSAGES.networkRepoDir;
+  // Before git is looked up or run: a -C commit never starts a git process.
+  if (dashC) return MESSAGES.gitDashC;
   if (!resolveGit()) return MESSAGES.gitNotFound;
   return checkHooksPath(repoDir) || checkHookFile(repoDir);
 }
@@ -706,8 +713,11 @@ function checkCommand(cmd, cwd, depth) {
     // Windows would turn //host into /host).
     let networkDirArg = false;
     let gitDirOption = false;
+    // -C in global-option position, as "-C <dir>" or with the path attached.
+    let dashC = false;
     while (k < args.length && args[k].startsWith("-")) {
       const a = args[k];
+      if (a.startsWith("-C")) dashC = true;
       if (a.startsWith("--config-env=") && HOOKS_PATH_SETTING.test(a.slice("--config-env=".length))) {
         return MESSAGES.hooksPathOverride;
       }
@@ -730,13 +740,15 @@ function checkCommand(cmd, cwd, depth) {
     }
     const sub = args[k];
     const rest = args.slice(k + 1);
+    const dashCReason = dashC ? MESSAGES.gitDashC : null;
     // git stage is a built-in synonym of git add, not an alias.
-    if (sub === "add" || sub === "stage") return checkGitAdd(rest);
+    if (sub === "add" || sub === "stage") return checkGitAdd(rest) || dashCReason;
     if (sub === "commit") {
       if (gitDirEnv || gitDirOption) return MESSAGES.gitDirOverride;
-      return checkGitCommit(rest, cmd.raw, cwd, repoDir, networkDirArg);
+      return checkGitCommit(rest, cmd.raw, cwd, repoDir, networkDirArg, dashC);
     }
-    if (sub === "push") return checkGitPush(rest);
+    if (sub === "push") return checkGitPush(rest) || dashCReason;
+    return dashCReason;
   }
   return null;
 }
