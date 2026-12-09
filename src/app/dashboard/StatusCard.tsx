@@ -85,8 +85,8 @@ function Breakdown({
 
 /**
  * The status card at the top of the dashboard: one dot and one line. When
- * the status carries a breakdown, the status line opens it. A short status
- * may carry one link row to where the move can be made; it only goes
+ * the status carries a breakdown, the status line opens it. A short or free
+ * status may carry one link row to where the move can be made; it only goes
  * somewhere, it changes nothing. The open breakdown offers the choice of
  * safety floor on its own line (SafetyFloorPicker); `onFloorSaved` is called
  * after a save, for the screen to read the figures again without dropping
@@ -101,7 +101,8 @@ export default function StatusCard({
 }) {
   const [open, setOpen] = useState(false);
   const breakdown = status.kind === "held_back" ? null : status.breakdown;
-  const action = status.kind === "short" ? status.action : null;
+  const action =
+    status.kind === "short" ? status.action : status.kind === "free" ? status.action ?? null : null;
 
   const head = (
     <>

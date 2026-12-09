@@ -1556,6 +1556,18 @@ function shortfallPick(
 }
 
 /**
+ * The amount of the engine's pick when it is a move into savings
+ * (move_to_emergency) with an amount above zero, or null.
+ */
+function savingsMoveCents(next: ScreenNextAction | null): number | null {
+  const pick = next === null ? null : next.pick;
+  if (pick !== null && pick.kind === "move_to_emergency" && pick.amountCents !== null && pick.amountCents > 0) {
+    return pick.amountCents;
+  }
+  return null;
+}
+
+/**
  * The keep-back breakdown under the status line, or null when none is drawn:
  * the figure was not computed, the engine does not allow it to be shown, any
  * amount it needs was not sent, or the engine picked a shortfall in checking
@@ -1605,13 +1617,15 @@ export function keepBreakdown(
  * amount the summary sent, formatted once; nothing is added or taken away.
  *   short     - draw a status dot and `line`; `action`, when not null, is a
  *               link row under it to where the move can be made
- *   free      - draw a status dot and `line`
+ *   free      - draw a status dot and `line`; `action`, present only when the
+ *               engine picked a move into savings, is a link row under it
+ *               to where the user can make that move themselves
  *   held_back - draw a grey dot and `line`, which names no amount
  * `breakdown`, when not null, is what the status line opens to (keepBreakdown).
  */
 export type DashboardStatus =
   | { kind: "short"; line: string; action: DashboardLink | null; breakdown: KeepBreakdown | null }
-  | { kind: "free"; line: string; breakdown: KeepBreakdown | null }
+  | { kind: "free"; line: string; action?: DashboardLink; breakdown: KeepBreakdown | null }
   | { kind: "held_back"; line: string };
 
 /**
@@ -1623,7 +1637,9 @@ export type DashboardStatus =
  *      with the move as the action. It is the one shortfall amount on the
  *      card; the safe-to-spend amount is not drawn beside it.
  *   3. Otherwise the safe-to-spend amount: 0 or more is free to spend, below
- *      0 is short by its absolute value, with no action.
+ *      0 is short by its absolute value, with no action. Free to spend
+ *      carries the engine's move into savings (move_to_emergency) with an
+ *      amount above zero as its action; short by never does.
  * The engine picks a shortfall only when it computed the figure, so rule 1
  * never hides a shortfall the figure would have shown.
  *
@@ -1665,7 +1681,15 @@ export function dashboardStatus(
     return { kind: "short", line: `${formatCents(-s.amountCents)} short by ${day}`, action: null, breakdown };
   }
   const word = s.horizon.rule === "next_income_date" ? "until" : "through";
-  return { kind: "free", line: `${formatCents(s.amountCents)} free to spend ${word} ${day}`, breakdown };
+  const line = `${formatCents(s.amountCents)} free to spend ${word} ${day}`;
+  const toSavings = savingsMoveCents(next);
+  if (toSavings === null) return { kind: "free", line, breakdown };
+  return {
+    kind: "free",
+    line,
+    action: { href: "/money", label: `Move ${formatCents(toSavings)} to savings` },
+    breakdown,
+  };
 }
 
 /** One charge coming up: its first letter, name, expected date and amount. */
