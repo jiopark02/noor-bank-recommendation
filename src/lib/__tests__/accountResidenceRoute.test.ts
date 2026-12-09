@@ -27,6 +27,8 @@ import { AuthApiError } from "@supabase/supabase-js";
  *   A10 the state, a user id or an error's message written to a log line, or
  *       every line written at one level
  *   A11 the update made an upsert or an insert
+ *   A12 a write client that cannot be made answered as saved, or as anything
+ *       but 500, or logged other than as a failed write with its code
  */
 
 const NOW = "2026-12-09T12:00:00.000Z";
@@ -38,6 +40,8 @@ type Answer = { data: unknown; error: unknown };
 const state = {
   /** createServerClient and createAdminClient throw when false. */
   keyConfigured: true,
+  /** createAdminClient alone throws when true; the token is still verified. */
+  adminClientFails: false,
   getUserThrows: false,
   getUserCalls: 0,
   users: [] as Row[],
@@ -122,7 +126,10 @@ function client() {
 
 vi.mock("@/lib/supabase", () => ({
   createServerClient: () => client(),
-  createAdminClient: () => client(),
+  createAdminClient: () => {
+    if (state.adminClientFails) throw new Error("SUPABASE_SERVICE_ROLE_KEY is required");
+    return client();
+  },
   isSupabaseConfigured: () => true,
   isSupabaseAdminConfigured: () => state.keyConfigured,
 }));
@@ -178,6 +185,7 @@ function lines(): string[] {
 
 beforeEach(() => {
   state.keyConfigured = true;
+  state.adminClientFails = false;
   state.getUserThrows = false;
   state.getUserCalls = 0;
   state.users = [
@@ -434,6 +442,24 @@ describe("/api/account/residence", () => {
     for (const secret of ["WY", "wy", "user-a", "user-b", SECRET, "drop table"]) {
       expect(all, secret).not.toContain(secret);
     }
+  });
+
+  it("A12 a write client that cannot be made after a verified token is 500, logged, and writes nothing", async () => {
+    state.adminClientFails = true;
+    const res = await put({ state: "CA" });
+    expect(res.status).toBe(500);
+    expect(res.json).toEqual({
+      error: "We couldn't save that just now. Please try again.",
+      code: "SERVER_ERROR",
+    });
+    expect(res.cache).toBe("private, no-store");
+    expect(state.getUserCalls).toBe(1);
+    expect(state.updates).toEqual([]);
+    expect(state.otherWrites).toBe(0);
+    expect(state.users[0].residence_state).toBeNull();
+    expect(leveled).toEqual([
+      ["error", "[account-residence] method=PUT outcome=failed code=client_unavailable"],
+    ]);
   });
 
   it("A11 changes the users table only by update", async () => {

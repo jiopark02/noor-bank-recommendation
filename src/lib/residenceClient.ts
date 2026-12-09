@@ -1,6 +1,10 @@
 import type { SessionReadResult } from "./supabase-browser";
-import { isResidenceState } from "./depositAccounts";
-import { US_STATES, isUsStateCode } from "./residence";
+import {
+  RESIDENCE_MESSAGES,
+  US_STATES,
+  isResidenceState,
+  isUsStateCode,
+} from "./residence";
 import { householdCall, isOk, type HouseholdHttp } from "./householdClient";
 import { withFetchTimeout } from "./screenFetchTimeout";
 
@@ -8,8 +12,9 @@ import { withFetchTimeout } from "./screenFetchTimeout";
  * The residence state field on the settings screen: what it offers, which
  * option shows as chosen, whether there is anything to save, the one request
  * that reads and the one that saves, and how a save ended. The screen only
- * lays these out. Client-safe: no server module is imported here, and nothing
- * here reads or writes browser storage.
+ * lays these out. Client-safe: no server module is imported here, by value or
+ * through another module (a test follows the imports), and nothing here reads
+ * or writes browser storage.
  *
  * A stored value the field does not offer (a code of the stored form that is
  * not in US_STATES) is shown as itself and stays chosen until the user picks
@@ -23,7 +28,8 @@ export const RESIDENCE_PATH = "/api/account/residence";
  * How long the field waits for either request. The route reads or writes one
  * row and calls no other provider. A save cut off at this limit is not called
  * a failure: the server may still have stored it, so the field says it could
- * not confirm and reads the stored value again.
+ * not confirm and reads the stored value again (ResidenceSaveOutcome,
+ * "unknown").
  */
 export const RESIDENCE_FETCH_TIMEOUT_MS = 15_000;
 
@@ -41,6 +47,9 @@ export const RESIDENCE_UI = {
   retry: "Try again",
   saved: "Saved.",
   refused: "We couldn't save that state.",
+  signedOut: "Your session has ended. Please sign in again.",
+  noProfile: RESIDENCE_MESSAGES.RESIDENCE_NO_PROFILE,
+  notSaved: "We couldn't save that just now. Please try again.",
   unconfirmed: "We couldn't confirm that was saved.",
   unlisted: (code: string) => `${code} (not in our list)`,
 } as const;
@@ -113,19 +122,42 @@ export async function loadResidence(
 }
 
 /**
- * How a save ended, as far as the field can know:
- *   saved    the server answered 2xx: the state is stored
- *   refused  the server answered 4xx: the request was turned away before any
- *            write, so the stored state is unchanged
- *   unknown  everything else: no answer was read, or a 5xx or another
- *            status. The state may or may not have been stored.
+ * The codes of a 503 the route gives before it writes anything: its
+ * authentication could not be completed on our side (authRefusalResponse).
+ * Such an answer says the state was not stored. A test holds these to what
+ * authRefusalResponse answers.
  */
-export type ResidenceSaveOutcome = "saved" | "refused" | "unknown";
+export const RESIDENCE_NOT_WRITTEN_503_CODES: ReadonlyArray<string> = [
+  "ADMIN_UNCONFIGURED",
+  "AUTH_UNAVAILABLE",
+];
+
+/**
+ * How a save ended, as far as the field can know:
+ *   saved       the server answered 2xx: the state is stored
+ *   signed_out  401: the session was not accepted; nothing was written
+ *   no_profile  409: the user has no profile row yet; nothing was written
+ *   refused     any other 4xx: turned away before any write
+ *   not_saved   certainly not stored: no request went out (no session, or
+ *               the session could not be read), or a 503 whose code says the
+ *               route stopped before any write
+ *   unknown     everything else: no answer was read (a timeout or the
+ *               network), or another 5xx or status. The state may or may
+ *               not have been stored.
+ */
+export type ResidenceSaveOutcome =
+  | "saved"
+  | "signed_out"
+  | "no_profile"
+  | "refused"
+  | "not_saved"
+  | "unknown";
 
 /**
  * Saves the state: one PUT with the session's access token and `state` only
- * (`null` clears it). With no session nothing is sent. Never throws; the
- * outcome is read from the status alone.
+ * (`null` clears it). With no session nothing is sent. Never throws. The
+ * outcome is read from the status, and for a 503 from its code too; no other
+ * part of the answer is read.
  */
 export async function saveResidence(
   read: () => Promise<SessionReadResult>,
@@ -133,28 +165,60 @@ export async function saveResidence(
   state: string | null,
   timeoutMs: number = RESIDENCE_FETCH_TIMEOUT_MS
 ): Promise<ResidenceSaveOutcome> {
+  let session: SessionReadResult;
   try {
-    const session = await read();
+    session = await read();
+  } catch {
+    // The session could not be read, so nothing was sent.
+    return "not_saved";
+  }
+  try {
     const outcome = await withFetchTimeout(timeoutMs, (signal) =>
       householdCall(session, http, RESIDENCE_PATH, "PUT", { state }, signal)
     );
+    if (outcome.kind === "session") return "not_saved";
     if (outcome.kind !== "answer") return "unknown";
     const status = outcome.status;
     if (status >= 200 && status <= 299) return "saved";
+    if (status === 401) return "signed_out";
+    if (status === 409) return "no_profile";
     if (status >= 400 && status <= 499) return "refused";
+    const code = outcome.body.code;
+    if (status === 503 && typeof code === "string" && RESIDENCE_NOT_WRITTEN_503_CODES.indexOf(code) >= 0) {
+      return "not_saved";
+    }
     return "unknown";
   } catch {
+    // The request may have gone out before the throw.
     return "unknown";
   }
 }
 
 /**
  * What follows a save: whether the stored value is read again, and the
- * sentence to show. After an unknown outcome it is read again, since what
- * the server now holds is the only way the field can show whether it changed.
+ * sentence to show; every outcome but "saved" is shown as a failure. Only an
+ * unknown outcome reads again, since what the server now holds is then the
+ * only way the field can show whether it changed; after every other outcome
+ * the stored value is known (saved) or known to be unchanged.
  */
 export function afterResidenceSave(outcome: ResidenceSaveOutcome): { reload: boolean; notice: string } {
-  if (outcome === "saved") return { reload: false, notice: RESIDENCE_UI.saved };
-  if (outcome === "refused") return { reload: false, notice: RESIDENCE_UI.refused };
-  return { reload: true, notice: RESIDENCE_UI.unconfirmed };
+  switch (outcome) {
+    case "saved":
+      return { reload: false, notice: RESIDENCE_UI.saved };
+    case "signed_out":
+      return { reload: false, notice: RESIDENCE_UI.signedOut };
+    case "no_profile":
+      return { reload: false, notice: RESIDENCE_UI.noProfile };
+    case "refused":
+      return { reload: false, notice: RESIDENCE_UI.refused };
+    case "not_saved":
+      return { reload: false, notice: RESIDENCE_UI.notSaved };
+    case "unknown":
+      return { reload: true, notice: RESIDENCE_UI.unconfirmed };
+    default: {
+      // An outcome added without an answer here fails to compile.
+      const unhandled: never = outcome;
+      return unhandled;
+    }
+  }
 }

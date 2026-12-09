@@ -21,10 +21,13 @@ import {
  *
  * The option shown as chosen is the stored value (selectValueFor), including
  * a stored code the list does not offer, which is shown as itself. Save sends
- * only when the choice differs from the stored value (residenceToSend). A save
- * ends one of three ways (residenceClient.ts): saved, refused (a 4xx; nothing
- * changed), or not confirmed (no answer or a 5xx), after which the stored
- * value is read again.
+ * only when the choice differs from the stored value (residenceToSend). How a
+ * save ended, the sentence it shows and whether the stored value is read
+ * again are decided in residenceClient.ts (ResidenceSaveOutcome,
+ * afterResidenceSave): only a save whose outcome is unknown reads it again.
+ *
+ * The visible label names the select only while the select is drawn; while
+ * the value loads or cannot be read, the same words are plain text.
  *
  * Every decision is in residenceClient.ts; this file lays them out. It writes
  * nothing to browser storage.
@@ -88,9 +91,13 @@ export default function ResidenceStateField() {
 
   return (
     <div className="px-4 py-3 font-ui">
-      <label htmlFor="residence-state" className="block text-[15px] text-ui-ink">
-        {RESIDENCE_UI.label}
-      </label>
+      {view === "ready" ? (
+        <label htmlFor="residence-state" className="block text-[15px] text-ui-ink">
+          {RESIDENCE_UI.label}
+        </label>
+      ) : (
+        <p className="text-[15px] text-ui-ink">{RESIDENCE_UI.label}</p>
+      )}
 
       {view === "loading" && (
         <p className="mt-2 text-[13px] text-ui-muted" role="status">
