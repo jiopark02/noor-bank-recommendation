@@ -24,8 +24,9 @@
 //     the user's own figures, when the user's total counts it; a note says so
 //     only when a shared account was left out that way. When a counted
 //     account on either side is missing one of those parts, it cannot be
-//     matched, and a note says the combined figure may count it twice. This
-//     is decided on every answer; nothing is kept.
+//     matched; when a counted account on the other side agrees with it on
+//     every part both carry, a note says the combined figure may count it
+//     twice. This is decided on every answer; nothing is kept.
 //   - The right column ("until the next cycle") draws only amounts the
 //     summary sent (dashboardStatus and keepBreakdown), formatted once;
 //     nothing is projected here. Moves the user approved are listed under
@@ -129,7 +130,7 @@ export const COMBINED_SHARED_MISSING = "The shared accounts can't be added up ye
 export const COMBINED_NONE_COUNTED = "No account can be counted yet, so there is no combined figure.";
 export const COUNTED_ONCE_NOTE =
   "An account in both your accounts and the shared ones is counted once, with your figures.";
-/** Under the combined figure when an account could not be matched against the other side. */
+/** Under the combined figure when an account could not be matched, and may be a copy of one on the other side. */
 export const MAY_COUNT_TWICE_NOTE =
   "Some accounts are missing a detail needed to match them, so an account in both lists may be counted twice here.";
 
@@ -357,6 +358,27 @@ function ownCounted(mine: PlanNetWorth, accounts: PlanAccount[] | null): PlanAcc
   return accounts.filter(isCounted);
 }
 
+function present(value: string | null): value is string {
+  return value !== null && value.trim() !== "";
+}
+
+/**
+ * Whether two accounts could be the same account when one of them has no
+ * full look-alike key: every part of the key (bank name, type, subtype, last
+ * digits, account name) that both carry is the same. A part either lacks
+ * says nothing either way; one part both carry that differs rules it out.
+ */
+function couldBeSameAccount(a: PlanAccount, b: PlanAccount): boolean {
+  const pa = [a.institutionName, a.type, a.subtype, a.mask, a.name];
+  const pb = [b.institutionName, b.type, b.subtype, b.mask, b.name];
+  for (let i = 0; i < pa.length; i++) {
+    const x = pa[i];
+    const y = pb[i];
+    if (present(x) && present(y) && x !== y) return false;
+  }
+  return true;
+}
+
 /** The look-alike keys of `accounts`, each once; an account missing a part has none. */
 function keysOf(accounts: PlanAccount[]): string[] {
   const keys: string[] = [];
@@ -379,9 +401,11 @@ function keysOf(accounts: PlanAccount[]): string[] {
  * On a total:
  *   countedOnce   - a shared account that would have been counted was left
  *                   out because the user's total counts the same account
- *   mayCountTwice - both sides count an account, and a counted account on
- *                   either side is missing a part of its look-alike key, so
- *                   it could not be matched; the total is still given
+ *   mayCountTwice - a counted account on either side is missing a part of
+ *                   its look-alike key, so it could not be matched, and a
+ *                   counted account on the other side agrees with it on
+ *                   every part both carry (couldBeSameAccount); the total
+ *                   is still given
  */
 export type Combined =
   | { kind: "total"; total: Total; countedOnce: boolean; mayCountTwice: boolean }
@@ -406,9 +430,11 @@ export function combinedNetWorth(mine: PlanNetWorth, accounts: PlanAccount[] | n
     return key !== null && keys.indexOf(key) >= 0;
   });
   const sharedKept = sharedCounted.filter((a) => skipped.indexOf(a) < 0);
-  const unmatchable = (list: PlanAccount[]) => list.some((a) => lookAlikeKey(a) === null);
-  const mayCountTwice =
-    mineCounted.length > 0 && sharedKept.length > 0 && (unmatchable(mineCounted) || unmatchable(sharedKept));
+  // An account without a full key can still be a copy of one on the other
+  // side, but only of one whose parts agree with every part both have.
+  const unmatchedCopy = (list: PlanAccount[], other: PlanAccount[]) =>
+    list.some((a) => lookAlikeKey(a) === null && other.some((b) => couldBeSameAccount(a, b)));
+  const mayCountTwice = unmatchedCopy(mineCounted, sharedKept) || unmatchedCopy(sharedKept, mineCounted);
   return {
     kind: "total",
     total: addTotals(mine.kind === "total" ? mine : ZERO, rest.kind === "total" ? rest : ZERO),

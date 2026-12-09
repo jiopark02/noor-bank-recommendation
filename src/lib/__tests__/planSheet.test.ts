@@ -336,21 +336,37 @@ describe("an account in both lists", () => {
     expect(figures(notUsd.columns[2]).notes).toEqual([]);
   });
 
-  // Mutation: the may-count-twice note left out, the total withheld with it,
-  // or the note given when one side counts nothing to match against.
-  it("S21: a counted account on either side with a part missing gives the may-count-twice note and keeps the total", () => {
+  // Mutation: the may-count-twice note left out for a possible copy, the
+  // total withheld with it, or the note given for an account that differs
+  // from every counted account on the other side in a part both carry.
+  it("S21: an account missing a part gives the may-count-twice note only beside a possible copy, and keeps the total", () => {
     const noMask = account({ accountId: "chk", name: "Everyday", mask: null, currentCents: CASH });
-    const mineSide = nowWithShared(answerOf([noMask]), [owner([{ accounts: [other] }])]);
+    // A possible copy: the same in every part both carry, last digits missing.
+    const copyNoMask = { ...same, mask: null };
+    const mineSide = nowWithShared(answerOf([noMask]), [owner([{ institutionName: "Bank 1", accounts: [copyNoMask] }])]);
     expect(figures(mineSide.columns[2])).toMatchObject({
-      net: { amount: formatCents(CASH + 50_000) },
+      net: { amount: formatCents(CASH + CASH) },
       notes: [MAY_COUNT_TWICE_NOTE],
     });
-    const sharedSide = nowWithShared(answerOf(), [owner([{ accounts: [{ ...other, mask: null }] }])]);
+    const sharedSide = nowWithShared(answerOf(), [owner([{ institutionName: "Bank 1", accounts: [copyNoMask] }])]);
     expect(figures(sharedSide.columns[2])).toMatchObject({
-      net: { amount: formatCents(CASH + 50_000) },
+      net: { amount: formatCents(CASH + CASH) },
       notes: [MAY_COUNT_TWICE_NOTE],
     });
-    const nothingToMatch = nowWithShared(answerOf([noMask]), [owner([{ accounts: [{ ...other, currency: "EUR" }] }])]);
+    // Another bank and another subtype: never the same account, so no note.
+    const elsewhere = nowWithShared(answerOf([noMask]), [owner([{ institutionName: "Bank 2", accounts: [other] }])]);
+    expect(figures(elsewhere.columns[2])).toMatchObject({ net: { amount: formatCents(CASH + 50_000) }, notes: [] });
+    const elsewhereShared = nowWithShared(answerOf(), [owner([{ accounts: [{ ...other, mask: null }] }])]);
+    expect(figures(elsewhereShared.columns[2]).notes).toEqual([]);
+    // Any one part both carry that differs rules the copy out.
+    for (const differs of [{ name: "Other" }, { subtype: "savings" }, { type: "investment" }]) {
+      const view = nowWithShared(answerOf([noMask]), [owner([{ institutionName: "Bank 1", accounts: [{ ...copyNoMask, ...differs }] }])]);
+      expect(figures(view.columns[2]).notes, JSON.stringify(differs)).toEqual([]);
+    }
+    const otherBank = nowWithShared(answerOf([noMask]), [owner([{ institutionName: "Bank 9", accounts: [copyNoMask] }])]);
+    expect(figures(otherBank.columns[2]).notes).toEqual([]);
+    // Nothing counted on the other side to be a copy of.
+    const nothingToMatch = nowWithShared(answerOf([noMask]), [owner([{ institutionName: "Bank 1", accounts: [{ ...copyNoMask, currency: "EUR" }] }])]);
     expect(figures(nothingToMatch.columns[2]).notes).toEqual([]);
     const allKeyed = nowWithShared(answerOf(), [owner([{ accounts: [other] }])]);
     expect(figures(allKeyed.columns[2]).notes).toEqual([]);
