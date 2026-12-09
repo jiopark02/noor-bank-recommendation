@@ -868,3 +868,132 @@ describe("bash-guard: git -C in global-option position is blocked", () => {
     }
   });
 });
+
+describe("bash-guard: git global options before the subcommand", () => {
+  let hooked: string;
+  beforeAll(() => {
+    hooked = makeRepo(".githooks");
+  });
+  afterAll(() => {
+    fs.rmSync(hooked, { recursive: true, force: true });
+  });
+
+  // --shallow-file takes a separate value, which is skipped, so the rules of
+  // the real subcommand still answer.
+  const ruleAfterValue: Array<[string, string]> = [
+    ["git --shallow-file x push --force", "force push"],
+    ["git --shallow-file x -C . status", "git -C <dir> is blocked"],
+    ["git --shallow-file x commit -a -m y", "commit -a"],
+    ["git --shallow-file x add -A", "whole-tree staging"],
+    ["git --namespace ns push --force", "force push"],
+    // Without "=", --exec-path makes git print the path and exit; the guard
+    // still reads the next word as the subcommand, which can only over-block.
+    ["git --exec-path push --force", "force push"],
+  ];
+  for (const [command, reason] of ruleAfterValue) {
+    it(`blocks with the subcommand's own rule: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain(reason);
+    });
+  }
+
+  const unknown = [
+    "git --frobnicate x push --force",
+    "git --frobnicate status",
+    "git --super-prefix sub/ status",
+    "git --no-pag log",
+    "git -x status",
+    "git -pP log",
+    "git -ccore.autocrlf=false status",
+    "git -- status",
+    "git --no-pager --frobnicate x commit -m y",
+  ];
+  for (const command of unknown) {
+    it(`blocks an option the guard does not know: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain("global option the guard does not know");
+    });
+  }
+
+  const passed = [
+    "git --version",
+    "git -v",
+    "git --help",
+    "git -h",
+    "git --no-pager log",
+    "git -P log",
+    "git -p log",
+    "git --paginate log",
+    "git --git-dir=.git status",
+    "git --work-tree=. status",
+    "git --exec-path",
+    "git --exec-path=/x status",
+    "git --html-path",
+    "git --man-path",
+    "git --info-path",
+    "git --list-cmds=main",
+    "git --shallow-file x status",
+    "git --shallow-file x push origin main",
+    "git --attr-source HEAD status",
+    "git --attr-source=HEAD status",
+    "git --namespace ns log",
+    "git --bare status",
+    "git --no-replace-objects log",
+    "git --no-lazy-fetch status",
+    "git --no-optional-locks status",
+    "git --no-advice status",
+    "git --literal-pathspecs status",
+    "git --glob-pathspecs status",
+    "git --noglob-pathspecs status",
+    "git --icase-pathspecs status",
+    "git -c core.autocrlf=false --no-pager log",
+  ];
+  for (const command of passed) {
+    it(`passes: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+    });
+  }
+
+  // git turns -v / --version into "git version" and -h / --help into
+  // "git help", and every word after it is an argument of that subcommand, so
+  // git runs neither push nor -C here.
+  const versionOrHelp = [
+    "git --version --build-options",
+    "git -v --build-options",
+    "git --help -a",
+    "git --help -g",
+    "git -h -a",
+    "git --no-pager --version --build-options",
+    "git --version push --force",
+    "git --help push --force",
+    "git --help commit -a",
+    "git --version --frobnicate x push --force",
+    "git --version -C . status",
+  ];
+  for (const command of versionOrHelp) {
+    it(`passes words after version or help: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+    });
+  }
+
+  // Options before -v / --version / -h / --help are still read as global ones.
+  const beforeVersionOrHelp: Array<[string, string]> = [
+    ["git -C . --version", "git -C <dir> is blocked"],
+    ["git -C . --help push", "git -C <dir> is blocked"],
+    ["git --frobnicate --version", "global option the guard does not know"],
+    ["git -c core.hooksPath=/x --help", "core.hooksPath"],
+  ];
+  for (const [command, reason] of beforeVersionOrHelp) {
+    it(`blocks an option before version or help: ${JSON.stringify(command)}`, () => {
+      const r = run(command, hooked);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain(reason);
+    });
+  }
+});
