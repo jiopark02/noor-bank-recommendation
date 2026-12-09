@@ -1917,11 +1917,20 @@ describe("the instants the engine is given", () => {
  *   - a value outside the evaluator's list passed on, or a casing
  *     folded                                                  -> "maps each …"
  *   - Plaid's null or a missing value given as a channel      -> "maps each …"
- *   - the key added to an input built without the option
- *     (the finance summary's and the chat's)                  -> "without the option …"
+ *   - the key added to an input built without the option, or
+ *     with the option set to false                            -> "without the option …"
  *   - the key sent to the screens                             -> "without the option …"
- *   - a mapped value the evaluator refuses                    -> "the evaluator accepts …"
- *   - the channel written to a log line                       -> "maps each …"
+ *   - a channel value written to a console line while the
+ *     transactions are read or the input is built             -> "maps each …"
+ *
+ * The last test guards the evaluator's side, not the mapping: it turns red
+ * when the installed evaluator throws on an input whose transactions carry
+ * every value the mapping can give, or rejects the test's product for it.
+ * The evaluator does not refuse a value outside its list either (tried by
+ * running it, not read from its source), so that test cannot show a wrong
+ * value being refused. A change to the mapping turns it red only through its
+ * first check, that the input carries exactly the listed values and null;
+ * the mapping itself is held by "maps each …".
  */
 describe("payment channel", () => {
   const CASES: Array<[string, unknown, string | null]> = [
@@ -1950,24 +1959,30 @@ describe("payment channel", () => {
     return readBankData(USER, [row(1)], ALL, RANGE, deps(plaid));
   }
 
-  function logged(): string {
-    return [vi.mocked(console.log), vi.mocked(console.warn)]
-      .flatMap((spy) => spy.mock.calls)
-      .map((args) => args.map(String).join(" "))
-      .join("\n");
-  }
-
   it("maps each Plaid value, null and a missing one to the evaluator's value, and logs none", async () => {
     vi.mocked(console.log).mockClear();
     vi.mocked(console.warn).mockClear();
-    const read = await readCases();
-    const input = toPackageInput(read, DATES, { paymentChannel: true });
-    expect(input.transactions).toHaveLength(CASES.length);
-    expect(input.transactions.map((t) => [t.transactionId, t.paymentChannel])).toEqual(
-      CASES.map(([label, , expected], i) => [`t${i}-${label}`, expected])
-    );
-    for (const t of input.transactions) expect(t).toHaveProperty("paymentChannel");
-    expect(logged()).not.toMatch(/channel|in store|online/i);
+    // console.error and console.info are not mocked for the whole file; here
+    // they are, so a channel written to any of the four is seen.
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const read = await readCases();
+      const input = toPackageInput(read, DATES, { paymentChannel: true });
+      expect(input.transactions).toHaveLength(CASES.length);
+      expect(input.transactions.map((t) => [t.transactionId, t.paymentChannel])).toEqual(
+        CASES.map(([label, , expected], i) => [`t${i}-${label}`, expected])
+      );
+      for (const t of input.transactions) expect(t).toHaveProperty("paymentChannel");
+      const lines = [vi.mocked(console.log), vi.mocked(console.warn), error, info]
+        .flatMap((spy) => spy.mock.calls)
+        .map((args) => args.map(String).join(" "))
+        .join("\n");
+      expect(lines).not.toMatch(/channel|in store|online/i);
+    } finally {
+      error.mockRestore();
+      info.mockRestore();
+    }
   });
 
   it("without the option the input is the same as before the field, and the screens never get it", async () => {
@@ -2001,7 +2016,7 @@ describe("payment channel", () => {
     for (const t of displayTransactions(read, RANGE)) expect(t).not.toHaveProperty("paymentChannel");
   });
 
-  it("the evaluator accepts every value the mapping can give", async () => {
+  it("the installed evaluator evaluates, without throwing or rejecting, an input carrying every value the mapping can give", async () => {
     const read = await readCases();
     // A product made up for the test, of the catalog's form, so the
     // evaluator has a product to replay the transactions against.
@@ -2034,6 +2049,9 @@ describe("payment channel", () => {
       residence: { state: "CA" },
       catalog: [product] as unknown as AcctInput["catalog"],
     };
+    // Every value the mapping can give is in the input this test hands over.
+    const given = new Set(input.cf.transactions.map((t) => t.paymentChannel));
+    expect(given).toEqual(new Set(["online", "in store", "other", null]));
     const out = evaluateAccounts(input) as unknown as { rejected: unknown[]; groups: unknown[] };
     expect(out.rejected).toEqual([]);
     expect(out.groups.length).toBeGreaterThan(0);
