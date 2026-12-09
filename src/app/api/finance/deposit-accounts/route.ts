@@ -55,9 +55,11 @@ function answered(body: DepositAccountsResponse): NextResponse {
 }
 
 /**
- * One line per request that reaches the work: how it ended, and codes or
- * counts only. Never a user id, the state, an amount, an account or product
- * id, or an error's message.
+ * Exactly one line for each request that passes authentication: how it
+ * ended, and codes or counts only. Never a user id, the state, an amount, an
+ * institution, an account or product id, or an error's message. A refused
+ * authentication writes no line here; authRefusalResponse logs the refusals
+ * that are ours under its own prefix.
  */
 function log(level: "info" | "warn" | "error", outcome: string, fields = ""): void {
   console[level](`[deposit-accounts] outcome=${outcome}${fields}`);
@@ -111,11 +113,19 @@ async function evaluate(request: NextRequest): Promise<NextResponse> {
   }
 
   if (!resolveDepositAccountsEnabled()) {
+    log("info", "disabled");
     return answered({ success: true, status: "disabled" });
   }
 
   // The same body and code the finance summary sends for the same condition.
-  if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
+  // Both are checked so the log line names what is missing: plaid_config
+  // (credentials, or an environment name it does not recognize), token_key,
+  // or both. The answer is the same whichever is missing.
+  const plaidReady = isPlaidConfigured();
+  const keyReady = isPlaidTokenCryptoConfigured();
+  if (!plaidReady || !keyReady) {
+    const cause = !plaidReady && !keyReady ? "both" : !plaidReady ? "plaid_config" : "token_key";
+    log("error", "unconfigured", ` code=PLAID_CRYPTO_UNCONFIGURED cause=${cause}`);
     return NextResponse.json(
       { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
       { status: 503 }
@@ -137,10 +147,12 @@ async function evaluateFor(userId: string, timeZone: unknown): Promise<NextRespo
     return failed(503, "RESIDENCE_UNAVAILABLE");
   }
   if (residence.state === null) {
+    log("info", "state_missing");
     return answered({ success: true, status: "state_missing" });
   }
   const state = residence.state;
   if (!isSupportedResidenceState(state)) {
+    log("info", "state_unsupported");
     return answered({ success: true, status: "state_unsupported" });
   }
 
@@ -152,6 +164,7 @@ async function evaluateFor(userId: string, timeZone: unknown): Promise<NextRespo
   }
   const activeConnections = allConnections.filter((c) => c.status === "active");
   if (activeConnections.length === 0) {
+    log("info", "no_bank");
     return answered({ success: true, status: "no_bank" });
   }
 
