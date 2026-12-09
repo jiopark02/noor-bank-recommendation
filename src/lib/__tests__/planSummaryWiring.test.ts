@@ -147,7 +147,7 @@ describe("the plan screen's summary read", () => {
   it("W7: the screen draws only what the parsers and planSheet return", () => {
     expect(HOOK).toContain("planSheetAnswer(response.ok, body)");
     expect(CONTENT).not.toMatch(/\.json\(\)/);
-    expect(CONTENT).toContain("planSheet(state, state.timeZone)");
+    expect(CONTENT).toContain("planSheet(state, state.timeZone, new Date())");
     expect(CHARTS).not.toMatch(/\.json\(\)|\bfetch\(/);
     // Amounts are formatted in planSheet, never in the components.
     for (const [name, source] of [["PlanContent", CONTENT], ["PlanCharts", CHARTS]]) {

@@ -26,6 +26,10 @@
 //     summary sent (dashboardStatus and keepBreakdown), formatted once;
 //     nothing is projected here. When the figure is held back, the column
 //     draws its frame and the reason.
+//   - The next step is what the dashboard draws as links for the same answer
+//     (dashboardMoney): the status card's action and Reconnect. When the
+//     dashboard draws none, the cell says so in a sentence that asks for
+//     nothing. The engine's pick is never put into words here.
 //   - The bottom row is the engine's own ratios and cushion, in the plan
 //     screen's rounding (percentOf, one decimal of months).
 //   - A missing figure is a sentence, never $0.
@@ -42,6 +46,7 @@ import {
   parseSummaryNextAction,
   type BreakdownLine,
   type DashboardLink,
+  type DashboardStatus,
   type ScreenInsights,
   type ScreenNextAction,
   type ScreenSummary,
@@ -68,7 +73,7 @@ import {
   type PlanSummaryAnswer,
 } from "@/lib/planView";
 import type { SharedConnection, SharedOwner } from "@/lib/sharedAccountsClient";
-import { NET_WORTH_BANKS_NOT_READ, NET_WORTH_NONE_COUNTED } from "@/app/dashboard/dashboardView";
+import { NET_WORTH_BANKS_NOT_READ, NET_WORTH_NONE_COUNTED, dashboardMoney } from "@/app/dashboard/dashboardView";
 
 // ---- sentences ---------------------------------------------------------------
 
@@ -129,12 +134,9 @@ export const SHORTFALL_NOT_BROKEN_DOWN =
   "Your checking is short of what's due, so this stretch isn't broken down here.";
 export const PARTS_NOT_SENT = "The parts of this figure weren't sent, so they aren't listed.";
 export const KEPT_BACK_TOTAL_LABEL = "Kept back in total";
-export const GO_TO_MONEY: DashboardLink = { href: "/money", label: "Go to Money" };
 
-export const NEXT_STEP_HELD = "A next step shows up once this figure can be worked out.";
-export const NEXT_STEP_UNKNOWN = "A next step couldn't be worked out just now.";
-export const NEXT_STEP_NONE = "No step stands out right now.";
-export const NEXT_STEP_DATA_INCOMPLETE = "A next step can't be picked until every bank is read.";
+/** The next-step cell when the dashboard draws no link for the same answer. */
+export const NEXT_STEP_NONE = "Nothing to act on here right now.";
 
 export const SAVINGS_RATE_TITLE = "Savings rate";
 export const CUSHION_TITLE = "Cushion";
@@ -534,26 +536,33 @@ export function scopeChoice(shared: SharedLoad): ScopeChoice {
 
 // ---- the right column ---------------------------------------------------------------------
 
-export interface NextStep {
-  line: string;
-  link: DashboardLink | null;
-}
+/**
+ * The next-step cell:
+ *   links - the links the dashboard draws for the same answer, in its order:
+ *           the status card's action (a shortfall's move, or a move into
+ *           savings beside a free-to-spend figure), then Reconnect while a
+ *           bank needs signing in again
+ *   none  - the dashboard draws no link for this answer: `line`, which asks
+ *           for nothing
+ */
+export type NextStep = { kind: "links"; links: DashboardLink[] } | { kind: "none"; line: string };
 
 /**
  *   held   - the figure is held back: its frame draws `line`, the reason
  *   figure - the cells: coming in, going out (lines then the total kept
- *            back), left over (lines then the result) and the next step.
- *            A cell with nothing to list draws its `line`.
+ *            back) and left over (lines then the result). A cell with
+ *            nothing to list draws its `line`.
+ * The next step is decided apart (planNextStep), so it is drawn in every
+ * state of this column.
  */
 export type NextCycle =
-  | { kind: "held"; title: string; line: string; next: NextStep }
+  | { kind: "held"; title: string; line: string }
   | {
       kind: "figure";
       title: string;
       comingIn: string;
       goingOut: { kind: "lines"; lines: BreakdownLine[]; total: BreakdownLine; note: string } | { kind: "line"; line: string };
       leftOver: { kind: "lines"; lines: BreakdownLine[]; result: BreakdownLine } | { kind: "line"; line: string };
-      next: NextStep;
     };
 
 function cycleTitle(summary: ScreenSummary): string {
@@ -572,42 +581,43 @@ function comingInLine(summary: ScreenSummary): string {
     : `No money coming in is counted through ${day}.`;
 }
 
-/** The next step, in words that ask the user to act; an amount is the engine's, formatted once. */
-export function nextStepFrom(next: ScreenNextAction | null): NextStep {
-  if (next === null) return { line: NEXT_STEP_UNKNOWN, link: null };
-  const pick = next.pick;
-  if (pick === null) {
-    return { line: next.reason === "data_incomplete" ? NEXT_STEP_DATA_INCOMPLETE : NEXT_STEP_NONE, link: null };
+/**
+ * The status card's link row, read the way the dashboard's status card reads
+ * it: a short status's action, or a free status's action when it has one.
+ */
+export function statusCardAction(status: DashboardStatus): DashboardLink | null {
+  if (status.kind === "short") return status.action;
+  if (status.kind === "free") return status.action ?? null;
+  return null;
+}
+
+/**
+ * The next step: what the dashboard draws as links for the same answer,
+ * decided by the dashboard's own function (dashboardMoney) with the same
+ * inputs, so the two screens never offer different steps. Nothing here reads
+ * the engine's pick itself. `now` is the moment the screen is drawn; the
+ * dashboard's function needs it for its own charges, and no part of the step
+ * depends on it.
+ */
+export function planNextStep(answer: LoadedPlanAnswer, timeZone: string | null, now: Date): NextStep {
+  const view = decideBankView({ hasActiveConnection: true, fetchState: "loaded", response: answer.response });
+  const money = dashboardMoney({
+    view,
+    response: answer.response,
+    planAccounts: answer.accounts,
+    nextAction: answer.nextAction,
+    timeZone,
+    now,
+  });
+  const links: DashboardLink[] = [];
+  if (money.kind === "ready") {
+    const action = statusCardAction(money.status);
+    if (action !== null) links.push(action);
   }
-  const amount = pick.amountCents !== null && pick.amountCents > 0 ? formatCents(pick.amountCents) : null;
-  switch (pick.kind) {
-    case "fix_connection":
-      return { line: "Reconnect a bank in Money so every account can be read.", link: GO_TO_MONEY };
-    case "cover_bills":
-      return {
-        line: amount ? `Add ${amount} to checking.` : "Add money to checking before your bills come due.",
-        link: GO_TO_MONEY,
-      };
-    case "move_to_checking":
-      return {
-        line: amount ? `Move ${amount} from savings.` : "Move money from savings to checking.",
-        link: GO_TO_MONEY,
-      };
-    case "move_to_emergency":
-      return {
-        line: amount ? `Consider setting aside ${amount} in savings.` : "Consider setting money aside in savings.",
-        link: null,
-      };
-    case "pay_card":
-      return {
-        line: amount ? `Consider paying ${amount} toward your credit card.` : "Consider paying down your credit card.",
-        link: null,
-      };
-    case "review_recurring":
-      return { line: "Review your recurring charges in Money.", link: GO_TO_MONEY };
-    default:
-      return { line: NEXT_STEP_NONE, link: null };
+  if ((money.kind === "ready" || money.kind === "unavailable") && money.reconnect !== null) {
+    links.push(money.reconnect);
   }
+  return links.length > 0 ? { kind: "links", links } : { kind: "none", line: NEXT_STEP_NONE };
 }
 
 export function nextCycle(response: ScreenSummaryResponse, next: ScreenNextAction | null): NextCycle | null {
@@ -617,11 +627,7 @@ export function nextCycle(response: ScreenSummaryResponse, next: ScreenNextActio
   const status = dashboardStatus(view, summary, next);
   const title = cycleTitle(summary);
   if (status.kind === "held_back") {
-    const step =
-      next !== null && next.pick !== null && next.pick.kind === "fix_connection"
-        ? nextStepFrom(next)
-        : { line: NEXT_STEP_HELD, link: null };
-    return { kind: "held", title, line: status.line, next: step };
+    return { kind: "held", title, line: status.line };
   }
   const comingIn = comingInLine(summary);
   // The engine picked a shortfall in checking: the card states it, and the
@@ -633,7 +639,6 @@ export function nextCycle(response: ScreenSummaryResponse, next: ScreenNextActio
       comingIn,
       goingOut: { kind: "line", line: SHORTFALL_NOT_BROKEN_DOWN },
       leftOver: { kind: "line", line: status.line },
-      next: { line: `${status.action.label}.`, link: GO_TO_MONEY },
     };
   }
   const b = status.breakdown;
@@ -644,7 +649,6 @@ export function nextCycle(response: ScreenSummaryResponse, next: ScreenNextActio
       comingIn,
       goingOut: { kind: "line", line: PARTS_NOT_SENT },
       leftOver: { kind: "line", line: status.line },
-      next: nextStepFrom(next),
     };
   }
   const out: BreakdownLine[] = [];
@@ -664,7 +668,6 @@ export function nextCycle(response: ScreenSummaryResponse, next: ScreenNextActio
       note: b.note,
     },
     leftOver: { kind: "lines", lines: left, result: b.result },
-    next: nextStepFrom(next),
   };
 }
 
@@ -753,16 +756,20 @@ export interface PlanSheet {
   mine: NowMine;
   /** null when the answer carried no summary: the column draws NEXT_CYCLE_TITLE and the reason. */
   nextCycle: NextCycle | null;
+  /** Drawn in every state of the right column. */
+  nextStep: NextStep;
   gauges: [Gauge, Gauge, Gauge];
 }
 
-export function planSheet(answer: LoadedPlanAnswer, timeZone: string | null): PlanSheet {
+/** `now` is the moment the screen is drawn; only the next step's decision takes it (planNextStep). */
+export function planSheet(answer: LoadedPlanAnswer, timeZone: string | null, now: Date): PlanSheet {
   const { response, accounts, insights } = answer;
   return {
     asOf: connectionsUpdatedLine(response.connections, timeZone) ?? "",
     topNote: planTopNote(response.connections, planIndicators(insights).dataProblem),
     mine: nowMine(planNetWorth(response.connections, accounts, response.summary)),
     nextCycle: nextCycle(response, answer.nextAction),
+    nextStep: planNextStep(answer, timeZone, now),
     gauges: planGauges(insights),
   };
 }

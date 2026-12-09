@@ -28,6 +28,7 @@ import {
   scopeChoice,
   type Gauge,
   type NextCycle,
+  type NextStep,
   type NowMine,
   type NowWithShared,
   type PlanScope,
@@ -132,7 +133,7 @@ function NowSharedCells({ view }: { view: NowWithShared }) {
   );
 }
 
-function NextCycleCells({ cycle, ownOnly }: { cycle: NextCycle | null; ownOnly: boolean }) {
+function NextCycleCells({ cycle, step, ownOnly }: { cycle: NextCycle | null; step: NextStep; ownOnly: boolean }) {
   const title = cycle === null ? NEXT_CYCLE_TITLE : cycle.title;
   return (
     <section aria-label={title}>
@@ -187,21 +188,32 @@ function NextCycleCells({ cycle, ownOnly }: { cycle: NextCycle | null; ownOnly: 
             </Cell>
           </>
         )}
-        {cycle !== null && (
-          <Cell heading={NEXT_STEP_TITLE}>
-            <CellLine line={cycle.next.line} />
-            {cycle.next.link !== null && (
-              <Link
-                href={cycle.next.link.href}
-                className="-mb-3 inline-flex min-h-[44px] items-center text-[15px] text-ui-ink underline underline-offset-2"
-              >
-                {cycle.next.link.label}
-              </Link>
-            )}
-          </Cell>
-        )}
+        <NextStepCell step={step} />
       </div>
     </section>
+  );
+}
+
+/** The dashboard's links for the same answer, or the sentence when it draws none. */
+function NextStepCell({ step }: { step: NextStep }) {
+  return (
+    <Cell heading={NEXT_STEP_TITLE}>
+      {step.kind === "none" && <CellLine line={step.line} />}
+      {step.kind === "links" && (
+        <ul className="mt-1">
+          {step.links.map((link) => (
+            <li key={link.label}>
+              <Link
+                href={link.href}
+                className="inline-flex min-h-[44px] items-center text-[15px] text-ui-ink underline underline-offset-2"
+              >
+                {link.label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Cell>
   );
 }
 
@@ -286,7 +298,7 @@ export default function PlanContent() {
     );
   }
 
-  const sheet = planSheet(state, state.timeZone);
+  const sheet = planSheet(state, state.timeZone, new Date());
   const choice = scopeChoice(shared);
   // The second scope is drawn only while the choice offers it.
   const withShared =
@@ -309,7 +321,7 @@ export default function PlanContent() {
           <h2 className="font-display text-[20px] text-ui-ink">{NOW_TITLE}</h2>
           {withShared === null ? <NowMineCells mine={sheet.mine} /> : <NowSharedCells view={withShared} />}
         </section>
-        <NextCycleCells cycle={sheet.nextCycle} ownOnly={withShared !== null} />
+        <NextCycleCells cycle={sheet.nextCycle} step={sheet.nextStep} ownOnly={withShared !== null} />
       </div>
 
       <div className="mt-8 grid gap-3 sm:grid-cols-3">

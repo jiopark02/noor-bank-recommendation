@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   HIDDEN_SAFE_TO_SPEND_ANSWER,
+  NEXT_ACTION_KINDS,
+  decideBankView,
   formatCents,
   formatCalendarDay,
   type ScreenInsights,
@@ -9,6 +11,7 @@ import {
 } from "../bankSummaryView";
 import { planNetWorth, type PlanAccount } from "../planView";
 import type { SharedOwner } from "../sharedAccountsClient";
+import { dashboardMoney } from "../../app/dashboard/dashboardView";
 import * as sheetModule from "../../app/plan/planSheet";
 import {
   COLUMN_COMBINED,
@@ -17,6 +20,7 @@ import {
   COUNTED_ONCE_NOTE,
   GAUGE_DATA_PROBLEM,
   KEPT_BACK_TOTAL_LABEL,
+  NEXT_STEP_NONE,
   NOTHING_OWED,
   OWN_DATA_ONLY,
   SCOPE_GROUP_LABEL,
@@ -29,6 +33,7 @@ import {
   combinedNetWorth,
   nextCycle,
   nowMine,
+  planNextStep,
   nowWithShared,
   planGauges,
   planSheet,
@@ -70,6 +75,9 @@ function account(over: Partial<PlanAccount> & { accountId: string }): PlanAccoun
     ...over,
   };
 }
+
+/** When the fixtures' screen is drawn; only the dashboard's own charges read it. */
+const NOW = new Date("2026-11-20T12:00:00Z");
 
 const CASH = 1_000_000;
 const SPENDABLE = 200_000;
@@ -367,14 +375,17 @@ describe("the right column", () => {
   });
 
   // Mutation: the breakdown drawn beside an engine-picked shortfall.
-  it("S10: an engine-picked shortfall draws the short line and the move, not the breakdown", () => {
+  it("S10: an engine-picked shortfall draws the short line and the dashboard's move, not the breakdown", () => {
     const pick: ScreenNextAction = { reason: "best", pick: { kind: "cover_bills", amountCents: 12_345 } };
-    const cycle = nextCycle(answerOf().response, pick);
-    expect(cycle).toMatchObject({
+    const answer = answerOf([CHECKING], summary(), pick);
+    expect(nextCycle(answer.response, pick)).toMatchObject({
       kind: "figure",
       goingOut: { kind: "line", line: SHORTFALL_NOT_BROKEN_DOWN },
       leftOver: { kind: "line", line: `${formatCents(12_345)} short by ${formatCalendarDay("2026-11-30")}` },
-      next: { line: `Add ${formatCents(12_345)} to checking.` },
+    });
+    expect(planNextStep(answer, "UTC", NOW)).toEqual({
+      kind: "links",
+      links: [{ href: "/money", label: `Add ${formatCents(12_345)} to checking` }],
     });
   });
 
@@ -386,7 +397,6 @@ describe("the right column", () => {
       kind: "held",
       title: "Until your next cycle",
       line: HIDDEN_SAFE_TO_SPEND_ANSWER.history_incomplete,
-      next: { line: "A next step shows up once this figure can be worked out.", link: null },
     });
     expect(strings(cycle).join(" ")).not.toMatch(DOLLARS);
     const notShown = nextCycle(answerOf([CHECKING], summary({ showable: false })).response, null);
@@ -395,7 +405,104 @@ describe("the right column", () => {
 
   // Mutation: a missing summary drawn as a column of zeros.
   it("S12: no summary gives no column figures", () => {
-    expect(planSheet(answerOf([CHECKING], null), "UTC").nextCycle).toBeNull();
+    expect(planSheet(answerOf([CHECKING], null), "UTC", NOW).nextCycle).toBeNull();
+  });
+});
+
+// ---- the next step is the dashboard's ---------------------------------------------------------
+
+describe("the next step", () => {
+  const PICKS: Array<ScreenNextAction | null> = [null, { reason: "nothing_to_do", pick: null }, { reason: "data_incomplete", pick: null }];
+  for (const kind of NEXT_ACTION_KINDS) {
+    for (const amountCents of [null, 0, 500, AMOUNT, AMOUNT + 1]) {
+      PICKS.push({ reason: "best", pick: { kind, amountCents } });
+    }
+  }
+  const SUMMARIES: Array<[string, ScreenSummary | null]> = [
+    ["free", summary()],
+    ["short", summary({ amountCents: -4_000 })],
+    ["held", summary({ status: "unavailable", reason: "history_incomplete" })],
+    ["not showable", summary({ showable: false })],
+    ["no summary", null],
+  ];
+  const CONNECTIONS: Array<[string, Connection[]]> = [
+    ["read", [ok(1)]],
+    ["sign-in needed", [ok(1), { ...ok(2), status: "login_required" }]],
+    ["failed", [ok(1), { ...ok(2), status: "failed" }]],
+  ];
+
+  /** What the dashboard draws as links, read from its own answer the way its page and status card do. */
+  function dashboardLinks(answer: LoadedPlanAnswer) {
+    const view = decideBankView({ hasActiveConnection: true, fetchState: "loaded", response: answer.response });
+    const money = dashboardMoney({
+      view,
+      response: answer.response,
+      planAccounts: answer.accounts,
+      nextAction: answer.nextAction,
+      timeZone: "UTC",
+      now: NOW,
+    });
+    const links = [];
+    if (money.kind === "ready") {
+      const s = money.status;
+      const action = s.kind === "short" ? s.action : s.kind === "free" ? (s.action ?? null) : null;
+      if (action !== null) links.push(action);
+    }
+    if ((money.kind === "ready" || money.kind === "unavailable") && money.reconnect !== null) links.push(money.reconnect);
+    return links;
+  }
+
+  // Mutation: a step the dashboard does not draw (a card payment, a move
+  // into savings above the free amount, a shortfall with no amount, a
+  // reconnect read from the engine's pick), or one it draws left out.
+  it("S18: for every pick, status and connection state, the links are exactly the dashboard's", () => {
+    let withLinks = 0;
+    let without = 0;
+    for (const next of PICKS) {
+      for (const [sName, s] of SUMMARIES) {
+        for (const [cName, connections] of CONNECTIONS) {
+          const answer = answerOf([CHECKING], s, next, connections);
+          const step = planNextStep(answer, "UTC", NOW);
+          const expected = dashboardLinks(answer);
+          const where = `${JSON.stringify(next)} / ${sName} / ${cName}`;
+          if (expected.length === 0) {
+            without++;
+            expect(step, where).toEqual({ kind: "none", line: NEXT_STEP_NONE });
+          } else {
+            withLinks++;
+            expect(step, where).toEqual({ kind: "links", links: expected });
+          }
+        }
+      }
+    }
+    expect(withLinks).toBeGreaterThan(0);
+    expect(without).toBeGreaterThan(0);
+  });
+
+  // Mutation: the reconnect read from the engine's fix_connection pick
+  // instead of the connections, or a move into savings drawn in a short or
+  // held state or above the free amount.
+  it("S19: reconnect follows the connections; a move into savings needs a free amount at least as large", () => {
+    const fix: ScreenNextAction = { reason: "best", pick: { kind: "fix_connection", amountCents: null } };
+    expect(planNextStep(answerOf([CHECKING], summary(), fix), "UTC", NOW)).toEqual({ kind: "none", line: NEXT_STEP_NONE });
+    const relink = [ok(1), { ...ok(2), status: "login_required" as const }];
+    expect(planNextStep(answerOf([CHECKING], summary(), null, relink), "UTC", NOW)).toEqual({
+      kind: "links",
+      links: [{ href: "/money", label: "Reconnect" }],
+    });
+    expect(planNextStep(answerOf([CHECKING], null, null, relink), "UTC", NOW)).toEqual({
+      kind: "links",
+      links: [{ href: "/money", label: "Reconnect" }],
+    });
+    const save = (amountCents: number): ScreenNextAction => ({ reason: "best", pick: { kind: "move_to_emergency", amountCents } });
+    expect(planNextStep(answerOf([CHECKING], summary(), save(AMOUNT)), "UTC", NOW)).toEqual({
+      kind: "links",
+      links: [{ href: "/money", label: `Move ${formatCents(AMOUNT)} to savings` }],
+    });
+    expect(planNextStep(answerOf([CHECKING], summary(), save(AMOUNT + 1)), "UTC", NOW).kind).toBe("none");
+    expect(planNextStep(answerOf([CHECKING], summary({ amountCents: -1 }), save(500)), "UTC", NOW).kind).toBe("none");
+    const card: ScreenNextAction = { reason: "best", pick: { kind: "pay_card", amountCents: 500 } };
+    expect(planNextStep(answerOf([CHECKING], summary(), card), "UTC", NOW).kind).toBe("none");
   });
 });
 
