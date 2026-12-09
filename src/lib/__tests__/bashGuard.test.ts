@@ -373,7 +373,7 @@ function runWithEnv(command: string, cwd: string, env: NodeJS.ProcessEnv) {
   return { status: r.status, stderr: r.stderr };
 }
 
-describe("bash-guard: the git it runs never comes from the current or target directory", () => {
+describe("bash-guard: the git it runs never comes from the hook cwd, and a -C commit is blocked", () => {
   let repo: string;
   let marker: string;
   beforeAll(() => {

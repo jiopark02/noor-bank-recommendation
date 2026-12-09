@@ -24,10 +24,12 @@
 //     authenticate to a remote host
 //   - commits when git is not found on PATH (absolute entries only)
 //   - runs git in another directory with the global option -C (as its own
-//     word or with the path attached, after any other global options); -C
-//     after the subcommand (git log -C, git commit -C HEAD) is that
-//     subcommand's own option and passes. A rule that reads the command alone
-//     answers first; the -C block comes before the guard runs any git
+//     word or with the path attached), also after other global options that
+//     are flags, carry their value after "=", or are listed in
+//     GIT_GLOBAL_WITH_VALUE, whose separate value the guard skips; -C after
+//     the subcommand (git log -C, git commit -C HEAD) is that subcommand's
+//     own option and passes. A rule that reads the command alone answers
+//     first; the -C block comes before the guard runs any git
 //   - force-pushes (--force, -f, --force-with-lease, +refspec)
 //   - edits in place with sed (-i / --in-place), which rewrites CRLF files
 // Anything else exits 0 with no output, so the normal permission flow applies.
@@ -42,8 +44,17 @@
 //   - git aliases, including ones defined on the spot with -c alias.*=...
 //   - config pulled in by -c include.path=... or includeIf
 //   - a GIT_COMMON_DIR assignment
+//   - git that is not the first word of a simple command, which every git
+//     rule here (add, commit, push and -C alike) misses: a { ...; } group,
+//     a shell keyword such as if / then / while, !, an uppercase GIT, a
+//     wrapper outside env / command / exec / time / nohup (timeout 5 git ...),
+//     or a backtick substitution, which is not analysed as $( ) is
+//   - a global option that takes a separate value and is not in
+//     GIT_GLOBAL_WITH_VALUE (git --shallow-file <file> ...): its value is read
+//     as the subcommand, so every git rule misses the rest of the command
 //   - a cd earlier on the line: the core.hooksPath and hook-file reads use
-//     git -C <dir> or the hook cwd
+//     the hook cwd (a commit with the user's own git -C is blocked before
+//     them; the guard passes that directory to the git it runs as -C)
 //   - a GIT_DIR exported earlier (export GIT_DIR=...; git commit); assignments
 //     are seen only in front of the git word itself
 //   - prefixes of --no-verify shorter than --no-veri
@@ -578,8 +589,9 @@ function runGit(repoDir, args) {
 }
 
 // The pre-commit hook in .githooks refuses commits on main, so a commit must
-// run where git will find it. Reads core.hooksPath in repoDir (the git -C
-// directory, or the hook cwd); anything other than ".githooks", including
+// run where git will find it. Reads core.hooksPath in repoDir (the hook cwd,
+// since a commit with the user's own git -C is blocked before this read),
+// passing it to git as -C; anything other than ".githooks", including
 // unset or unreadable, blocks.
 function checkHooksPath(repoDir) {
   if (runGit(repoDir, ["config", "--get", "core.hooksPath"]) !== ".githooks") return MESSAGES.hooksPathUnset;
