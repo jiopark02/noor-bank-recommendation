@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { BottomNav, Header } from "@/components/layout";
@@ -14,6 +15,7 @@ import {
   waitMs,
 } from "@/lib/sessionFlow";
 import { clearLocalAuthState } from "@/lib/validation";
+import { DEPOSIT_ACCOUNTS_HREF, DEPOSIT_UI } from "@/lib/depositAccountsView";
 import PlanContent from "./PlanContent";
 
 /**
@@ -99,6 +101,13 @@ export default function PlanPage() {
       <main className={`${PLAN_COLUMN_WIDTH} mx-auto px-[22px] py-8`}>
         <h1 className="font-display text-[30px] text-ui-ink">Plan</h1>
         <PlanContent />
+        {/* Drawn whatever the sheet shows; the comparison screen says itself when it has nothing to show. */}
+        <Link
+          href={DEPOSIT_ACCOUNTS_HREF}
+          className="mt-8 inline-flex min-h-[44px] items-center font-ui text-[15px] text-ui-ink underline underline-offset-2"
+        >
+          {DEPOSIT_UI.planLink}
+        </Link>
       </main>
       <BottomNav />
     </div>
