@@ -40,13 +40,30 @@ function ScopeButtons({
   choice,
   scope,
   onChoose,
+  onRetry,
 }: {
   choice: ScopeChoice;
   scope: PlanScope;
   onChoose: (next: PlanScope) => void;
+  onRetry: () => void;
 }) {
   if (choice.kind === "none") return null;
-  if (choice.kind === "failed") return <p className="mt-4 text-[14px] text-ui-muted">{choice.line}</p>;
+  // While the new read runs the choice is "none", so the button is gone and
+  // cannot be pressed again until that read answers.
+  if (choice.kind === "failed") {
+    return (
+      <div className="mt-4 flex flex-wrap items-center gap-x-3">
+        <p className="text-[14px] text-ui-muted">{choice.line}</p>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="min-h-[44px] text-[14px] text-ui-ink underline underline-offset-2"
+        >
+          {PLAN_TRY_AGAIN}
+        </button>
+      </div>
+    );
+  }
   return (
     <div role="group" aria-label={choice.label} className="mt-4 inline-flex rounded-ui-lg border border-ui-line p-1">
       {choice.options.map((option) => (
@@ -267,7 +284,7 @@ function SheetBody({
 export default function PlanContent() {
   const { state, retry } = usePlanSummary();
   // The shared accounts are read only while the summary answer is loaded.
-  const shared = usePlanSharedAccounts(state.kind === "loaded");
+  const { shared, retry: retryShared } = usePlanSharedAccounts(state.kind === "loaded");
   const [scope, setScope] = useState<PlanScope>("mine");
 
   if (state.kind === "loading") {
@@ -330,7 +347,12 @@ export default function PlanContent() {
         <p className="mt-6 rounded-ui-lg bg-ui-surface px-4 py-3 text-[14px] text-ui-ink">{sheet.topNote}</p>
       )}
 
-      <ScopeButtons choice={choice} scope={withShared === null ? "mine" : scope} onChoose={setScope} />
+      <ScopeButtons
+        choice={choice}
+        scope={withShared === null ? "mine" : scope}
+        onChoose={setScope}
+        onRetry={retryShared}
+      />
 
       <SheetBody
         mine={sheet.mine}
