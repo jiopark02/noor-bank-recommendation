@@ -1421,7 +1421,10 @@ export interface BreakdownLine {
   label: string;
   /** The amount as the summary sent it, sign included. */
   cents: number;
-  /** `cents`, formatted once; the bottom line of a figure below 0 formats its absolute value. */
+  /**
+   * `cents`, formatted once. The bottom line of a figure below 0, and a line
+   * that carries a mark, format its absolute value, so the sign is drawn once.
+   */
   amount: string;
   /** Present only on a line whose amount is taken away: what to draw before the amount. */
   takenAway?: TakenAwayMark;
@@ -1447,6 +1450,12 @@ export interface TakenAwayMark {
 }
 
 export const TAKEN_AWAY: TakenAwayMark = { shown: "− ", spoken: "minus " };
+
+/**
+ * The mark on a taken-away line whose amount is below 0: taking it away adds
+ * its absolute value back, so the line says plus and draws that value.
+ */
+export const ADDED_BACK: TakenAwayMark = { shown: "+ ", spoken: "plus " };
 
 /** A breakdown line whose amount is taken away. */
 export type TakenAwayLine = BreakdownLine & { takenAway: TakenAwayMark };
@@ -1515,8 +1524,12 @@ function breakdownLine(label: string, cents: number): BreakdownLine {
   return { label, cents, amount: formatCents(cents) };
 }
 
+// The amount is drawn without its own sign: the mark carries it, so a line
+// never reads as a minus mark before a negative amount.
 function takenAwayLine(label: string, cents: number): TakenAwayLine {
-  return { label, cents, amount: formatCents(cents), takenAway: TAKEN_AWAY };
+  return cents < 0
+    ? { label, cents, amount: formatCents(-cents), takenAway: ADDED_BACK }
+    : { label, cents, amount: formatCents(cents), takenAway: TAKEN_AWAY };
 }
 
 /**

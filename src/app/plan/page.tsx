@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { BottomNav, Header } from "@/components/layout";
+import { PLAN_COLUMN_WIDTH } from "@/components/layout/columnWidth";
 import { readSession } from "@/lib/supabase-browser";
 import {
   PROTECTED_SESSION_RETRY,
@@ -97,7 +98,7 @@ export default function PlanPage() {
   return (
     <div className="min-h-screen bg-white">
       <Header />
-      <main className="max-w-6xl mx-auto px-[22px] py-8">
+      <main className={`${PLAN_COLUMN_WIDTH} mx-auto px-[22px] py-8`}>
         <h1 className="font-display text-[30px] text-ui-ink">Plan</h1>
         <PlanContent />
         {/* Drawn whatever the sheet shows; the comparison screen says itself when it has nothing to show. */}

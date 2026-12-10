@@ -759,7 +759,9 @@ export function nextCycle(response: ScreenSummaryResponse, next: ScreenNextActio
     goingOut: {
       kind: "lines",
       lines: b.kept.slice(),
-      total: { ...b.keptBack, label: KEPT_BACK_TOTAL_LABEL },
+      // The parts' total is what they add up to, not an amount taken away,
+      // so it carries no mark and its amount keeps its own sign.
+      total: { label: KEPT_BACK_TOTAL_LABEL, cents: b.keptBack.cents, amount: formatCents(b.keptBack.cents) },
       note: b.note,
     },
     leftOver: { kind: "lines", lines: left, result: b.result },

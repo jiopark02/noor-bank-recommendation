@@ -317,19 +317,17 @@ export default function LoginPage() {
     <div className="min-h-screen bg-white flex flex-col">
       <main className="flex-1 flex flex-col items-center justify-center px-8 pb-12">
         <div className="max-w-sm w-full">
-          {/* Logo */}
+          {/* Logo: a heading only, not a link */}
           <div className="text-center mb-12">
-            <Link href="/waitlist">
-              <h1
-                className="text-2xl tracking-[0.35em] font-semibold hover:opacity-60 transition-opacity"
-                style={{
-                  fontFamily:
-                    "'SF Pro Display', 'Helvetica Neue', Inter, sans-serif",
-                }}
-              >
-                NOOR
-              </h1>
-            </Link>
+            <h1
+              className="text-2xl tracking-[0.35em] font-semibold"
+              style={{
+                fontFamily:
+                  "'SF Pro Display', 'Helvetica Neue', Inter, sans-serif",
+              }}
+            >
+              NOOR
+            </h1>
           </div>
 
           {/* Header */}

@@ -56,9 +56,11 @@ describe("the plan screen's summary read", () => {
   });
 
   // Mutation: the shared accounts read through anything but the dashboard
-  // list's loader, with another session read, more than once per load, or
-  // without dropping an answer that arrives after the screen has gone.
-  it("W12: the shared accounts are read through the shared loader, on the plan's session read, once per active run", () => {
+  // list's loader, with another session read, from more than one call site,
+  // or without dropping an answer that arrives after the screen has gone.
+  // Each active run reads once on its own; a press of the Try again button
+  // beside the failed line reads again within the same run.
+  it("W12: the shared accounts are read through the shared loader, on the plan's session read, once per active run and again on each retry press", () => {
     expect(count(SHARED_HOOK, "loadSharedAccounts(")).toBe(1);
     expect(SHARED_HOOK).toContain('loadSharedAccounts(() => readSession(undefined, "plan-mount"), browserHouseholdHttp)');
     expect(SHARED_HOOK).not.toMatch(/getSessionSafe|getSupabaseBearerHeaders|signOut|runSignOut/);
