@@ -645,7 +645,28 @@ describe("products whose rate is not known, and variable rates (V18 to V23)", ()
     expect(unknownAt).toBeGreaterThan(listAt);
     // Nothing between the list's condition and the list closes that condition.
     expect(source.slice(listOpens, listAt)).not.toContain(")}");
-    expect(source.slice(listAt, unknownAt)).toContain(")}");
+    // The parenthesis that opens the list's condition is closed, by bracket
+    // depth, after the list and before the unknown-rate part opens: that part
+    // is outside the condition, so a group whose every rate is not known still
+    // draws its products.
+    const conditionOpen = listOpens + "{group.products.length > 0 && ".length;
+    expect(source.charAt(conditionOpen)).toBe("(");
+    let depth = 0;
+    let conditionClose = -1;
+    for (let i = conditionOpen; i < source.length; i++) {
+      const c = source.charAt(i);
+      if (c === "(") depth++;
+      else if (c === ")") {
+        depth--;
+        if (depth === 0) {
+          conditionClose = i;
+          break;
+        }
+      }
+    }
+    expect(conditionClose).toBeGreaterThan(listAt);
+    expect(source.charAt(conditionClose + 1)).toBe("}");
+    expect(unknownAt).toBeGreaterThan(conditionClose);
     expect(source.split("{group.order}").length - 1).toBe(1);
     expect(source.split("{group.rateNote}").length - 1).toBe(1);
     expect(source.split("group.order").length - 1).toBe(2);

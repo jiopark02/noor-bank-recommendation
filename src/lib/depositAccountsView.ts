@@ -130,7 +130,8 @@ export type DepositGroupView = {
   basis: string;
   /**
    * How `products` is ordered, drawn directly above it; null in a replayed
-   * group whose every product has a rate that is not known.
+   * group whose every product has a rate that is not known. A group with no
+   * product still carries it, but the screen draws only its `empty` sentence.
    */
   order: string | null;
   /** The sentence drawn when the group lists no product; null otherwise. */
