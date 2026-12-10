@@ -28,8 +28,12 @@ import { settingsEntryHref } from "./settingsBackTarget";
  *     is listed after the products whose rate is known, under a heading of
  *     its own. Each part keeps the order the answer gives; nothing else is
  *     reordered.
+ *   - A replayed group's order sentence describes the products whose rate is
+ *     known, so it is drawn only when the group lists one, directly above
+ *     them. A group whose every product has a rate not known has none.
  *   - A replayed group with a variable-rate product whose rate is known says
- *     once, below its basis, that rates are counted as they stand today.
+ *     once, above those products and after the order sentence, that interest
+ *     is counted at the rate each account had when it was last checked.
  *   - Structure groups are not split and carry no rate note. A structure
  *     product whose rate is not known draws its rate as not known, never as
  *     a figure; a known rate of 0 is still drawn as none counted.
@@ -94,7 +98,7 @@ export const DEPOSIT_UI = {
   notKnown: "Not known",
   unknownRateTitle: "Rate not known",
   unknownRateLine: "We don't know these accounts' current rates, so their interest isn't counted.",
-  variableRateNote: "Interest is counted at each account's rate today. Rates can change.",
+  variableRateNote: "Interest is counted at the rate each account had when we last checked. Rates can change.",
 } as const;
 
 /** The engine's assumption that a product's rate is not known and its interest is counted as 0. */
@@ -124,10 +128,14 @@ export type DepositGroupView = {
   key: string;
   title: string;
   basis: string;
-  order: string;
+  /**
+   * How `products` is ordered, drawn directly above it; null in a replayed
+   * group whose every product has a rate that is not known.
+   */
+  order: string | null;
   /** The sentence drawn when the group lists no product; null otherwise. */
   empty: string | null;
-  /** Drawn once below the basis; null when no product calls for it. */
+  /** Drawn once above `products`, after the order sentence; null when no product calls for it. */
   rateNote: string | null;
   /** In a replayed group, the products whose rate is known; otherwise every product. */
   products: DepositProductView[];
@@ -270,6 +278,10 @@ function groupView(group: DepositGroup, g: number): DepositGroupView {
     if (replayed && item.replay !== null && rateUnknown(item)) unknown.push(view);
     else known.push(view);
   });
+  // The replayed order is by net amount, which a product whose rate is not
+  // known does not draw: with products but none of a known rate, the sentence
+  // would describe nothing on the screen.
+  const orderless = replayed && group.ranked.length > 0 && known.length === 0;
   return {
     key: `g${g}`,
     title: DEPOSIT_UI.groupTitle[group.productType],
@@ -277,7 +289,7 @@ function groupView(group: DepositGroup, g: number): DepositGroupView {
       window !== null
         ? DEPOSIT_UI.replayBasis(formatWindowDay(window.start), formatWindowDay(window.end))
         : DEPOSIT_UI.structureBasis,
-    order: window !== null ? DEPOSIT_UI.replayOrder : DEPOSIT_UI.structureOrder,
+    order: orderless ? null : window !== null ? DEPOSIT_UI.replayOrder : DEPOSIT_UI.structureOrder,
     empty: group.ranked.length === 0 ? DEPOSIT_UI.emptyGroup : null,
     rateNote: replayed && group.ranked.some(variableRateKnown) ? DEPOSIT_UI.variableRateNote : null,
     products: known,

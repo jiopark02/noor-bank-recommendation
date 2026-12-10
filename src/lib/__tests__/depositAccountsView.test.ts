@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { stripComments } from "./sourceProbe";
 import type { DepositAccountsResponse, DepositGroup, DepositRanked } from "../depositAccounts";
 import type { DepositLoad } from "../depositAccountsClient";
 import { settingsEntryHref } from "../settingsBackTarget";
@@ -41,7 +45,7 @@ import {
  *   V19 such a product left among the known-rate products, either part
  *       reordered, the heading and its sentence drawn with no such product,
  *       or a structure group split
- *   V20 the today's-rate note drawn per product, drawn for a product whose
+ *   V20 the last-checked-rate note drawn per product, drawn for a product whose
  *       rate is not known, missing when a known variable-rate product is
  *       listed, or drawn in a structure group
  *   V21 a structure product whose rate is not known drawing its rate as a
@@ -50,6 +54,11 @@ import {
  *   V22 a structure group split or given a rate note because a product in it
  *       carries a replay, or a product with no replay in a replayed group
  *       moved to the unknown-rate part
+ *   V23 the order sentence drawn whether or not the group lists a product
+ *       whose rate is known, dropped from a group that lists one, from an
+ *       empty group or from a structure group, the rate note worded as the
+ *       rate today, or the screen drawing either sentence outside the
+ *       known-rate list's own condition or after that list
  */
 
 function replay(over: Partial<NonNullable<DepositRanked["replay"]>> = {}): NonNullable<DepositRanked["replay"]> {
@@ -417,7 +426,7 @@ describe("the comparison (V2 to V15)", () => {
   });
 });
 
-describe("products whose rate is not known, and variable rates (V18 to V20)", () => {
+describe("products whose rate is not known, and variable rates (V18 to V23)", () => {
   const UNKNOWN = "rate_unknown_zero";
   const VARIABLE = "variable_rate_held_at_asOf";
 
@@ -489,7 +498,7 @@ describe("products whose rate is not known, and variable rates (V18 to V20)", ()
     ]);
   });
 
-  it("V20 the today's-rate note is drawn once per replayed group, only for a known variable rate", () => {
+  it("V20 the last-checked-rate note is drawn once per replayed group, only for a known variable rate", () => {
     const note = (items: DepositRanked[]) =>
       compared(evaluated([replayGroup(items), structureGroup([])])).groups[0].rateNote;
     expect(note([replayItem({ assumptions: [VARIABLE] }), replayItem()])).toBe(DEPOSIT_UI.variableRateNote);
@@ -576,6 +585,72 @@ describe("products whose rate is not known, and variable rates (V18 to V20)", ()
     expect(replayedWithoutReplay.products.map((p) => p.name)).toEqual(["R-Known", "R-NoReplay"]);
     expect(replayedWithoutReplay.unknownRate).toBeNull();
   });
+
+  it("V23 the order sentence and the rate note go with the known-rate products, and only with them", () => {
+    const screenOf = (items: DepositRanked[]) =>
+      compared(evaluated([replayGroup(items), structureGroup([structureItem({ assumptions: [UNKNOWN] })])]));
+
+    // Every product's rate is not known: no order sentence, no rate note.
+    const allUnknown = screenOf([
+      replayItem({ productName: "U1", assumptions: [UNKNOWN] }),
+      replayItem({ productName: "U2", assumptions: [VARIABLE, UNKNOWN] }),
+    ]);
+    expect(allUnknown.groups[0].order).toBeNull();
+    expect(allUnknown.groups[0].rateNote).toBeNull();
+    expect(allUnknown.groups[0].products).toEqual([]);
+    expect(allUnknown.groups[0].empty).toBeNull();
+    expect(allUnknown.groups[0].unknownRate?.products.map((p) => p.name)).toEqual(["U1", "U2"]);
+    expect(strings(allUnknown)).not.toContain(DEPOSIT_UI.replayOrder);
+    expect(strings(allUnknown)).not.toContain(DEPOSIT_UI.variableRateNote);
+
+    // Mixed: the order sentence stays, and the note is drawn once, in the new wording.
+    const mixed = screenOf([
+      replayItem({ productName: "K", assumptions: [VARIABLE] }),
+      replayItem({ productName: "U", assumptions: [UNKNOWN] }),
+    ]);
+    expect(mixed.groups[0].order).toBe(DEPOSIT_UI.replayOrder);
+    expect(mixed.groups[0].rateNote).toBe(
+      "Interest is counted at the rate each account had when we last checked. Rates can change."
+    );
+    expect(strings(mixed).filter((s) => s === DEPOSIT_UI.variableRateNote)).toHaveLength(1);
+    expect(mixed.groups[0].products.map((p) => p.name)).toEqual(["K"]);
+    expect(mixed.groups[0].unknownRate?.products.map((p) => p.name)).toEqual(["U"]);
+    expect(DEPOSIT_UI.variableRateNote).not.toMatch(/today/i);
+
+    // Known rates only, an empty group and a structure group: as before.
+    expect(screenOf([replayItem()]).groups[0].order).toBe(DEPOSIT_UI.replayOrder);
+    const emptyGroup = screenOf([]).groups[0];
+    expect(emptyGroup.order).toBe(DEPOSIT_UI.replayOrder);
+    expect(emptyGroup.empty).toBe(DEPOSIT_UI.emptyGroup);
+    expect(emptyGroup.rateNote).toBeNull();
+    expect(allUnknown.groups[1].order).toBe(DEPOSIT_UI.structureOrder);
+    expect(compared(evaluated([replayGroup([]), structureGroup([])])).groups[1].order).toBe(DEPOSIT_UI.structureOrder);
+
+    // The screen file (source text, comments removed; no DOM here): each
+    // sentence is drawn once, inside the known-rate list's own condition, the
+    // order sentence first, the note next, the list after both, and the
+    // unknown-rate part after that condition has closed.
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const file = path.resolve(here, "../../app/plan/deposit-accounts/DepositAccountsContent.tsx");
+    const source = stripComments(readFileSync(file, "utf8").replace(/\r\n/g, "\n")).replace(/\s+/g, " ");
+    const listOpens = source.indexOf("{group.products.length > 0 && (");
+    const orderAt = source.indexOf("{group.order !== null && <p");
+    const noteAt = source.indexOf("{group.rateNote !== null && <p");
+    const listAt = source.indexOf("{group.products.map(");
+    const unknownAt = source.indexOf("{group.unknownRate !== null && (");
+    expect(listOpens).toBeGreaterThan(-1);
+    expect(orderAt).toBeGreaterThan(listOpens);
+    expect(noteAt).toBeGreaterThan(orderAt);
+    expect(listAt).toBeGreaterThan(noteAt);
+    expect(unknownAt).toBeGreaterThan(listAt);
+    // Nothing between the list's condition and the list closes that condition.
+    expect(source.slice(listOpens, listAt)).not.toContain(")}");
+    expect(source.slice(listAt, unknownAt)).toContain(")}");
+    expect(source.split("{group.order}").length - 1).toBe(1);
+    expect(source.split("{group.rateNote}").length - 1).toBe(1);
+    expect(source.split("group.order").length - 1).toBe(2);
+    expect(source.split("group.rateNote").length - 1).toBe(2);
+  });
 });
 
 describe("the wording (V17)", () => {
@@ -636,7 +711,7 @@ describe("the wording (V17)", () => {
       notKnown: "Not known",
       unknownRateTitle: "Rate not known",
       unknownRateLine: "We don't know these accounts' current rates, so their interest isn't counted.",
-      variableRateNote: "Interest is counted at each account's rate today. Rates can change.",
+      variableRateNote: "Interest is counted at the rate each account had when we last checked. Rates can change.",
     });
   });
 });

@@ -35,18 +35,20 @@ function GroupSection({ group }: { group: DepositGroupView }) {
     <section aria-label={group.title} className="mt-8">
       <h2 className="font-display text-[20px] text-ui-ink">{group.title}</h2>
       <p className="mt-1 text-[14px] text-ui-ink">{group.basis}</p>
-      {group.rateNote !== null && <p className="mt-1 text-[14px] text-ui-ink">{group.rateNote}</p>}
       {group.empty !== null ? (
         <p className="mt-3 text-[15px] text-ui-ink">{group.empty}</p>
       ) : (
         <>
-          <p className="mt-1 text-[13px] text-ui-muted">{group.order}</p>
           {group.products.length > 0 && (
-            <ul className="mt-3 grid gap-3">
-              {group.products.map((product) => (
-                <ProductCard key={product.key} product={product} />
-              ))}
-            </ul>
+            <>
+              {group.order !== null && <p className="mt-1 text-[13px] text-ui-muted">{group.order}</p>}
+              {group.rateNote !== null && <p className="mt-1 text-[14px] text-ui-ink">{group.rateNote}</p>}
+              <ul className="mt-3 grid gap-3">
+                {group.products.map((product) => (
+                  <ProductCard key={product.key} product={product} />
+                ))}
+              </ul>
+            </>
           )}
           {group.unknownRate !== null && (
             <>
