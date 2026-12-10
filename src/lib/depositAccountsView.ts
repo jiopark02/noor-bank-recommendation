@@ -23,6 +23,16 @@ import { settingsEntryHref } from "./settingsBackTarget";
  *     drawn once, with the comparison only.
  *   - No sentence calls an account recommended or best, and no amount is
  *     worded as money the user stands to get.
+ *   - In a replayed group, a product whose rate is not known (counted at 0)
+ *     draws its interest and net amount as not known, never as a figure, and
+ *     is listed after the products whose rate is known, under a heading of
+ *     its own. Each part keeps the order the answer gives; nothing else is
+ *     reordered.
+ *   - A replayed group with a variable-rate product whose rate is known says
+ *     once, below its basis, that rates are counted as they stand today.
+ *   - Structure groups are not split and carry no rate note. A structure
+ *     product whose rate is not known draws its rate as not known, never as
+ *     a figure; a known rate of 0 is still drawn as none counted.
  */
 
 export const DEPOSIT_ACCOUNTS_HREF = "/plan/deposit-accounts";
@@ -81,7 +91,16 @@ export const DEPOSIT_UI = {
   maintenanceFree: "No monthly fee, or waived for your state",
   overdraftFree: "No overdraft or NSF fee, or overdrawing purchases declined unless you opt in",
   rate: "Rate (APY) from a $0 balance",
+  notKnown: "Not known",
+  unknownRateTitle: "Rate not known",
+  unknownRateLine: "We don't know these accounts' current rates, so their interest isn't counted.",
+  variableRateNote: "Interest is counted at each account's rate today. Rates can change.",
 } as const;
+
+/** The engine's assumption that a product's rate is not known and its interest is counted as 0. */
+const RATE_UNKNOWN = "rate_unknown_zero";
+/** The engine's assumption that a variable rate is held at its value on the as-of date. */
+const VARIABLE_RATE_HELD = "variable_rate_held_at_asOf";
 
 export type DepositLink = { href: string; label: string };
 
@@ -108,7 +127,12 @@ export type DepositGroupView = {
   order: string;
   /** The sentence drawn when the group lists no product; null otherwise. */
   empty: string | null;
+  /** Drawn once below the basis; null when no product calls for it. */
+  rateNote: string | null;
+  /** In a replayed group, the products whose rate is known; otherwise every product. */
   products: DepositProductView[];
+  /** The products whose rate is not known, drawn after the others; null when there are none. */
+  unknownRate: { title: string; line: string; products: DepositProductView[] } | null;
 };
 
 export type DepositScreen =
@@ -169,14 +193,29 @@ function flag(label: string, value: boolean): DepositRow {
   return { label, value: value ? DEPOSIT_UI.yes : DEPOSIT_UI.no, figure: false };
 }
 
+function notKnown(label: string): DepositRow {
+  return { label, value: DEPOSIT_UI.notKnown, figure: false };
+}
+
+function rateUnknown(item: DepositRanked): boolean {
+  return item.assumptions.indexOf(RATE_UNKNOWN) >= 0;
+}
+
+function variableRateKnown(item: DepositRanked): boolean {
+  return item.replay !== null && item.assumptions.indexOf(VARIABLE_RATE_HELD) >= 0 && !rateUnknown(item);
+}
+
 function productRows(item: DepositRanked): DepositRow[] {
   const rows: DepositRow[] = [];
   if (item.replay !== null) {
     const r = item.replay;
+    // The interest of a product whose rate is not known was counted as 0, so
+    // neither it nor the net amount built on it is a figure to draw.
+    const unknown = rateUnknown(item);
     rows.push(figure(DEPOSIT_UI.fees, formatCents(r.feesCents)));
-    rows.push(figure(DEPOSIT_UI.interest, formatCents(r.interestCents)));
+    rows.push(unknown ? notKnown(DEPOSIT_UI.interest) : figure(DEPOSIT_UI.interest, formatCents(r.interestCents)));
     rows.push(figure(DEPOSIT_UI.bonus, formatCents(r.bonusCents)));
-    rows.push(figure(DEPOSIT_UI.net, formatCents(r.netCents)));
+    rows.push(unknown ? notKnown(DEPOSIT_UI.net) : figure(DEPOSIT_UI.net, formatCents(r.netCents)));
     rows.push(figure(DEPOSIT_UI.overdraftItems, String(r.overdraftItems)));
     if (r.negativeDays !== null) rows.push(figure(DEPOSIT_UI.negativeDays, String(r.negativeDays)));
     if (r.longestNegativeRunDays !== null) {
@@ -188,10 +227,14 @@ function productRows(item: DepositRanked): DepositRow[] {
     const s = item.structure;
     rows.push(flag(DEPOSIT_UI.maintenanceFree, s.maintenanceFree));
     rows.push(flag(DEPOSIT_UI.overdraftFree, s.overdraftFree));
+    // A rate that is not known was counted as 0; that is not the same as an
+    // account that pays nothing from a $0 balance.
     rows.push(
-      s.lowestTierApyBps === 0
-        ? { label: DEPOSIT_UI.rate, value: DEPOSIT_UI.noRate, figure: false }
-        : figure(DEPOSIT_UI.rate, formatApyBps(s.lowestTierApyBps))
+      rateUnknown(item)
+        ? notKnown(DEPOSIT_UI.rate)
+        : s.lowestTierApyBps === 0
+          ? { label: DEPOSIT_UI.rate, value: DEPOSIT_UI.noRate, figure: false }
+          : figure(DEPOSIT_UI.rate, formatApyBps(s.lowestTierApyBps))
     );
   }
   return rows;
@@ -205,8 +248,28 @@ function needsCaution(item: DepositRanked): boolean {
   );
 }
 
+function productView(item: DepositRanked, g: number, p: number): DepositProductView {
+  return {
+    key: `g${g}-p${p}`,
+    name: nonBlank(item.productName) ?? DEPOSIT_UI.unnamed,
+    institution: nonBlank(item.institutionName),
+    rows: productRows(item),
+    caution: needsCaution(item) ? DEPOSIT_UI.caution : null,
+  };
+}
+
 function groupView(group: DepositGroup, g: number): DepositGroupView {
   const window = group.basis === "replay" ? group.replayWindow : null;
+  const replayed = group.basis === "replay";
+  // A stable split, in a replayed group only: known rates first, then unknown,
+  // each in the order the answer gives.
+  const known: DepositProductView[] = [];
+  const unknown: DepositProductView[] = [];
+  group.ranked.forEach((item, p) => {
+    const view = productView(item, g, p);
+    if (replayed && item.replay !== null && rateUnknown(item)) unknown.push(view);
+    else known.push(view);
+  });
   return {
     key: `g${g}`,
     title: DEPOSIT_UI.groupTitle[group.productType],
@@ -216,13 +279,12 @@ function groupView(group: DepositGroup, g: number): DepositGroupView {
         : DEPOSIT_UI.structureBasis,
     order: window !== null ? DEPOSIT_UI.replayOrder : DEPOSIT_UI.structureOrder,
     empty: group.ranked.length === 0 ? DEPOSIT_UI.emptyGroup : null,
-    products: group.ranked.map((item, p) => ({
-      key: `g${g}-p${p}`,
-      name: nonBlank(item.productName) ?? DEPOSIT_UI.unnamed,
-      institution: nonBlank(item.institutionName),
-      rows: productRows(item),
-      caution: needsCaution(item) ? DEPOSIT_UI.caution : null,
-    })),
+    rateNote: replayed && group.ranked.some(variableRateKnown) ? DEPOSIT_UI.variableRateNote : null,
+    products: known,
+    unknownRate:
+      unknown.length > 0
+        ? { title: DEPOSIT_UI.unknownRateTitle, line: DEPOSIT_UI.unknownRateLine, products: unknown }
+        : null,
   };
 }
 

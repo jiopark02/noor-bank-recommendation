@@ -36,6 +36,17 @@ import {
  *   V16 the settings link made bare /settings, or naming another screen
  *   V17 any sentence or label the screen shows changed from the reviewed
  *       wording, or one added or removed, without this test changed with it
+ *   V18 a replayed product whose rate is not known drawing its interest or
+ *       net amount as a figure, or another of its rows drawn as not known
+ *   V19 such a product left among the known-rate products, either part
+ *       reordered, the heading and its sentence drawn with no such product,
+ *       or a structure group split
+ *   V20 the today's-rate note drawn per product, drawn for a product whose
+ *       rate is not known, missing when a known variable-rate product is
+ *       listed, or drawn in a structure group
+ *   V21 a structure product whose rate is not known drawing its rate as a
+ *       figure or as none counted, a known rate of 0 drawn as not known, its
+ *       other rows changed, or the structure group split or given a rate note
  */
 
 function replay(over: Partial<NonNullable<DepositRanked["replay"]>> = {}): NonNullable<DepositRanked["replay"]> {
@@ -403,6 +414,131 @@ describe("the comparison (V2 to V15)", () => {
   });
 });
 
+describe("products whose rate is not known, and variable rates (V18 to V20)", () => {
+  const UNKNOWN = "rate_unknown_zero";
+  const VARIABLE = "variable_rate_held_at_asOf";
+
+  it("V18 interest and net are not known; every other row stays a figure", () => {
+    const item = replayItem({ assumptions: [UNKNOWN], replay: replay({ interestCents: 0, netCents: -700 }) });
+    const screen = compared(evaluated([replayGroup([item]), structureGroup([])]));
+    const rows = screen.groups[0].unknownRate?.products[0].rows ?? [];
+    expect(rows).toEqual([
+      { label: DEPOSIT_UI.fees, value: "$12.00", figure: true },
+      { label: DEPOSIT_UI.interest, value: DEPOSIT_UI.notKnown, figure: false },
+      { label: DEPOSIT_UI.bonus, value: "$5.00", figure: true },
+      { label: DEPOSIT_UI.net, value: DEPOSIT_UI.notKnown, figure: false },
+      { label: DEPOSIT_UI.overdraftItems, value: "1", figure: true },
+      { label: DEPOSIT_UI.negativeDays, value: "4", figure: true },
+      { label: DEPOSIT_UI.longestNegativeRun, value: "2", figure: true },
+      { label: DEPOSIT_UI.feeDays, value: "12", figure: true },
+    ]);
+    const drawn = JSON.stringify(screen);
+    expect(drawn).not.toContain("$0.00");
+    expect(drawn).not.toContain("-$7.00");
+    expect(drawn).not.toContain(UNKNOWN);
+    expect(drawn).not.toContain(VARIABLE);
+    // A known rate keeps its figures.
+    const knownRows = compared(evaluated([replayGroup([replayItem()]), structureGroup([])])).groups[0].products[0].rows;
+    expect(knownRows[1]).toEqual({ label: DEPOSIT_UI.interest, value: "$0.03", figure: true });
+    expect(knownRows[3]).toEqual({ label: DEPOSIT_UI.net, value: "-$6.97", figure: true });
+  });
+
+  it("V19 unknown-rate products come after the others, under their own heading, each part in the order given", () => {
+    const screen = compared(
+      evaluated([
+        replayGroup([
+          replayItem({ productName: "A", assumptions: [UNKNOWN] }),
+          replayItem({ productName: "B" }),
+          replayItem({ productName: "C", assumptions: [VARIABLE, UNKNOWN] }),
+          replayItem({ productName: "D", assumptions: [VARIABLE] }),
+        ]),
+        structureGroup([structureItem({ assumptions: [UNKNOWN] })]),
+      ])
+    );
+    const g = screen.groups[0];
+    expect(g.products.map((p) => p.name)).toEqual(["B", "D"]);
+    expect(g.unknownRate).not.toBeNull();
+    expect(g.unknownRate?.title).toBe(DEPOSIT_UI.unknownRateTitle);
+    expect(g.unknownRate?.line).toBe(DEPOSIT_UI.unknownRateLine);
+    expect(g.unknownRate?.products.map((p) => p.name)).toEqual(["A", "C"]);
+    expect(g.empty).toBeNull();
+    // Keys stay unique across both parts.
+    const keys = g.products.concat(g.unknownRate?.products ?? []).map((p) => p.key);
+    expect(new Set(keys).size).toBe(4);
+
+    // No unknown-rate product: no heading, no sentence, order as given.
+    const plain = compared(
+      evaluated([replayGroup([replayItem({ productName: "X" }), replayItem({ productName: "Y" })]), structureGroup([])])
+    ).groups[0];
+    expect(plain.unknownRate).toBeNull();
+    expect(plain.products.map((p) => p.name)).toEqual(["X", "Y"]);
+    expect(strings(plain)).not.toContain(DEPOSIT_UI.unknownRateTitle);
+    expect(strings(plain)).not.toContain(DEPOSIT_UI.unknownRateLine);
+
+    // A structure group is not split; its unknown-rate product draws the rate as not known (V21).
+    const s = screen.groups[1];
+    expect(s.unknownRate).toBeNull();
+    expect(s.products.map((p) => p.name)).toEqual(["Two Savings"]);
+    expect(s.products[0].rows).toEqual([
+      { label: DEPOSIT_UI.maintenanceFree, value: DEPOSIT_UI.yes, figure: false },
+      { label: DEPOSIT_UI.overdraftFree, value: DEPOSIT_UI.no, figure: false },
+      { label: DEPOSIT_UI.rate, value: DEPOSIT_UI.notKnown, figure: false },
+    ]);
+  });
+
+  it("V20 the today's-rate note is drawn once per replayed group, only for a known variable rate", () => {
+    const note = (items: DepositRanked[]) =>
+      compared(evaluated([replayGroup(items), structureGroup([])])).groups[0].rateNote;
+    expect(note([replayItem({ assumptions: [VARIABLE] }), replayItem()])).toBe(DEPOSIT_UI.variableRateNote);
+    expect(note([replayItem({ assumptions: [VARIABLE, UNKNOWN] })])).toBeNull();
+    expect(note([replayItem({ assumptions: [UNKNOWN] })])).toBeNull();
+    expect(note([replayItem({ assumptions: ["day_count_365"] })])).toBeNull();
+    expect(note([])).toBeNull();
+
+    const screen = compared(
+      evaluated([
+        replayGroup([replayItem({ assumptions: [VARIABLE] }), replayItem({ assumptions: [VARIABLE] })]),
+        structureGroup([structureItem({ assumptions: [VARIABLE] })]),
+      ])
+    );
+    expect(strings(screen).filter((s) => s === DEPOSIT_UI.variableRateNote)).toHaveLength(1);
+    for (const product of screen.groups[0].products) {
+      expect(strings(product)).not.toContain(DEPOSIT_UI.variableRateNote);
+    }
+    expect(screen.groups[1].rateNote).toBeNull();
+  });
+
+  it("V21 in a structure group, a rate not known and a known rate of 0 are drawn apart", () => {
+    const unknownRate = structureItem({
+      productName: "Unknown Savings",
+      assumptions: [UNKNOWN],
+      structure: { maintenanceFree: true, overdraftFree: false, lowestTierApyBps: 0 },
+    });
+    const zeroRate = structureItem({
+      productName: "Zero Savings",
+      structure: { maintenanceFree: false, overdraftFree: true, lowestTierApyBps: 0 },
+    });
+    const screen = compared(evaluated([replayGroup([]), structureGroup([unknownRate, zeroRate])]));
+    const s = screen.groups[1];
+    expect(s.unknownRate).toBeNull();
+    expect(s.rateNote).toBeNull();
+    expect(s.products.map((p) => p.name)).toEqual(["Unknown Savings", "Zero Savings"]);
+    expect(s.products[0].rows).toEqual([
+      { label: DEPOSIT_UI.maintenanceFree, value: DEPOSIT_UI.yes, figure: false },
+      { label: DEPOSIT_UI.overdraftFree, value: DEPOSIT_UI.no, figure: false },
+      { label: DEPOSIT_UI.rate, value: DEPOSIT_UI.notKnown, figure: false },
+    ]);
+    expect(s.products[1].rows).toEqual([
+      { label: DEPOSIT_UI.maintenanceFree, value: DEPOSIT_UI.no, figure: false },
+      { label: DEPOSIT_UI.overdraftFree, value: DEPOSIT_UI.yes, figure: false },
+      { label: DEPOSIT_UI.rate, value: DEPOSIT_UI.noRate, figure: false },
+    ]);
+    expect(DEPOSIT_UI.notKnown).not.toBe(DEPOSIT_UI.noRate);
+    expect(JSON.stringify(screen)).not.toContain("0.00%");
+    expect(JSON.stringify(screen)).not.toContain(UNKNOWN);
+  });
+});
+
 describe("the wording (V17)", () => {
   it("V17 every sentence and label is the reviewed wording, word for word", () => {
     const shown: Record<string, unknown> = {};
@@ -458,6 +594,10 @@ describe("the wording (V17)", () => {
       maintenanceFree: "No monthly fee, or waived for your state",
       overdraftFree: "No overdraft or NSF fee, or overdrawing purchases declined unless you opt in",
       rate: "Rate (APY) from a $0 balance",
+      notKnown: "Not known",
+      unknownRateTitle: "Rate not known",
+      unknownRateLine: "We don't know these accounts' current rates, so their interest isn't counted.",
+      variableRateNote: "Interest is counted at each account's rate today. Rates can change.",
     });
   });
 });
