@@ -1,0 +1,395 @@
+import { describe, expect, it } from "vitest";
+import type { DepositAccountsResponse, DepositGroup, DepositRanked } from "../depositAccounts";
+import type { DepositLoad } from "../depositAccountsClient";
+import { settingsEntryHref } from "../settingsBackTarget";
+import {
+  DEPOSIT_UI,
+  depositAccountsView,
+  formatApyBps,
+  formatWindowDay,
+  type DepositScreen,
+} from "../depositAccountsView";
+
+/**
+ * What the deposit account screen draws, executed.
+ *
+ * Mutations and the test each one turns red:
+ *   V1  a state given another state's sentence or link
+ *   V2  products sorted by rank, or a rank drawn
+ *   V3  a figure drawn that the answer did not send (a sum, say), or the
+ *       months a monthly fee was waived drawn
+ *   V4  one of the three caution conditions dropped
+ *   V5  a code put into words beside the caution, or more than one caution
+ *   V6  the note on the answer's own assumptions dropped
+ *   V7  a hidden day count drawn as 0
+ *   V8  a rate rounded or cut to one decimal
+ *   V9  a rate of 0 drawn as a figure
+ *   V10 a window date drawn without its year
+ *   V11 a sentence calling an account recommended or best, or wording an
+ *       amount as money the user stands to get
+ *   V12 the opening conditions drawn outside the comparison, or twice
+ *   V13 a missing name drawn as "null", or a blank institution drawn
+ *   V14 a negative net amount drawn without its sign
+ *   V15 an empty group dropped instead of saying so
+ *   V16 the settings link made bare /settings, or naming another screen
+ */
+
+function replay(over: Partial<NonNullable<DepositRanked["replay"]>> = {}): NonNullable<DepositRanked["replay"]> {
+  return {
+    feesCents: 1200,
+    feesByKind: { monthly_maintenance: 1200 },
+    interestCents: 3,
+    bonusCents: 500,
+    netCents: -697,
+    waivedCycles: 9,
+    overdraftItems: 1,
+    unfavorableReads: [],
+    negativeDays: 4,
+    feeDays: 12,
+    longestNegativeRunDays: 2,
+    ...over,
+  };
+}
+
+function replayItem(over: Partial<DepositRanked> = {}): DepositRanked {
+  return {
+    productId: "p-1",
+    productName: "One Checking",
+    institutionName: "Bank One",
+    rank: 1,
+    replay: replay(),
+    structure: null,
+    notEvaluatedFees: [],
+    assumptions: [],
+    ...over,
+  };
+}
+
+function structureItem(over: Partial<DepositRanked> = {}): DepositRanked {
+  return {
+    productId: "p-2",
+    productName: "Two Savings",
+    institutionName: "Bank Two",
+    rank: 1,
+    replay: null,
+    structure: { maintenanceFree: true, overdraftFree: false, lowestTierApyBps: 400 },
+    notEvaluatedFees: [],
+    assumptions: [],
+    ...over,
+  };
+}
+
+function replayGroup(ranked: DepositRanked[]): DepositGroup {
+  return {
+    productType: "checking",
+    basis: "replay",
+    replayWindow: { start: "2025-11-01", end: "2026-10-31" },
+    reason: null,
+    ranked,
+  };
+}
+
+function structureGroup(ranked: DepositRanked[]): DepositGroup {
+  return {
+    productType: "savings_mmda",
+    basis: "structure",
+    replayWindow: null,
+    reason: "no_accounts_of_type",
+    ranked,
+  };
+}
+
+function evaluated(groups: DepositGroup[], assumptions: string[] = []): DepositLoad {
+  return { kind: "answer", answer: { success: true, status: "evaluated", groups, assumptions } };
+}
+
+function simple(status: Exclude<DepositAccountsResponse["status"], "evaluated">): DepositLoad {
+  return { kind: "answer", answer: { success: true, status } };
+}
+
+function compared(load: DepositLoad): Extract<DepositScreen, { kind: "compared" }> {
+  const screen = depositAccountsView(load);
+  if (screen.kind !== "compared") throw new Error(`expected a comparison, got ${screen.kind}`);
+  return screen;
+}
+
+/** Every string anywhere in a value. */
+function strings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") out.push(value);
+  else if (Array.isArray(value)) value.forEach((v) => strings(v, out));
+  else if (typeof value === "object" && value !== null) Object.values(value).forEach((v) => strings(v, out));
+  return out;
+}
+
+const EVERY_LOAD: DepositLoad[] = [
+  { kind: "session_ended" },
+  { kind: "session_unconfirmed" },
+  { kind: "failed" },
+  simple("disabled"),
+  simple("state_missing"),
+  simple("state_unsupported"),
+  simple("no_bank"),
+  simple("banks_not_read"),
+  evaluated([replayGroup([replayItem()]), structureGroup([structureItem()])], ["flows_replayed_as_is"]),
+];
+
+describe("the states (V1, V16)", () => {
+  it("V1 each state has its own sentence and link", () => {
+    expect(depositAccountsView(null)).toEqual({ kind: "loading", line: DEPOSIT_UI.loading });
+    expect(depositAccountsView(simple("disabled"))).toEqual({ kind: "notice", line: DEPOSIT_UI.disabled, link: null });
+    expect(depositAccountsView(simple("state_unsupported"))).toEqual({
+      kind: "notice",
+      line: DEPOSIT_UI.stateUnsupported,
+      link: null,
+    });
+    expect(depositAccountsView(simple("no_bank"))).toEqual({
+      kind: "notice",
+      line: DEPOSIT_UI.noBank,
+      link: { href: "/money", label: DEPOSIT_UI.goToMoney },
+    });
+    expect(depositAccountsView(simple("banks_not_read"))).toEqual({
+      kind: "notice",
+      line: DEPOSIT_UI.banksNotRead,
+      link: { href: "/money", label: DEPOSIT_UI.goToMoney },
+    });
+    const missing = depositAccountsView(simple("state_missing"));
+    expect(missing.kind).toBe("notice");
+    expect(missing.kind === "notice" && missing.line).toBe(DEPOSIT_UI.stateMissing);
+    expect(missing.kind === "notice" && missing.link?.label).toBe(DEPOSIT_UI.goToSettings);
+    expect(depositAccountsView({ kind: "session_ended" })).toEqual({
+      kind: "notice",
+      line: DEPOSIT_UI.sessionEnded,
+      link: { href: "/login", label: DEPOSIT_UI.signIn },
+    });
+    expect(depositAccountsView({ kind: "session_unconfirmed" })).toEqual({
+      kind: "failed",
+      line: DEPOSIT_UI.sessionUnconfirmed,
+      retry: DEPOSIT_UI.tryAgain,
+    });
+    expect(depositAccountsView({ kind: "failed" })).toEqual({
+      kind: "failed",
+      line: DEPOSIT_UI.failed,
+      retry: DEPOSIT_UI.tryAgain,
+    });
+
+    const lines = [
+      DEPOSIT_UI.loading,
+      DEPOSIT_UI.disabled,
+      DEPOSIT_UI.stateMissing,
+      DEPOSIT_UI.stateUnsupported,
+      DEPOSIT_UI.noBank,
+      DEPOSIT_UI.banksNotRead,
+      DEPOSIT_UI.failed,
+      DEPOSIT_UI.sessionEnded,
+      DEPOSIT_UI.sessionUnconfirmed,
+    ];
+    expect(new Set(lines).size).toBe(lines.length);
+  });
+
+  it("V16 the settings link opens settings as from the plan screen", () => {
+    const missing = depositAccountsView(simple("state_missing"));
+    const href = missing.kind === "notice" ? missing.link?.href : undefined;
+    expect(href).toBe("/settings?from=/plan");
+    expect(href).toBe(settingsEntryHref("/plan"));
+  });
+});
+
+describe("the comparison (V2 to V15)", () => {
+  it("V2 lists products in the order they came, with no rank drawn", () => {
+    const screen = compared(
+      evaluated([
+        replayGroup([]),
+        structureGroup([
+          structureItem({ productId: "b", productName: "Beta Savings", rank: 7 }),
+          structureItem({ productId: "a", productName: "Alpha Savings", rank: 3 }),
+        ]),
+      ])
+    );
+    expect(screen.groups[1].products.map((p) => p.name)).toEqual(["Beta Savings", "Alpha Savings"]);
+    for (const product of screen.groups[1].products) {
+      expect(Object.keys(product).sort()).toEqual(["caution", "institution", "key", "name", "rows"]);
+    }
+    for (const s of strings(screen)) expect(s, s).not.toMatch(/\b[37]\b/);
+  });
+
+  it("V3 draws only figures the answer sent, and not the months a fee was waived", () => {
+    const screen = compared(evaluated([replayGroup([replayItem()]), structureGroup([structureItem()])]));
+    const replayRows = screen.groups[0].products[0].rows;
+    // The answer's replay figures, as drawn. The waived months (9 here) are
+    // sent but not drawn, so they are not in this list.
+    const sent = new Set(["$12.00", "$0.03", "$5.00", "-$6.97", "1", "4", "12", "2"]);
+    for (const row of replayRows) {
+      if (/\d/.test(row.value)) expect(sent.has(row.value), `${row.label}: ${row.value}`).toBe(true);
+    }
+    // Eight rows: fees, interest, bonus, net, overdraft items and the three day counts.
+    // (Nine in the first plan; the waived-months row is not drawn.)
+    expect(replayRows).toHaveLength(8);
+    expect(replayRows.map((r) => r.value)).not.toContain("9");
+    expect(replayRows.map((r) => r.label).join(" ")).not.toMatch(/months? .*waived/i);
+    expect(Object.values(DEPOSIT_UI).filter((v) => typeof v === "string").join(" ")).not.toMatch(
+      /Months its monthly fee would have been waived/
+    );
+
+    const structureRows = screen.groups[1].products[0].rows;
+    for (const row of structureRows) {
+      if (/\d/.test(row.value)) expect(row.value, row.label).toBe("4.00%");
+    }
+  });
+
+  it("V4 each of the three conditions alone gives the caution, and none gives none", () => {
+    const none = compared(evaluated([replayGroup([replayItem()]), structureGroup([])]));
+    expect(none.groups[0].products[0].caution).toBeNull();
+    const cases: Array<[string, DepositRanked]> = [
+      ["an assumption", replayItem({ assumptions: ["day_count_365"] })],
+      ["an unfavorable read", replayItem({ replay: replay({ unfavorableReads: ["fee_tier_unclear"] }) })],
+      ["a fee left out", replayItem({ notEvaluatedFees: ["wire_out"] })],
+    ];
+    for (const [name, item] of cases) {
+      const screen = compared(evaluated([replayGroup([item]), structureGroup([])]));
+      expect(screen.groups[0].products[0].caution, name).toBe(DEPOSIT_UI.caution);
+    }
+    const structured = compared(
+      evaluated([replayGroup([]), structureGroup([structureItem({ notEvaluatedFees: ["paper_statement"] })])])
+    );
+    expect(structured.groups[1].products[0].caution).toBe(DEPOSIT_UI.caution);
+  });
+
+  it("V5 one caution per product, and no code in anything drawn", () => {
+    const item = replayItem({
+      assumptions: ["day_count_365", "variable_rate_held_at_asOf"],
+      notEvaluatedFees: ["wire_out"],
+      replay: replay({ unfavorableReads: ["fee_tier_unclear"] }),
+    });
+    const screen = compared(evaluated([replayGroup([item]), structureGroup([structureItem()])], ["flows_replayed_as_is"]));
+    const all = strings(screen);
+    expect(all.filter((s) => s === DEPOSIT_UI.caution)).toHaveLength(1);
+    const drawn = JSON.stringify(screen);
+    for (const code of [
+      "day_count_365",
+      "variable_rate_held_at_asOf",
+      "wire_out",
+      "fee_tier_unclear",
+      "flows_replayed_as_is",
+      "no_accounts_of_type",
+      "monthly_maintenance",
+      "p-1",
+      "p-2",
+    ]) {
+      expect(drawn, code).not.toContain(code);
+    }
+  });
+
+  it("V6 the answer's own assumptions give one note above the groups", () => {
+    expect(compared(evaluated([replayGroup([]), structureGroup([])], ["x"])).assumptionsNote).toBe(
+      DEPOSIT_UI.assumptionsNote
+    );
+    expect(compared(evaluated([replayGroup([]), structureGroup([])], [])).assumptionsNote).toBeNull();
+  });
+
+  it("V7 hidden day counts are not drawn at all", () => {
+    const item = replayItem({ replay: replay({ negativeDays: null, feeDays: null, longestNegativeRunDays: null }) });
+    const rows = compared(evaluated([replayGroup([item]), structureGroup([])])).groups[0].products[0].rows;
+    const labels = rows.map((r) => r.label);
+    expect(labels).not.toContain(DEPOSIT_UI.negativeDays);
+    expect(labels).not.toContain(DEPOSIT_UI.feeDays);
+    expect(labels).not.toContain(DEPOSIT_UI.longestNegativeRun);
+    // Five rows: fees, interest, bonus, net and overdraft items.
+    // (Six in the first plan; the waived-months row is not drawn.)
+    expect(rows).toHaveLength(5);
+    expect(rows.map((r) => r.value)).not.toContain("0");
+  });
+
+  it("V8 a structure product's rows, and its rate to two decimals", () => {
+    const rows = compared(evaluated([replayGroup([]), structureGroup([structureItem()])])).groups[1].products[0].rows;
+    expect(rows).toEqual([
+      { label: DEPOSIT_UI.maintenanceFree, value: DEPOSIT_UI.yes, figure: false },
+      { label: DEPOSIT_UI.overdraftFree, value: DEPOSIT_UI.no, figure: false },
+      { label: DEPOSIT_UI.rate, value: "4.00%", figure: true },
+    ]);
+    expect(formatApyBps(400)).toBe("4.00%");
+    expect(formatApyBps(410)).toBe("4.10%");
+    expect(formatApyBps(5)).toBe("0.05%");
+    expect(formatApyBps(1234)).toBe("12.34%");
+    expect(formatApyBps(1)).toBe("0.01%");
+  });
+
+  it("V9 a rate of 0 is a sentence, not a figure", () => {
+    const item = structureItem({ structure: { maintenanceFree: false, overdraftFree: true, lowestTierApyBps: 0 } });
+    const rows = compared(evaluated([replayGroup([]), structureGroup([item])])).groups[1].products[0].rows;
+    expect(rows[2]).toEqual({ label: DEPOSIT_UI.rate, value: DEPOSIT_UI.noRate, figure: false });
+    expect(DEPOSIT_UI.noRate).toBe("None counted");
+  });
+
+  it("V10 the replay window names both dates with their years", () => {
+    const screen = compared(evaluated([replayGroup([replayItem()]), structureGroup([])]));
+    expect(screen.groups[0].basis).toBe(DEPOSIT_UI.replayBasis("Nov 1, 2025", "Oct 31, 2026"));
+    expect(screen.groups[0].basis).toContain("Nov 1, 2025");
+    expect(screen.groups[0].basis).toContain("Oct 31, 2026");
+    expect(screen.groups[0].order).toBe(DEPOSIT_UI.replayOrder);
+    expect(screen.groups[1].basis).toBe(DEPOSIT_UI.structureBasis);
+    expect(screen.groups[1].order).toBe(DEPOSIT_UI.structureOrder);
+    expect(formatWindowDay("2026-02-05")).toBe("Feb 5, 2026");
+    expect(formatWindowDay("2026-13-05")).toBe("2026-13-05");
+  });
+
+  it("V11 no sentence recommends, ranks or promises", () => {
+    const forbidden =
+      /\b(recommend\w*|best|top|winner|rank\w*|should|will|you'll|earn\w*|save|saving you|gain\w*|profit\w*)\b|#\d/i;
+    const copy: string[] = [];
+    for (const value of Object.values(DEPOSIT_UI)) {
+      if (typeof value === "string") copy.push(value);
+      else if (typeof value === "function") copy.push(value("Nov 1, 2025", "Oct 31, 2026"));
+      else copy.push(...strings(value));
+    }
+    expect(copy.length).toBeGreaterThan(30);
+    for (const s of copy) expect(s, s).not.toMatch(forbidden);
+    for (const load of EVERY_LOAD) {
+      for (const s of strings(depositAccountsView(load))) expect(s, s).not.toMatch(forbidden);
+    }
+  });
+
+  it("V12 the opening conditions are drawn with the comparison only, once", () => {
+    for (const load of EVERY_LOAD) {
+      const screen = depositAccountsView(load);
+      const times = strings(screen).filter((s) => s === DEPOSIT_UI.requirements).length;
+      expect(times, screen.kind).toBe(screen.kind === "compared" ? 1 : 0);
+    }
+    expect(DEPOSIT_UI.requirements).toContain("minimum age");
+    expect(DEPOSIT_UI.requirements).toContain("US address");
+    expect(DEPOSIT_UI.requirements).toContain("taxpayer ID number");
+  });
+
+  it("V13 a missing name gets a stand-in, and a missing institution is left out", () => {
+    const screen = compared(
+      evaluated([
+        replayGroup([
+          replayItem({ productName: null, institutionName: null }),
+          replayItem({ productName: "  ", institutionName: " " }),
+          replayItem(),
+        ]),
+        structureGroup([]),
+      ])
+    );
+    const products = screen.groups[0].products;
+    expect(products.map((p) => p.name)).toEqual([DEPOSIT_UI.unnamed, DEPOSIT_UI.unnamed, "One Checking"]);
+    expect(products.map((p) => p.institution)).toEqual([null, null, "Bank One"]);
+    expect(JSON.stringify(screen)).not.toContain("null\"");
+  });
+
+  it("V14 a negative net amount keeps its sign", () => {
+    const rows = (net: number) =>
+      compared(evaluated([replayGroup([replayItem({ replay: replay({ netCents: net }) })]), structureGroup([])]))
+        .groups[0].products[0].rows;
+    expect(rows(-697).find((r) => r.label === DEPOSIT_UI.net)?.value).toBe("-$6.97");
+    expect(rows(250).find((r) => r.label === DEPOSIT_UI.net)?.value).toBe("$2.50");
+  });
+
+  it("V15 an empty group says so and keeps its title", () => {
+    const screen = compared(evaluated([replayGroup([]), structureGroup([structureItem()])]));
+    expect(screen.groups).toHaveLength(2);
+    expect(screen.groups[0].title).toBe(DEPOSIT_UI.groupTitle.checking);
+    expect(screen.groups[0].empty).toBe(DEPOSIT_UI.emptyGroup);
+    expect(screen.groups[0].products).toEqual([]);
+    expect(screen.groups[1].empty).toBeNull();
+  });
+});
