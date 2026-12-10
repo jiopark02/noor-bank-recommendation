@@ -47,6 +47,9 @@ import {
  *   V21 a structure product whose rate is not known drawing its rate as a
  *       figure or as none counted, a known rate of 0 drawn as not known, its
  *       other rows changed, or the structure group split or given a rate note
+ *   V22 a structure group split or given a rate note because a product in it
+ *       carries a replay, or a product with no replay in a replayed group
+ *       moved to the unknown-rate part
  */
 
 function replay(over: Partial<NonNullable<DepositRanked["replay"]>> = {}): NonNullable<DepositRanked["replay"]> {
@@ -536,6 +539,42 @@ describe("products whose rate is not known, and variable rates (V18 to V20)", ()
     expect(DEPOSIT_UI.notKnown).not.toBe(DEPOSIT_UI.noRate);
     expect(JSON.stringify(screen)).not.toContain("0.00%");
     expect(JSON.stringify(screen)).not.toContain(UNKNOWN);
+  });
+
+  it("V22 grouping follows the group's basis and the product's replay, for every pairing the type allows", () => {
+    // A structure group holding products that carry a replay: one whose rate
+    // is not known, one with a known variable rate. Not split, no rate note.
+    const structureWithReplay = compared(
+      evaluated([
+        replayGroup([]),
+        structureGroup([
+          structureItem({ productName: "S-Unknown", replay: replay(), assumptions: [UNKNOWN] }),
+          structureItem({ productName: "S-Variable", replay: replay(), assumptions: [VARIABLE] }),
+        ]),
+      ])
+    ).groups[1];
+    expect(structureWithReplay.unknownRate).toBeNull();
+    expect(structureWithReplay.rateNote).toBeNull();
+    expect(structureWithReplay.products.map((p) => p.name)).toEqual(["S-Unknown", "S-Variable"]);
+
+    // A replayed group holding a product with no replay whose rate is not
+    // known: it stays among the products, and no unknown-rate part is drawn.
+    const replayedWithoutReplay = compared(
+      evaluated([
+        replayGroup([
+          replayItem({ productName: "R-Known" }),
+          replayItem({
+            productName: "R-NoReplay",
+            replay: null,
+            structure: { maintenanceFree: true, overdraftFree: true, lowestTierApyBps: 0 },
+            assumptions: [UNKNOWN],
+          }),
+        ]),
+        structureGroup([]),
+      ])
+    ).groups[0];
+    expect(replayedWithoutReplay.products.map((p) => p.name)).toEqual(["R-Known", "R-NoReplay"]);
+    expect(replayedWithoutReplay.unknownRate).toBeNull();
   });
 });
 
