@@ -14,7 +14,9 @@ import {
  * What the deposit account screen draws, executed.
  *
  * Mutations and the test each one turns red:
- *   V1  a state given another state's sentence or link
+ *   V1  a state given another state's sentence or link, the sign-in link
+ *       drawn for anything but an ended session, or a sign-in that could not
+ *       be confirmed drawn as an ordinary failure
  *   V2  products sorted by rank, or a rank drawn
  *   V3  a figure drawn that the answer did not send (a sum, say), or the
  *       months a monthly fee was waived drawn
@@ -164,10 +166,15 @@ describe("the states (V1, V16)", () => {
       link: { href: "/login", label: DEPOSIT_UI.signIn },
     });
     expect(depositAccountsView({ kind: "session_unconfirmed" })).toEqual({
-      kind: "failed",
+      kind: "unconfirmed",
       line: DEPOSIT_UI.sessionUnconfirmed,
       retry: DEPOSIT_UI.tryAgain,
     });
+    for (const load of EVERY_LOAD) {
+      const screen = depositAccountsView(load);
+      expect(strings(screen).indexOf("/login") >= 0, load.kind).toBe(load.kind === "session_ended");
+      expect(screen.kind === "unconfirmed", load.kind).toBe(load.kind === "session_unconfirmed");
+    }
     expect(depositAccountsView({ kind: "failed" })).toEqual({
       kind: "failed",
       line: DEPOSIT_UI.failed,

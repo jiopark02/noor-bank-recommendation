@@ -7,7 +7,9 @@ import { loadDepositAccounts, type DepositLoad } from "@/lib/depositAccountsClie
 /**
  * The deposit account screen's one read of the comparison, for the signed-in
  * user only. It reads once when the screen mounts and again only when the
- * user presses the retry button: each read is a full read of the user's
+ * user presses the retry button of a failed comparison (a sign-in that could
+ * not be confirmed is retried by reloading the page, not through this hook):
+ * each read is a full read of the user's
  * banks, so nothing reads on a timer. Only the latest read writes state; an
  * earlier one that answers late, or one that answers after the screen has
  * gone, is dropped. `load` is null while a read runs. Nothing is written to

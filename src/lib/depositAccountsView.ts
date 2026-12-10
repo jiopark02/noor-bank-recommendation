@@ -115,6 +115,13 @@ export type DepositScreen =
   | { kind: "loading"; line: string }
   | { kind: "notice"; line: string; link: DepositLink | null }
   | { kind: "failed"; line: string; retry: string }
+  /**
+   * The sign-in could not be confirmed. Its button reloads the page, as the
+   * page's own delay screen does for the same sentence: a client whose auth
+   * read has hung, or whose session the server refused, is read afresh only
+   * when the page recreates it.
+   */
+  | { kind: "unconfirmed"; line: string; retry: string }
   | {
       kind: "compared";
       intro: string;
@@ -226,7 +233,7 @@ export function depositAccountsView(load: DepositLoad | null): DepositScreen {
     case "session_ended":
       return { kind: "notice", line: DEPOSIT_UI.sessionEnded, link: SIGN_IN_LINK };
     case "session_unconfirmed":
-      return { kind: "failed", line: DEPOSIT_UI.sessionUnconfirmed, retry: DEPOSIT_UI.tryAgain };
+      return { kind: "unconfirmed", line: DEPOSIT_UI.sessionUnconfirmed, retry: DEPOSIT_UI.tryAgain };
     case "failed":
       return { kind: "failed", line: DEPOSIT_UI.failed, retry: DEPOSIT_UI.tryAgain };
     case "answer":

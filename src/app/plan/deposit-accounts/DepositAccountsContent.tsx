@@ -82,6 +82,22 @@ export default function DepositAccountsContent() {
     );
   }
 
+  // Reloads rather than reading again, as the page's delay screen does.
+  if (screen.kind === "unconfirmed") {
+    return (
+      <div className="mt-6 max-w-md font-ui">
+        <p className="text-[15px] text-ui-ink">{screen.line}</p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="mt-4 w-full min-h-[44px] rounded-ui-lg bg-ui-ink text-white text-[15px]"
+        >
+          {screen.retry}
+        </button>
+      </div>
+    );
+  }
+
   if (screen.kind === "failed") {
     return (
       <div className="mt-6 max-w-md font-ui">

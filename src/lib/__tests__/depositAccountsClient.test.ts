@@ -17,7 +17,8 @@ import {
  *       not one POST to the route
  *   C2  a request sent when the session read found no session
  *   C3  a session that could not be confirmed read as ended
- *   C4  a 401 read as a failed load instead of an ended session
+ *   C4  a 401 read as an ended session (whose sign-in link leads back here)
+ *       or as a failed load, instead of a session that could not be confirmed
  *   C5  a throw from the session read or the network escaping the loader, or
  *       a non-2xx answer read as an answer
  *   C6  the server's sentence or code carried into the result
@@ -165,9 +166,11 @@ describe("the request (C1, C2, C3)", () => {
 });
 
 describe("how a load ends (C4, C5, C6)", () => {
-  it("C4 reads a 401 as an ended session", async () => {
-    const { http } = fakeHttp({ status: 401, json: { error: "Unauthorized" } });
-    expect(await loadDepositAccounts(async () => SESSION, http, null)).toEqual({ kind: "session_ended" });
+  it("C4 reads a 401 as a session that could not be confirmed, not as an ended one", async () => {
+    const { http, sent } = fakeHttp({ status: 401, json: { error: "Unauthorized" } });
+    expect(await loadDepositAccounts(async () => SESSION, http, null)).toEqual({ kind: "session_unconfirmed" });
+    // The 401 came back to a request that went out, so the browser held a session.
+    expect(sent).toHaveLength(1);
   });
 
   it("C5 reads every other failure as failed, and never rejects", async () => {

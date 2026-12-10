@@ -22,7 +22,9 @@ import { stripComments } from "./sourceProbe";
  *   W3  a request made from the page or the content directly, another
  *       session read, or the loader called more than once in the hook
  *   W4  the request gate check before writing state removed, a timer that
- *       reads again, or the retry called anywhere but the button
+ *       reads again, the retry called anywhere but the failed comparison's
+ *       button, or the unconfirmed sign-in's button doing anything but
+ *       reloading the page
  *   W5  a screen file writing browser storage or logging, reading a response
  *       body, formatting a figure, drawing a rank, using hover-only text or a
  *       colour literal, or a figure drawn without the amount style
@@ -143,6 +145,21 @@ describe("the comparison's request (W3, W4)", () => {
     }
     expect(count(CONTENT, "onClick={retry}")).toBe(1);
     expect(CONTENT).not.toMatch(/\bretry\(/);
+    // Each button sits in its own state's branch: the unconfirmed sign-in
+    // reloads the page, and only the failed comparison reads again.
+    const reload = "onClick={() => window.location.reload()}";
+    expect(count(CONTENT, reload)).toBe(1);
+    const unconfirmedAt = CONTENT.indexOf('if (screen.kind === "unconfirmed") {');
+    const failedAt = CONTENT.indexOf('if (screen.kind === "failed") {');
+    expect(unconfirmedAt).toBeGreaterThan(-1);
+    expect(failedAt).toBeGreaterThan(unconfirmedAt);
+    expect(CONTENT.slice(unconfirmedAt, failedAt)).toContain(reload);
+    expect(CONTENT.slice(unconfirmedAt, failedAt)).not.toContain("onClick={retry}");
+    // The comparison's render is the content's last return.
+    const failedEnd = CONTENT.lastIndexOf("return (");
+    expect(failedEnd).toBeGreaterThan(failedAt);
+    expect(CONTENT.slice(failedAt, failedEnd)).not.toContain(reload);
+    expect(CONTENT.slice(failedAt, failedEnd)).toContain("onClick={retry}");
   });
 });
 

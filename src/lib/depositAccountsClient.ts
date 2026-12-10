@@ -32,8 +32,13 @@ export const DEPOSIT_ACCOUNTS_PATH = "/api/finance/deposit-accounts";
 /**
  * How a load ended:
  *   answer              a 2xx answer in shape
- *   session_ended       no session (nothing was sent), or the server answered 401
- *   session_unconfirmed the session could not be confirmed; nothing was sent
+ *   session_ended       the session read found no session; nothing was sent
+ *   session_unconfirmed the session could not be confirmed (nothing was sent),
+ *                       or the server answered 401. A 401 is not an ended
+ *                       session: the request went out only because the
+ *                       browser holds a session, so the sign-in page would
+ *                       read that same session and send the user straight
+ *                       back. A page reload reads the session afresh.
  *   failed              anything else: another status, no answer, the time
  *                       limit passed, or an answer of another shape
  */
@@ -255,7 +260,7 @@ export async function loadDepositAccounts(
       return outcome.reason === "ended" ? { kind: "session_ended" } : { kind: "session_unconfirmed" };
     }
     if (outcome.kind !== "answer") return { kind: "failed" };
-    if (outcome.status === 401) return { kind: "session_ended" };
+    if (outcome.status === 401) return { kind: "session_unconfirmed" };
     if (!isOk(outcome)) return { kind: "failed" };
     const answer = readDepositAnswer(outcome.body);
     return answer === null ? { kind: "failed" } : { kind: "answer", answer };
