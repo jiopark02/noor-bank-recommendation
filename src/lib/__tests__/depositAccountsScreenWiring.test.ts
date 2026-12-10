@@ -15,8 +15,10 @@ import { stripComments } from "./sourceProbe";
  *   W1  the page reading the session through getSessionSafe, under another
  *       label, without retries, or signing out on anything but the sign-out
  *       decision
- *   W2  the comparison mounted before the session is confirmed, mounted more
- *       than once, or the tab bar not last in the page's flow
+ *   W2  the comparison mounted before the session is confirmed (including
+ *       before any session read, because a confirmed or delayed state starts
+ *       true), mounted more than once, or the tab bar not last in the page's
+ *       flow
  *   W3  a request made from the page or the content directly, another
  *       session read, or the loader called more than once in the hook
  *   W4  the request gate check before writing state removed, a timer that
@@ -82,6 +84,9 @@ describe("the page's session read (W1, W2)", () => {
     const notConfirmed = PAGE.indexOf("if (!sessionChecked) {");
     const confirmedRender = PAGE.lastIndexOf("return (");
     expect(notConfirmed).toBeGreaterThan(-1);
+    // Neither state starts confirmed or delayed: the first render is the spinner.
+    expect(PAGE).toContain("const [sessionChecked, setSessionChecked] = useState(false);");
+    expect(PAGE).toContain("const [sessionDelayed, setSessionDelayed] = useState(false);");
     expect(PAGE.indexOf("setSessionChecked(true);")).toBeGreaterThan(PAGE.indexOf('if (action === "show-delayed"'));
     expect(confirmedRender).toBeGreaterThan(notConfirmed);
     expect(PAGE.slice(notConfirmed, confirmedRender)).toContain("return (");

@@ -32,6 +32,8 @@ import {
  *   V14 a negative net amount drawn without its sign
  *   V15 an empty group dropped instead of saying so
  *   V16 the settings link made bare /settings, or naming another screen
+ *   V17 any sentence or label the screen shows changed from the reviewed
+ *       wording, or one added or removed, without this test changed with it
  */
 
 function replay(over: Partial<NonNullable<DepositRanked["replay"]>> = {}): NonNullable<DepositRanked["replay"]> {
@@ -391,5 +393,64 @@ describe("the comparison (V2 to V15)", () => {
     expect(screen.groups[0].empty).toBe(DEPOSIT_UI.emptyGroup);
     expect(screen.groups[0].products).toEqual([]);
     expect(screen.groups[1].empty).toBeNull();
+  });
+});
+
+describe("the wording (V17)", () => {
+  it("V17 every sentence and label is the reviewed wording, word for word", () => {
+    const shown: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(DEPOSIT_UI)) {
+      shown[key] = typeof value === "function" ? value("Nov 1, 2025", "Oct 31, 2026") : value;
+    }
+    expect(shown).toEqual({
+      planLink: "Compare deposit accounts",
+      title: "Deposit accounts",
+      back: "Back to Plan",
+      loading: "Reading your banks. This can take a minute.",
+      disabled: "This comparison isn't available yet.",
+      stateMissing: "Add the state you live in to see this comparison.",
+      stateUnsupported: "This comparison isn't available in your state yet.",
+      noBank: "Connect a bank to see this comparison.",
+      banksNotRead: "We couldn't read every bank, so nothing is compared yet; check your banks in Money.",
+      failed: "We couldn't compare deposit accounts just now.",
+      sessionEnded: "Your session has ended. Please sign in again.",
+      sessionUnconfirmed: "We couldn't confirm your sign-in. Please check your connection and try again.",
+      tryAgain: "Try again",
+      goToSettings: "Go to Settings",
+      goToMoney: "Go to Money",
+      signIn: "Sign in",
+      intro:
+        "This looks back at your own past transactions. It is not a forecast, and it is not advice to open any account.",
+      requirements:
+        "Each bank sets its own conditions for opening an account, such as a minimum age, a US address, and a taxpayer ID number.",
+      assumptionsNote: "These figures rest on simplifying assumptions about how your past transactions are replayed.",
+      groupTitle: {
+        checking: "Checking accounts",
+        savings_mmda: "Savings and money market accounts",
+      },
+      replayBasis:
+        "Your transactions from Nov 1, 2025 to Oct 31, 2026, replayed as if they had gone through each account. Your accounts of this kind are treated as one balance.",
+      replayOrder: "Listed from the highest net amount for that period to the lowest.",
+      structureBasis: "Your transactions weren't replayed against these accounts, so this shows only how each one is set up.",
+      structureOrder: "Listed with no monthly fee first, then no overdraft fee, then by rate.",
+      emptyGroup: "No account of this kind on our list could be compared for you.",
+      unnamed: "Unnamed account",
+      caution:
+        "Parts of this account's figures are estimates: the comparison made an assumption about it, read an unclear term the less favorable way, or left one of its fees out.",
+      yes: "Yes",
+      no: "No",
+      noRate: "None counted",
+      fees: "Fees it would have charged",
+      interest: "Interest it would have paid",
+      bonus: "Bonus it would have paid",
+      net: "Interest and bonus minus fees",
+      overdraftItems: "Transactions that would have drawn an overdraft or NSF fee",
+      negativeDays: "Days the balance would have ended below zero",
+      longestNegativeRun: "Longest run of days below zero",
+      feeDays: "Days a fee would have been charged",
+      maintenanceFree: "No monthly fee, or waived for your state",
+      overdraftFree: "No overdraft or NSF fee, or overdrawing purchases declined unless you opt in",
+      rate: "Rate (APY) from a $0 balance",
+    });
   });
 });
