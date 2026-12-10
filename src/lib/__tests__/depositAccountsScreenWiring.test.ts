@@ -26,6 +26,8 @@ import { stripComments } from "./sourceProbe";
  *       colour literal, or a figure drawn without the amount style
  *   W6  a screen module importing depositAccounts.ts or another server module
  *       or package by value, directly or through another module
+ *   W7  the plan screen's link to the comparison drawn under a condition
+ *       (inside the sheet's states, say), drawn twice, or pointing elsewhere
  */
 
 const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -164,6 +166,28 @@ describe("what the screen files touch and draw (W5)", () => {
     // A figure row carries the amount style; a Yes, No or sentence row does not.
     expect(CONTENT).toContain('className={row.figure ? "shrink-0 text-ui-ink ui-amount" : "shrink-0 text-ui-ink"}');
     expect(count(CONTENT, "ui-amount")).toBe(1);
+  });
+});
+
+describe("the plan screen's link (W7)", () => {
+  it("W7 the plan screen draws the link once, beside the sheet, under no condition", () => {
+    const plan = flat(read("app/plan/page.tsx"));
+    const sheet = flat(read("app/plan/PlanContent.tsx"));
+    expect(count(plan, "href={DEPOSIT_ACCOUNTS_HREF}")).toBe(1);
+    expect(count(plan, "{DEPOSIT_UI.planLink}")).toBe(1);
+    expect(sheet).not.toMatch(/DEPOSIT_ACCOUNTS_HREF|DEPOSIT_UI|deposit-accounts/);
+    // In the confirmed screen's return, straight after the sheet and before the tab bar.
+    const confirmedRender = plan.lastIndexOf("return (");
+    const sheetAt = plan.indexOf("<PlanContent />");
+    const linkAt = plan.indexOf("href={DEPOSIT_ACCOUNTS_HREF}");
+    const navAt = plan.indexOf("<BottomNav />");
+    expect(sheetAt).toBeGreaterThan(confirmedRender);
+    expect(linkAt).toBeGreaterThan(sheetAt);
+    expect(navAt).toBeGreaterThan(linkAt);
+    // Nothing between the sheet and the link opens a condition.
+    expect(plan.slice(sheetAt, linkAt)).not.toMatch(/&&|\?|\bif\b/);
+    expect(VIEW).toContain('export const DEPOSIT_ACCOUNTS_HREF = "/plan/deposit-accounts";');
+    expect(existsSync(path.join(SRC_DIR, PAGE_FILE))).toBe(true);
   });
 });
 
