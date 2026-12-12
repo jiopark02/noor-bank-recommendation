@@ -18,6 +18,7 @@ import { DEFAULT_FIRST_NAME, firstNameForClient } from "@/lib/defaultFirstName";
 import { checkSurveyMoney } from "@/lib/surveyMoney";
 import { INVALID_MONTHLY_AMOUNT } from "@/lib/signupCodes";
 import { readRequestJsonWithByteLimit } from "@/lib/boundedRequestJson";
+import { preloginGate } from "@/lib/preloginRateLimit";
 
 // Temporary signup pause (fail-open). Gates ONLY the unauthenticated
 // email signup path below; the authenticated profile-completion path is
@@ -194,6 +195,21 @@ async function signupStepOne(request: NextRequest): Promise<NextResponse> {
   }
 
   const supabaseAdmin = createAdminClient();
+
+  // The per-network limit, after the format check so a mistyped address is
+  // not counted. Its key holds no part of the address, so the answer still
+  // does not depend on which address was sent.
+  const limited = await preloginGate({
+    rpc: (fn, args) => supabaseAdmin.rpc(fn, args),
+    bucket: "signup",
+    headers: request.headers,
+    mode: process.env.PRELOGIN_IP_LIMIT_MODE,
+    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  });
+  if (limited) {
+    return NextResponse.json(limited.body, { status: limited.status });
+  }
+
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://noor.financial";
   const email = check.email;
 

@@ -208,6 +208,7 @@ beforeEach(() => {
   state.generateLinkCalls = 0;
   state.adminClients = 0;
   state.afterTasks = [];
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sentinel-service-role-key-for-tests");
   consoleSpies = consoleMethods.map((m) =>
     vi.spyOn(console, m).mockImplementation(() => {})
   );
@@ -220,6 +221,7 @@ afterEach(() => {
   } else {
     process.env.SIGNUP_DISABLED = savedSignupDisabled;
   }
+  vi.unstubAllEnvs();
 });
 
 const INVALID_BODIES: Array<[string, string]> = [
