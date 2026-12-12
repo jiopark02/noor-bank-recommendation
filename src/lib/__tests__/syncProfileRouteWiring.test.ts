@@ -27,6 +27,8 @@ import { describe, it, expect } from "vitest";
  *   R16 upsertProfile writes to another table                -> W3i
  *   R17 .upsert( changed to .insert(                         -> W3j
  *   R18 ensureHousehold not wired, or passed another id      -> W4
+ *   R19 read.value used anywhere else in the route           -> W5
+ *   R20 read aliased, destructured or passed on              -> W5
  *
  * Two masked views of the source are used. `code` has comments and the
  * contents of string literals blanked, so text in either cannot satisfy or
@@ -132,6 +134,32 @@ describe("sync-profile route wiring", () => {
       /syncProfileForUser\( ?\{[^{}]*\}, body,$/
     );
     expect(code).not.toMatch(/\bgetAuthenticatedUserIdFromRequest\b/);
+  });
+
+  it("W5 the parsed body is reached only through the guard and the body assignment", () => {
+    // Every occurrence of the identifier `read`, member access excluded. Each
+    // must be one of four forms, in this order; anything else that reads the
+    // parsed body (a second read.value, an alias, a destructuring) adds one.
+    const at: number[] = [];
+    const re = /(?<![\w$])read(?![\w$])/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(code)) !== null) {
+      const memberAccess =
+        code.charAt(m.index - 1) === "." && code.charAt(m.index - 2) !== ".";
+      if (!memberAccess) at.push(m.index);
+    }
+    expect(at).toHaveLength(4);
+    const forms: Array<[RegExp, RegExp]> = [
+      [/const $/, /^read = await readRequestJsonWithByteLimit\(/],
+      [/if \( ?$/, /^read\.kind === /],
+      [/if \( ?!isPlainJsonObject\( ?$/, /^read\.value ?\) ?\)/],
+      [/const body = $/, /^read\.value;/],
+    ];
+    forms.forEach(([before, after], k) => {
+      expect(code.slice(0, at[k])).toMatch(before);
+      expect(code.slice(at[k])).toMatch(after);
+    });
+    expect(code.match(/(?<![\w$.])read\.value(?![\w$])/g)).toHaveLength(2);
   });
 
   it("W3a findExisting passes the query's row and error through", () => {
