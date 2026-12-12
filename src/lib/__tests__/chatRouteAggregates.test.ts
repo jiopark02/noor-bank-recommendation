@@ -143,6 +143,22 @@ function chain(result: { data: unknown; error: null }): unknown {
   return builder;
 }
 
+// While `on`, every id the route draws is a fixed sequence of zeros and a
+// counter, so a logged id cannot contain a figure by chance.
+const fixedIds = { on: false, next: 0 };
+
+vi.mock("crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("crypto")>();
+  return {
+    ...actual,
+    randomUUID: () => {
+      if (!fixedIds.on) return actual.randomUUID();
+      fixedIds.next += 1;
+      return `00000000-0000-4000-8000-${String(fixedIds.next).padStart(12, "0")}`;
+    },
+  };
+});
+
 vi.mock("@/lib/chatUsageLedger", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../chatUsageLedger")>()),
   reserveChatUsage: async () => ({ allowed: true, limit: null, retryAt: null }),
@@ -307,6 +323,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  fixedIds.on = false;
+  fixedIds.next = 0;
   vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -682,7 +700,14 @@ describe("the log", () => {
   });
 
   it("carries no amount, month or date of the figures in any line", async () => {
+    // Fixed ids and a stopped clock: every id and elapsed time in the log is
+    // the same on every run, so the plain substring check below cannot match
+    // a random value. The moment shares no year or month with the figures.
+    fixedIds.on = true;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2031-05-17T15:00:00.000Z"));
     expect(await post(FINANCIAL)).toBe(200);
+    expect(lines().join("\n")).toContain("reservation=00000000-0000-4000-8000-");
     const all = lines().join("\n");
     for (const secret of [
       "7,131",
