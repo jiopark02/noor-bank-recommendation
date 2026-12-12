@@ -38,10 +38,15 @@ import {
  * Step 1 is a cheap refusal before anything is minted, but it cannot hold the
  * limit alone: two exchanges of the same user can both count below it. The
  * store counts again under a per-user lock with the same CONNECTION_LIMIT, and
- * answers `limit` without writing when the user is already at it. The Item was
- * minted by this request and step 4 found no row for it, so it is revoked and
- * the answer is the same 422 as step 1's. A wait for that lock that runs out
- * arrives as SQLSTATE 55P03, which is a definite rejection: revoke and 500.
+ * answers `limit` without writing when the user is already at it. The function
+ * counts before it inserts, so when a row for this Item is already among the
+ * rows counted, the answer is `limit`, not the 23505 the insert would have
+ * raised. That answer is therefore decided by the same read as a 23505 (below):
+ * a row for this Item means success and no revocation; no row means this Item
+ * is revoked and the answer is the same 422 as step 1's; two failed reads mean
+ * no revocation, 500, and `refused=store_limit revoke=skipped
+ * reason=recheck_read_failed`. A wait for that lock that runs out arrives as
+ * SQLSTATE 55P03, which is a definite rejection: revoke and 500.
  *
  * ⚠️ AN ITEM THIS USER ALREADY HAS IS NEVER REVOKED HERE. Revoking an Item that
  * a row points at would destroy a working connection while its row stays
@@ -493,9 +498,9 @@ export async function exchangeForUser(
 
   // From here on the Item is known to be new to this user, and no other
   // request can store it (its public token is spent), so revoking it on a
-  // refusal is safe. The one exception — a store that may have committed — is
-  // re-read before it reaches this. This closure is the only way this function
-  // revokes.
+  // refusal is safe. The exceptions — a store that may have committed, and a
+  // store answer this Item's own row can cause — are re-read before they reach
+  // this. This closure is the only way this function revokes.
   // `level` is the refusal's own: a duplicate is an outcome, a failed read or
   // save is a failure. The compensating revocation logs its own level.
   const refuse = async (
@@ -585,14 +590,54 @@ export async function exchangeForUser(
     return connected(itemId, serverInstitutionId, institutionName);
   }
 
+  // For a store answer this Item's own row can cause (a 23505, or the limit
+  // when that row is among those counted), the user's row for this Item is
+  // read to decide; one retry, as in step 4. Neither answer wrote anything.
+  //   row present -> the Item is stored: never revoked, answered as success
+  //   row absent  -> `onAbsent` answers, revoking through `refuse`
+  //   read failed -> nothing is known, so nothing is revoked: 500, logged as
+  //                  `refused=<failedReadReason> revoke=skipped
+  //                  reason=recheck_read_failed`
+  const decideByOwnRow = async (
+    stage: string,
+    failedReadReason: string,
+    onAbsent: () => Promise<ExchangeOutcome>
+  ): Promise<ExchangeOutcome> => {
+    let confirm = await readOwnItem(deps, userId, itemId);
+    if (!confirm.ok) {
+      confirm = await readOwnItem(deps, userId, itemId);
+    }
+    if (!confirm.ok) {
+      emit(
+        deps,
+        `${prefix} refused=${failedReadReason} revoke=skipped reason=recheck_read_failed`,
+        "error"
+      );
+      return failure(500, "CONNECTION_SAVE_FAILED", SAVE_FAILED_MESSAGE);
+    }
+    if (confirm.connection) {
+      emit(deps, `${prefix} resolved=already_stored stage=${stage}`, "info");
+      return connected(
+        itemId,
+        nonEmpty(confirm.connection.institution_id),
+        nonEmpty(confirm.connection.institution_name) ?? institutionName
+      );
+    }
+    return onAbsent();
+  };
+
   if (stored.kind === "limit") {
     // The store counted the user's rows at the limit under its lock and wrote
-    // nothing: another exchange of this user stored after step 1. No row
-    // holds this Item, so it is revoked.
-    return refuse(
-      "store_limit",
-      failure(422, CONNECTION_LIMIT_CODE, CONNECTION_LIMIT_MESSAGE),
-      "info"
+    // nothing. It counts before it inserts, so a row for this Item already
+    // among them would also arrive as this answer instead of 23505; the row
+    // is read first. With no row, another exchange of this user stored after
+    // step 1, and this Item is revoked.
+    return decideByOwnRow("limit", "store_limit", () =>
+      refuse(
+        "store_limit",
+        failure(422, CONNECTION_LIMIT_CODE, CONNECTION_LIMIT_MESSAGE),
+        "info"
+      )
     );
   }
 
@@ -604,42 +649,21 @@ export async function exchangeForUser(
     //   - this user already has an active row at the same institution under
     //     another Item, stored by a concurrent request after step 6 read none
     //     (the unique index on user and institution over active rows).
-    // The user's row for this Item is read to tell them apart; one retry, as
-    // in step 4. The insert was rejected, so it stored nothing itself.
-    //   row present -> the Item is stored: never revoked, answered as success
-    //   row absent  -> the conflict is with another Item: this one has no
-    //                  row, so it is revoked and the answer is the duplicate
-    //   read failed -> nothing is known, so nothing is revoked
-    // A primary-key collision would also arrive as "row absent" and be
-    // answered as a duplicate; revoking is still right, as no row holds the
-    // Item.
-    let confirm = await readOwnItem(deps, userId, itemId);
-    if (!confirm.ok) {
-      confirm = await readOwnItem(deps, userId, itemId);
-    }
-    if (!confirm.ok) {
-      emit(
-        deps,
-        `${prefix} refused=store_conflict db_error=${logField(stored.dbErrorCode)} ` +
-          `revoke=skipped reason=recheck_read_failed`,
-        "error"
-      );
-      return failure(500, "CONNECTION_SAVE_FAILED", SAVE_FAILED_MESSAGE);
-    }
-    if (confirm.connection) {
-      emit(deps, `${prefix} resolved=already_stored stage=insert`, "info");
-      return connected(
-        itemId,
-        nonEmpty(confirm.connection.institution_id),
-        nonEmpty(confirm.connection.institution_name) ?? institutionName
-      );
-    }
-    // The name is Plaid's for the new Item: the row it collided with is at the
-    // same institution and is not read here.
-    return refuse(
-      "store_conflict_institution",
-      duplicate(serverInstitutionName ?? "This bank"),
-      "info"
+    // With no row for this Item, the conflict is with another Item: this one
+    // is revoked and the answer is the duplicate. A primary-key collision
+    // would also arrive as "row absent" and be answered as a duplicate;
+    // revoking is still right, as no row holds the Item.
+    return decideByOwnRow(
+      "insert",
+      `store_conflict db_error=${logField(stored.dbErrorCode)}`,
+      // The name is Plaid's for the new Item: the row it collided with is at
+      // the same institution and is not read here.
+      () =>
+        refuse(
+          "store_conflict_institution",
+          duplicate(serverInstitutionName ?? "This bank"),
+          "info"
+        )
     );
   }
 
