@@ -125,8 +125,9 @@ describe("sync-profile route wiring", () => {
     const at = bodyOccurrences(code);
     expect(at).toHaveLength(2);
     expect(code.slice(at[0] - "const ".length)).toMatch(
-      /^const body = await request\.json\(\)/
+      /^const body = read\.value;/
     );
+    expect(code).not.toMatch(/request\.json\(/);
     expect(code.slice(0, at[1] + "body,".length)).toMatch(
       /syncProfileForUser\( ?\{[^{}]*\}, body,$/
     );
