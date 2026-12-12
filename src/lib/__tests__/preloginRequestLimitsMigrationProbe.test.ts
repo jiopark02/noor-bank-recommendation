@@ -23,7 +23,7 @@ import path from "path";
  *   the client-role revoke, or the service_role grant, removed -> P4
  *   anon or authenticated granted anything on the table        -> P4
  *   a function revoke or EXECUTE grant removed                 -> P5
- *   EXECUTE granted to anon or authenticated                   -> P5
+ *   EXECUTE granted to anon or authenticated                   -> P4
  *   RLS left off, or a policy added                            -> P6
  *   the count or window taken from anything but the arguments  -> P7
  *   the argument check removed                                 -> P7
