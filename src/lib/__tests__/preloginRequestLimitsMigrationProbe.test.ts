@@ -29,6 +29,13 @@ import path from "path";
  *   the argument check removed                                 -> P7
  *   the decision split out of the one upsert                   -> P8
  *   a key-shape check removed from the table or the claim      -> P9
+ *   a column, a type, a NOT NULL or a check changed in the table
+ *   without the DO block's expected definitions                -> P9
+ *   the DO block checking a constraint by name or by count      -> P11
+ *   the DO block's column, default, constraint or validation
+ *   check removed or loosened                                  -> P11
+ *   the DO block's kind, inheritance, index or trigger check
+ *   removed, or the index read without an empty search_path    -> P11
  *   the prune cut-off taken from anything but its argument     -> P10
  *   the DO block or the transaction removed                    -> P11
  *   the header's order sentence or reversal removed            -> P12
@@ -190,6 +197,46 @@ describe("prelogin request limits migration", () => {
     expect(columns).toEqual(["bucket", "key_hash", "window_start", "window_count"]);
   });
 
+  it("P9 the DO block's expected definitions are the create table's own, so one cannot change without the other", () => {
+    const head = `create table if not exists ${TABLE} (`;
+    const start = sql.indexOf(head);
+    const tableBody = sql.slice(start + head.length, sql.indexOf("\n);", start));
+    const block = doBlock();
+
+    // Each column line: name, declared type, not null. The DO block names the
+    // type as format_type prints it.
+    const PRINTED: Record<string, string> = {
+      text: "text",
+      timestamptz: "timestamp with time zone",
+      int: "integer",
+    };
+    const columnLine = /^ {2}([a-z_]+) +([a-z]+) +not null,$/gm;
+    const expectedColumns: string[] = [];
+    let line: RegExpExecArray | null;
+    while ((line = columnLine.exec(tableBody)) !== null) {
+      expect(PRINTED[line[2]], line[2]).toBeDefined();
+      expectedColumns.push(`'${line[1]} ${PRINTED[line[2]]} not null'`);
+    }
+    expect(expectedColumns).toHaveLength(4);
+    expect(block.replace(/\s+/g, " ")).toContain(
+      `if v_columns is distinct from array[ ${expectedColumns.join(", ")} ] then`
+    );
+
+    // Each check: the DO block holds it as pg_get_constraintdef prints it.
+    const checkLine = /check \(([a-z_]+) ~ '([^']+)'\)/g;
+    const expectedChecks: string[] = [];
+    let check: RegExpExecArray | null;
+    while ((check = checkLine.exec(tableBody)) !== null) {
+      expectedChecks.push(`'c CHECK ((${check[1]} ~ ''${check[2]}''::text))'`);
+    }
+    expect(expectedChecks).toHaveLength(2);
+    const pk = /primary key \(([a-z_, ]+)\)/.exec(tableBody);
+    expect(pk).not.toBeNull();
+    expect(block.replace(/\s+/g, " ")).toContain(
+      `if v_constraints is distinct from array[ ${expectedChecks.join(", ")}, 'p PRIMARY KEY (${pk?.[1]})' ] then`
+    );
+  });
+
   it("P10 the prune deletes by its own argument against the database clock and answers the count", () => {
     const body = functionBody("prelogin_request_prune");
     expect(body).toMatch(
@@ -223,8 +270,50 @@ describe("prelogin request limits migration", () => {
     expect(block).toContain("from pg_policy where polrelid = v_table");
     expect(block).toContain("a.grantee = 0");
     expect(block).toContain("where p.privilege not in ('SELECT', 'INSERT', 'UPDATE', 'DELETE')");
-    expect(block).toContain("v_pk_columns is distinct from array['bucket', 'key_hash']");
-    expect(block).toContain("if v_checks <> 2 then");
+    // The table is compared by definition, never by a constraint's name or a
+    // count of names.
+    expect(block).not.toMatch(/conname/);
+    expect(block).not.toMatch(/v_checks|v_pk_columns/);
+    expect(block).toMatch(
+      /format_type\(a\.atttypid, a\.atttypmod\),\s+case when a\.attnotnull then 'not null' else 'null' end/
+    );
+    expect(block).toMatch(/order by a\.attnum\s+\)\s+into v_columns/);
+    expect(block).toMatch(
+      /if v_columns is distinct from array\[\s+'bucket text not null',\s+'key_hash text not null',\s+'window_start timestamp with time zone not null',\s+'window_count integer not null'\s+\] then\s+raise exception/
+    );
+    expect(block).toContain(
+      "and (a.atthasdef or a.attidentity <> '' or a.attgenerated <> '')"
+    );
+    expect(block).toContain("format('%s %s', c.contype, pg_get_constraintdef(c.oid))");
+    expect(block).toContain('order by c.contype, pg_get_constraintdef(c.oid) collate "C"');
+    expect(block.split("and c.contype <> 'n'").length - 1).toBe(2);
+    expect(block).toMatch(
+      /if v_constraints is distinct from array\[\s+'c CHECK \(\(bucket ~ ''\^\[a-z_\]\{1,32\}\$''::text\)\)',\s+'c CHECK \(\(key_hash ~ ''\^\[0-9a-f\]\{64\}\$''::text\)\)',\s+'p PRIMARY KEY \(bucket, key_hash\)'\s+\] then\s+raise exception/
+    );
+    expect(block).toMatch(/and not c\.convalidated\s+\) then\s+raise exception/);
+    // An ordinary table with no inheritance or partition link either way.
+    expect(block).toContain("select c.relkind into v_relkind from pg_class c where c.oid = v_table;");
+    expect(block).toMatch(/if v_relkind is distinct from 'r' then\s+raise exception/);
+    expect(block).toMatch(
+      /from pg_inherits h\s+where h\.inhrelid = v_table\s+or h\.inhparent = v_table\s+\) then\s+raise exception/
+    );
+    // Exactly the primary key's index, by definition, read with an empty
+    // search_path so the text is fixed; valid and ready.
+    const resetAt = block.indexOf("perform pg_catalog.set_config('search_path', '', true);");
+    const indexAt = block.indexOf("pg_catalog.pg_get_indexdef(i.indexrelid)");
+    expect(resetAt).toBeGreaterThan(-1);
+    expect(indexAt).toBeGreaterThan(resetAt);
+    expect(block).toContain(
+      'order by pg_catalog.pg_get_indexdef(i.indexrelid) collate "C"'
+    );
+    expect(block).toMatch(
+      /if v_indexes is distinct from array\[\s+'CREATE UNIQUE INDEX prelogin_request_counts_pkey ON public\.prelogin_request_counts USING btree \(bucket, key_hash\)'\s+\] then\s+raise exception/
+    );
+    expect(block).toMatch(/and not \(i\.indisvalid and i\.indisready\)\s+\) then\s+raise exception/);
+    // No trigger but PostgreSQL's own.
+    expect(block).toMatch(
+      /from pg_catalog\.pg_trigger t\s+where t\.tgrelid = v_table\s+and not t\.tgisinternal\s+\) then\s+raise exception/
+    );
   });
 
   it("P12 the header states that the file is applied before the code that calls it, and how to reverse it", () => {

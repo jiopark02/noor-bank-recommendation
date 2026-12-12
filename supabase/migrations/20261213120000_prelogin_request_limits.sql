@@ -35,6 +35,11 @@
 -- the caller's privileges. The table is not part of the account export: a
 -- row carries no user id and belongs to no account. The DO block checks the
 -- end state by property and rolls the file back unless every property holds.
+-- The table's kind, columns, constraints and indexes are compared with their
+-- definitions, not their names, and it must have no trigger and no
+-- inheritance or partition link, so a table of this name already present in
+-- another shape (which create table if not exists would keep) fails the file.
+-- Running the file again over its own table passes.
 --
 -- Order: the application treats a failed claim as "do not serve", so this
 -- file is applied before the code that calls either function is deployed,
@@ -169,8 +174,10 @@ declare
   v_proacl aclitem[];
   v_prosecdef boolean;
   v_proconfig text[];
-  v_pk_columns text[];
-  v_checks integer;
+  v_columns text[];
+  v_constraints text[];
+  v_relkind "char";
+  v_indexes text[];
 begin
   -- MAINTAIN exists from PostgreSQL 17; has_table_privilege rejects it before.
   if current_setting('server_version_num')::integer >= 170000 then
@@ -230,35 +237,137 @@ begin
       v_remaining;
   end if;
 
-  -- 5. The primary key is exactly (bucket, key_hash), which the claim's
-  --    on conflict names, and both shape checks are present. A table created
-  --    before this file in another shape fails here.
-  select array_agg(a.attname::text order by k.ord)
-    into v_pk_columns
-    from pg_constraint c
-    cross join lateral unnest(c.conkey) with ordinality as k(attnum, ord)
-    join pg_attribute a
-      on a.attrelid = c.conrelid
-     and a.attnum = k.attnum
-   where c.conrelid = v_table
-     and c.contype = 'p';
-  if v_pk_columns is distinct from array['bucket', 'key_hash'] then
+  -- 5. The table is the one this file describes, compared by definition and
+  --    not by name or count: create table if not exists keeps a table that
+  --    is already there, whatever its shape. A table created before this
+  --    file in any other shape fails here.
+  --
+  --    5a. Exactly these columns, in this order, each with this type and NOT
+  --        NULL, and none with a default, an identity or a generated value.
+  select array_agg(
+           format(
+             '%s %s %s',
+             a.attname,
+             format_type(a.atttypid, a.atttypmod),
+             case when a.attnotnull then 'not null' else 'null' end
+           )
+           order by a.attnum
+         )
+    into v_columns
+    from pg_attribute a
+   where a.attrelid = v_table
+     and a.attnum > 0
+     and not a.attisdropped;
+  if v_columns is distinct from array[
+    'bucket text not null',
+    'key_hash text not null',
+    'window_start timestamp with time zone not null',
+    'window_count integer not null'
+  ] then
     raise exception
-      'public.prelogin_request_counts: expected primary key (bucket, key_hash), found %',
-      v_pk_columns;
+      'public.prelogin_request_counts: unexpected columns: %', v_columns;
   end if;
-  select count(*)
-    into v_checks
+  if exists (
+    select 1
+      from pg_attribute a
+     where a.attrelid = v_table
+       and a.attnum > 0
+       and not a.attisdropped
+       and (a.atthasdef or a.attidentity <> '' or a.attgenerated <> '')
+  ) then
+    raise exception
+      'public.prelogin_request_counts: a column has a default, an identity or a generated value';
+  end if;
+
+  --    5b. Exactly these constraints, by their definitions: the primary key
+  --        the claim's on conflict names, and the two shape checks. Every
+  --        constraint is counted whatever its name; NOT NULL constraints
+  --        (catalogued from PostgreSQL 18) are left to 5a. The order is
+  --        fixed with the C collation so it does not depend on the server.
+  select array_agg(
+           format('%s %s', c.contype, pg_get_constraintdef(c.oid))
+           order by c.contype, pg_get_constraintdef(c.oid) collate "C"
+         )
+    into v_constraints
     from pg_constraint c
    where c.conrelid = v_table
-     and c.contype = 'c'
-     and c.conname in (
-       'prelogin_request_counts_bucket_shape',
-       'prelogin_request_counts_key_hash_shape'
-     );
-  if v_checks <> 2 then
+     and c.contype <> 'n';
+  if v_constraints is distinct from array[
+    'c CHECK ((bucket ~ ''^[a-z_]{1,32}$''::text))',
+    'c CHECK ((key_hash ~ ''^[0-9a-f]{64}$''::text))',
+    'p PRIMARY KEY (bucket, key_hash)'
+  ] then
     raise exception
-      'public.prelogin_request_counts: expected both shape checks, found %', v_checks;
+      'public.prelogin_request_counts: unexpected constraints: %', v_constraints;
+  end if;
+
+  --    5c. Every one of them is validated, so rows stored before a check was
+  --        added are held to it too.
+  if exists (
+    select 1
+      from pg_constraint c
+     where c.conrelid = v_table
+       and c.contype <> 'n'
+       and not c.convalidated
+  ) then
+    raise exception
+      'public.prelogin_request_counts: a constraint is not validated';
+  end if;
+
+  --    5d. An ordinary table, with no parent and no child: neither an
+  --        inheritance link nor a partition in either direction.
+  select c.relkind into v_relkind from pg_class c where c.oid = v_table;
+  if v_relkind is distinct from 'r' then
+    raise exception
+      'public.prelogin_request_counts: expected an ordinary table, found relkind %', v_relkind;
+  end if;
+  if exists (
+    select 1
+      from pg_inherits h
+     where h.inhrelid = v_table
+        or h.inhparent = v_table
+  ) then
+    raise exception
+      'public.prelogin_request_counts: the table has an inheritance or partition link';
+  end if;
+
+  --    5e. Exactly one index, the primary key's, by its definition, and it is
+  --        valid and ready. The search_path is emptied for the rest of this
+  --        transaction first, so pg_get_indexdef always qualifies the table
+  --        name and its text does not depend on the caller's search_path.
+  perform pg_catalog.set_config('search_path', '', true);
+  select array_agg(
+           pg_catalog.pg_get_indexdef(i.indexrelid)
+           order by pg_catalog.pg_get_indexdef(i.indexrelid) collate "C"
+         )
+    into v_indexes
+    from pg_catalog.pg_index i
+   where i.indrelid = v_table;
+  if v_indexes is distinct from array[
+    'CREATE UNIQUE INDEX prelogin_request_counts_pkey ON public.prelogin_request_counts USING btree (bucket, key_hash)'
+  ] then
+    raise exception
+      'public.prelogin_request_counts: unexpected indexes: %', v_indexes;
+  end if;
+  if exists (
+    select 1
+      from pg_catalog.pg_index i
+     where i.indrelid = v_table
+       and not (i.indisvalid and i.indisready)
+  ) then
+    raise exception
+      'public.prelogin_request_counts: an index is not valid or not ready';
+  end if;
+
+  --    5f. No trigger other than the ones PostgreSQL makes for itself.
+  if exists (
+    select 1
+      from pg_catalog.pg_trigger t
+     where t.tgrelid = v_table
+       and not t.tgisinternal
+  ) then
+    raise exception
+      'public.prelogin_request_counts: the table has a trigger';
   end if;
 
   -- 6. Each function: no EXECUTE for anon, authenticated or PUBLIC, EXECUTE
