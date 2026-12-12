@@ -114,6 +114,7 @@ const NON_CONSUMING_SITES: Record<string, string> = {
     "Supabase recovery session access_token from verifyOtp, not Plaid",
   "lib/plaidConnectFlow.ts": "Supabase session access_token, not Plaid",
   "lib/householdClient.ts": "Supabase session access_token, not Plaid",
+  "lib/chatRequestAuth.ts": "Supabase session access_token, not Plaid",
 };
 
 function walk(dir: string, out: string[] = []): string[] {
