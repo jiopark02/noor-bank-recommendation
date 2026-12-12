@@ -794,7 +794,7 @@ export default function SurveyPage() {
       // Too many requests from this network: its own fixed notice. Every
       // other failure keeps the general one.
       if (res.status === 429) {
-        setResendNotice(AUTH_COPY.RATE_LIMITED);
+        setResendNotice(AUTH_COPY.RESEND_RATE_LIMITED);
         return;
       }
       setResendNotice(res.ok ? AUTH_COPY.RESEND_SENT : AUTH_COPY.RESEND_FAILED);
