@@ -31,8 +31,8 @@ import { createHmac, hkdfSync } from "crypto";
  * the service-role key. Without a usable service-role key no hash is made, no
  * rpc is called and the claim is an error.
  *
- * The rpc is injected so this module holds no client. It never logs; the
- * caller logs the outcome with its own context. An "error" outcome carries a
+ * The rpc is injected so this module holds no client. Only preloginGate
+ * logs, one fixed-field line per refusal. An "error" outcome carries a
  * cause for that line, in the shape plaidLinkTokenLimit.ts uses: a code of
  * 1-16 upper-case letters or digits copied as is, else a lower-case label.
  * The error's message, details and hint are never read.
@@ -299,6 +299,46 @@ export function preloginClaimRefusal(
     status: 503,
     body: { success: false, code: PRELOGIN_CHECK_CODE, message: PRELOGIN_CHECK_MESSAGE },
   };
+}
+
+// ---- the route gate ----
+
+export type PreloginGateOptions = {
+  rpc: PreloginClaimRpc;
+  bucket: PreloginBucket;
+  headers: HeaderReader;
+  /** PRELOGIN_IP_LIMIT_MODE as read. */
+  mode: string | undefined;
+  /** SUPABASE_SERVICE_ROLE_KEY as read. */
+  serviceRoleKey: string | undefined;
+};
+
+/**
+ * What a route calls before it does any work for the request: null to go on,
+ * or the response to answer with. With the mode exactly "off" no claim is
+ * made. A refusal writes one console line built here from fixed fields: the
+ * bucket, the outcome and, for an error, its cause. Never an address, a hash
+ * or anything from the body. This is the one place in this module that logs,
+ * so no route adds a log call of its own for the limit.
+ */
+export async function preloginGate(
+  options: PreloginGateOptions
+): Promise<ReturnType<typeof preloginClaimRefusal>> {
+  if (resolvePreloginLimitMode(options.mode) === "off") return null;
+  const result = await claimPreloginRequest(
+    options.rpc,
+    options.bucket,
+    options.headers,
+    options.serviceRoleKey
+  );
+  if (result.claim === "held") {
+    console.warn(`[prelogin-limit] bucket=${options.bucket} outcome=held`);
+  } else if (result.claim === "error") {
+    console.warn(
+      `[prelogin-limit] bucket=${options.bucket} outcome=error code=${result.cause}`
+    );
+  }
+  return preloginClaimRefusal(result.claim);
 }
 
 // ---- the prune ----

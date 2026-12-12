@@ -42,7 +42,10 @@ vi.mock("@/lib/supabase", () => ({
   }),
   createAdminClient: () => ({
     auth: { admin: {} },
-    rpc: async () => ({ data: [], error: null }),
+    rpc: async (fn: string) =>
+      fn === "prelogin_request_claim"
+        ? { data: true, error: null }
+        : { data: [], error: null },
   }),
   isSupabaseConfigured: () => true,
   isSupabaseAdminConfigured: () => true,
@@ -71,6 +74,7 @@ beforeEach(() => {
   state.getUserCalls = 0;
   state.afterTasks = [];
   delete process.env.SIGNUP_DISABLED;
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sentinel-service-role-key-for-tests");
   spies.length = 0;
   for (const method of ["error", "warn", "info", "log"] as const) {
     spies.push(vi.spyOn(console, method).mockImplementation(() => {}));
@@ -79,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const spy of spies) spy.mockRestore();
+  vi.unstubAllEnvs();
 });
 
 describe("survey route: path choice", () => {

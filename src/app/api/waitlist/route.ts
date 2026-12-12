@@ -4,6 +4,7 @@ import { sendWaitlistConfirmationEmail } from '@/lib/email';
 import { toLogSafeError } from '@/lib/logSafeError';
 import { readRequestJsonWithByteLimit } from '@/lib/boundedRequestJson';
 import { validateEmail } from '@/lib/validation';
+import { preloginGate } from '@/lib/preloginRateLimit';
 
 // The body is one email address. Its largest valid form is a few hundred
 // bytes; anything over this is refused before it is parsed.
@@ -45,6 +46,20 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = createAdminClient();
+
+  // The per-network limit, after the format check so a mistyped address is
+  // not counted, and before the insert, so a refused request stores nothing
+  // and sends no mail.
+  const limited = await preloginGate({
+    rpc: (fn, args) => supabase.rpc(fn, args),
+    bucket: 'waitlist',
+    headers: request.headers,
+    mode: process.env.PRELOGIN_IP_LIMIT_MODE,
+    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  });
+  if (limited) {
+    return NextResponse.json(limited.body, { status: limited.status });
+  }
 
   // Persist the lead first. A saved row is the primary outcome; the confirmation
   // email is best-effort. If email were sent first (as it used to be), a mail

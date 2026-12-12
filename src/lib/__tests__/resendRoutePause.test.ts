@@ -51,6 +51,7 @@ vi.mock("@/lib/supabase", () => ({
       auth: { admin: {} },
       rpc: async (fn: string) => {
         state.rpcCalls.push(fn);
+        if (fn === "prelogin_request_claim") return { data: true, error: null };
         return { data: [], error: null };
       },
     };
@@ -86,6 +87,7 @@ beforeEach(() => {
   state.afterTasks = [];
   state.rpcCalls = [];
   state.adminClients = 0;
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sentinel-service-role-key-for-tests");
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
@@ -119,7 +121,7 @@ describe("the resend route while signups are paused", () => {
       expect(state.bodyReads).toBe(1);
       expect(state.afterTasks).toHaveLength(1);
       await runAfter();
-      expect(state.rpcCalls).toEqual(["auth_user_lookup_by_email"]);
+      expect(state.rpcCalls).toEqual(["prelogin_request_claim", "auth_user_lookup_by_email"]);
     }
   );
 });

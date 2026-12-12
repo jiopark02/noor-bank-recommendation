@@ -15,7 +15,8 @@ import type { NextRequest } from "next/server";
  * real. Every fake records its calls in one shared order.
  *
  * Mutations of route.ts and the tests each one turns red:
- *   any admin call made before the answer                    -> RR0
+ *   any admin call other than the per-network claim made
+ *   before the answer                                        -> RR0
  *   the lookup not done through the lookup function           -> RR1, RR4
  *   the adapter not passing the user's own metadata           -> RR1
  *   the not-found mapping of getUserById removed              -> RR2
@@ -199,6 +200,7 @@ beforeEach(() => {
   state.tokens = 0;
   state.getUserById = async () => ({ data: { user: null }, error: null });
   delete process.env.SIGNUP_DISABLED;
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sentinel-service-role-key-for-tests");
   spies.length = 0;
   for (const method of ["error", "warn", "info", "log"] as const) {
     spies.push(vi.spyOn(console, method).mockImplementation(() => {}));
@@ -208,6 +210,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const spy of spies) spy.mockRestore();
   delete process.env.SIGNUP_DISABLED;
+  vi.unstubAllEnvs();
 });
 
 function consoleLines(): string[] {
@@ -219,7 +222,7 @@ describe("the signup step through the route", () => {
     unconfirmedMarked();
     const res = await post(SIGNUP);
     expect(res.status).toBe(200);
-    expect(state.calls).toEqual([]);
+    expect(state.calls.map((c) => c.name)).toEqual(["rpc:prelogin_request_claim"]);
     expect(state.afterTasks).toHaveLength(1);
   });
 
