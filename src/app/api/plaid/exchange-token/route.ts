@@ -16,7 +16,11 @@ import {
 import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import { isPlaidTokenCryptoConfigured } from "@/lib/plaidTokenCrypto";
 import { liveRevocationDeps } from "@/lib/plaidRevocation";
-import { exchangeForUser, INSTITUTION_NAME_MAX } from "@/lib/plaidExchange";
+import {
+  CONNECTION_LIMIT,
+  exchangeForUser,
+  INSTITUTION_NAME_MAX,
+} from "@/lib/plaidExchange";
 
 // Literal, because the platform reads it statically. Must equal
 // PLAID_REVOKE_ROUTE_MAX_DURATION_SECONDS (plaidRevocation.ts); a test holds it.
@@ -120,8 +124,17 @@ export async function POST(request: NextRequest) {
           };
         },
         findOwnItem: (id, itemId) => getPlaidConnectionByItemId(id, itemId),
+        // The limit the store holds under its lock is the same constant the
+        // exchange checks before minting.
         store: (id, token, itemId, institutionName, institutionId) =>
-          storePlaidConnection(id, token, itemId, institutionName, institutionId),
+          storePlaidConnection(
+            id,
+            token,
+            itemId,
+            institutionName,
+            institutionId,
+            CONNECTION_LIMIT
+          ),
         itemRemove: liveRevocationDeps().itemRemove,
         plaidEnvironment: PLAID_ENVIRONMENT,
       }

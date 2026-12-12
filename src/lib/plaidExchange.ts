@@ -30,7 +30,18 @@ import {
  *   5. itemGet               — Plaid's own institution id and name; an Item
  *                              Plaid reports no institution id for is refused
  *   6. Duplicate (server id) — read fails closed
- *   7. Store                 — encrypt + insert
+ *   7. Store                 — encrypt + store through the database function,
+ *                              which holds the connection limit under a
+ *                              per-user lock
+ *
+ * WHY THE LIMIT IS CHECKED TWICE
+ * Step 1 is a cheap refusal before anything is minted, but it cannot hold the
+ * limit alone: two exchanges of the same user can both count below it. The
+ * store counts again under a per-user lock with the same CONNECTION_LIMIT, and
+ * answers `limit` without writing when the user is already at it. The Item was
+ * minted by this request and step 4 found no row for it, so it is revoked and
+ * the answer is the same 422 as step 1's. A wait for that lock that runs out
+ * arrives as SQLSTATE 55P03, which is a definite rejection: revoke and 500.
  *
  * ⚠️ AN ITEM THIS USER ALREADY HAS IS NEVER REVOKED HERE. Revoking an Item that
  * a row points at would destroy a working connection while its row stays
@@ -45,7 +56,8 @@ import {
  * step 4's answer, as does a store that failed before inserting (`crypto`) or
  * one the server rejected with a SQLSTATE (isDefiniteDbRejection). The one case
  * that can have committed anyway is a store failure without such a code — a
- * transport error, a throw, a PostgREST code of its own, or one of the
+ * transport error, a throw, a PostgREST code of its own, an answer of the
+ * store function that is neither of its two words, or one of the
  * SQLSTATEs isDefiniteDbRejection leaves ambiguous (08, 40003, 57P, 58, XX).
  * For that case only, the row is read again (one retry): a row means the bank
  * is connected and the answer is 200 with the row's values; no row means
@@ -105,7 +117,11 @@ import {
  * live in the route.
  */
 
-/** The most plaid_connections rows one user may hold, whatever their status. */
+/**
+ * The most plaid_connections rows one user may hold, whatever their status.
+ * The one value of the limit: the exchange route passes it to the store, which
+ * hands it to the database function as its argument.
+ */
 export const CONNECTION_LIMIT = 5;
 
 export const CONNECTION_LIMIT_CODE = "CONNECTION_LIMIT_REACHED";
@@ -173,7 +189,10 @@ export type ExchangeDeps = {
     userId: string,
     itemId: string
   ) => Promise<ConnectionLookup<StoredConnectionView>>;
-  /** Encrypts and inserts. Reports every failure by kind; never throws. */
+  /**
+   * Encrypts and stores under the per-user limit. Reports every failure by
+   * kind, the limit as kind `limit`; never throws.
+   */
   store: (
     userId: string,
     accessToken: string,
@@ -564,6 +583,17 @@ export async function exchangeForUser(
   if (stored.ok) {
     emit(deps, `${prefix} resolved=stored`, "info");
     return connected(itemId, serverInstitutionId, institutionName);
+  }
+
+  if (stored.kind === "limit") {
+    // The store counted the user's rows at the limit under its lock and wrote
+    // nothing: another exchange of this user stored after step 1. No row
+    // holds this Item, so it is revoked.
+    return refuse(
+      "store_limit",
+      failure(422, CONNECTION_LIMIT_CODE, CONNECTION_LIMIT_MESSAGE),
+      "info"
+    );
   }
 
   if (stored.kind === "unique_violation") {

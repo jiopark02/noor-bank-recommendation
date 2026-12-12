@@ -1084,3 +1084,61 @@ describe("storeResultFromInsert", () => {
     });
   });
 });
+
+describe("the store refuses at the limit under its lock", () => {
+  // Step 1 counted below the limit, then another exchange of the same user
+  // stored first; the store's own count under the lock is at the limit.
+  it("answers 422 CONNECTION_LIMIT_REACHED and revokes the new Item exactly once", async () => {
+    // MUTATION: treating kind `limit` as success, folding it into the
+    // ambiguous re-read, or returning without the compensating revocation.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue({ ok: false, kind: "limit", dbErrorCode: null });
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(422);
+    expect(out.body.code).toBe("CONNECTION_LIMIT_REACHED");
+    expect(out.body.error).toBe(
+      `You can connect up to ${CONNECTION_LIMIT} banks. Remove one to add another.`
+    );
+    expect(deps.store).toHaveBeenCalledTimes(1);
+    expect(deps.itemRemove).toHaveBeenCalledTimes(1);
+    expect(deps.itemRemove).toHaveBeenCalledWith(ACCESS_SENTINEL);
+    expect(deps.itemRemove.mock.invocationCallOrder[0]).toBeGreaterThan(
+      deps.store.mock.invocationCallOrder[0]
+    );
+    // No re-read: the store answered, so nothing may have committed.
+    expect(deps.findOwnItem).toHaveBeenCalledTimes(1);
+    expect(
+      deps.lines.some(
+        (l) => l.includes(`item_id=${NEW_ITEM}`) && l.includes("refused=store_limit")
+      )
+    ).toBe(true);
+    expect(deps.lines.some((l) => l.includes("compensate=revoked"))).toBe(true);
+    expect(deps.lines.some((l) => l.includes("resolved="))).toBe(false);
+    expect(deps.lines.some((l) => l.includes("store_failed"))).toBe(false);
+    expect(deps.lines.join("\n")).not.toContain(ACCESS_SENTINEL);
+  });
+
+  it("answers the same 422 even when the revocation fails", async () => {
+    // MUTATION: letting a failed compensating revocation change the answer.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue({ ok: false, kind: "limit", dbErrorCode: null });
+    deps.itemRemove.mockRejectedValue(plaidRejection("INTERNAL_SERVER_ERROR", "API_ERROR", 500));
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(422);
+    expect(out.body.code).toBe("CONNECTION_LIMIT_REACHED");
+    expect(deps.itemRemove).toHaveBeenCalledTimes(1);
+    expect(deps.lines.some((l) => l.includes("compensate=failed"))).toBe(true);
+  });
+
+  it("treats a lock wait that ran out (55P03) as a definite rejection: revoke and 500", async () => {
+    // MUTATION: adding class 55 to the ambiguous codes, which would re-read
+    // instead of revoking.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue({ ok: false, kind: "db", dbErrorCode: "55P03" });
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(500);
+    expect(out.body.code).toBe("CONNECTION_SAVE_FAILED");
+    expect(deps.itemRemove).toHaveBeenCalledTimes(1);
+    expect(deps.findOwnItem).toHaveBeenCalledTimes(1);
+  });
+});
