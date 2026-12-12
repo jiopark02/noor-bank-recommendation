@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient, isSupabaseAdminConfigured } from "@/lib/supabase";
 import { makeHouseholdStore } from "@/lib/householdStore";
 import { pruneHouseholdInvites } from "@/lib/householdInvite";
+import { prunePreloginRequests } from "@/lib/preloginRateLimit";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -19,6 +20,10 @@ export const dynamic = "force-dynamic";
  * function compare expires_at with the current time themselves, so a run that
  * fails or does not happen leaves expired rows stored longer and changes no
  * answer.
+ *
+ * The same run then deletes old rows of the per-network request limit
+ * (prunePreloginRequests, src/lib/preloginRateLimit.ts). That step's outcome
+ * is one log line; the answer is the invite prune's.
  */
 export async function GET(request: NextRequest) {
   const cronSecret = process.env.CRON_SECRET;
@@ -46,9 +51,23 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const admin = createAdminClient();
   const result = await pruneHouseholdInvites(
-    makeHouseholdStore(createAdminClient()),
+    makeHouseholdStore(admin),
     (line) => console.warn(line)
   );
+
+  // A second, independent job: rows of the per-network request limit whose
+  // window started longer ago than the retention. It runs whatever the invite
+  // prune answered, and its outcome is logged only: the claim compares the
+  // window itself, so a failed run keeps rows longer and changes no answer,
+  // and this route's answer stays the invite prune's.
+  const prelogin = await prunePreloginRequests((fn, args) => admin.rpc(fn, args));
+  console.warn(
+    prelogin.ok
+      ? `[prelogin-prune] outcome=ok deleted=${prelogin.deleted}`
+      : `[prelogin-prune] outcome=failed code=${prelogin.cause}`
+  );
+
   return NextResponse.json(result.body, { status: result.status });
 }

@@ -73,7 +73,12 @@ function consoleText(): string {
 beforeEach(() => {
   state.adminConfigured = true;
   state.adminClientCalls = 0;
-  setFake({ rpc: { household_invites_prune_expired: { data: 3, error: null } } });
+  setFake({
+    rpc: {
+      household_invites_prune_expired: { data: 3, error: null },
+      prelogin_request_prune: { data: 0, error: null },
+    },
+  });
   process.env.CRON_SECRET = SECRET;
   spies.push(
     vi.spyOn(console, "error").mockImplementation(() => {}),
@@ -123,11 +128,14 @@ describe("prune cron: who may run it", () => {
     expect(state.fake.rpcCalls).toEqual([]);
   });
 
-  it("T-P1 the right bearer runs exactly one prune call, with no arguments", async () => {
+  it("T-P1 the right bearer runs the invite prune with no arguments, then the prelogin prune with the retention", async () => {
     const r = await call(`Bearer ${SECRET}`);
     expect(r.status).toBe(200);
     expect(r.json).toEqual({ success: true, deleted: 3 });
-    expect(state.fake.rpcCalls).toEqual([["household_invites_prune_expired", {}]]);
+    expect(state.fake.rpcCalls).toEqual([
+      ["household_invites_prune_expired", {}],
+      ["prelogin_request_prune", { p_retention_seconds: 86_400 }],
+    ]);
     expect(state.fake.queries).toEqual([]);
     expect(consoleText()).toContain("[household-prune] outcome=ok deleted=3");
   });
