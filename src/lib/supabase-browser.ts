@@ -193,6 +193,8 @@ export type SessionReadLabel =
   | "dashboard-mount"
   | "money-mount"
   | "chat-mount"
+  | "chat-history"
+  | "chat-send"
   | "login-mount"
   | "auth-callback"
   | "plaid-connect"

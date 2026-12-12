@@ -10,9 +10,13 @@ import {
 } from "@/lib/supabaseAuthHeaders";
 import { readSession } from "@/lib/supabase-browser";
 import {
+  chatHistoryFailureLogLine,
+  historyNoticeStillApplies,
+  mergeLoadedHistory,
   readChatHistory,
   resolveChatRequestAuth,
 } from "@/lib/chatRequestAuth";
+import { PROTECTED_SESSION_RETRY, waitMs } from "@/lib/sessionFlow";
 import { browserTimeZone } from "@/lib/bankSummaryView";
 import { asPlainObject, readErrorMessage } from "@/lib/requestJson";
 import {
@@ -53,28 +57,74 @@ export function useChat({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isSendingRef = useRef(false);
+  // The list as last drawn, so a history read knows which messages were
+  // already on screen when it started.
+  const messagesRef = useRef<ChatMessage[]>([]);
+  // Counts sends started in this hook; a history read compares it to tell
+  // whether a send began while it was in flight.
+  const sendCountRef = useRef(0);
+  // Each history read takes the next number; only the latest one, while the
+  // hook is mounted, may change state.
+  const historyLoadRef = useRef(0);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   const loadChatHistory = useCallback(async () => {
     if (!userId) return;
 
+    const load = ++historyLoadRef.current;
+    const isCurrentLoad = () =>
+      mountedRef.current && historyLoadRef.current === load;
+    const sendsAtStart = sendCountRef.current;
+    const idsAtStart = new Set(messagesRef.current.map((m) => m.id));
+
     // Without a session's token nothing is requested and nobody is signed
-    // out. A failed read keeps the messages already on screen and says so,
-    // rather than drawing an empty conversation.
-    const auth = await resolveChatRequestAuth(() => readSession());
+    // out. A read that does not answer is asked again, as the page's mount
+    // read is. A failed read keeps the messages already on screen and says
+    // so, rather than drawing an empty conversation. A notice is dropped once
+    // a send has started since, so it never replaces that send's own.
+    const auth = await resolveChatRequestAuth(
+      (timeoutMs, attempt) => readSession(timeoutMs, "chat-history", attempt),
+      {
+        plan: PROTECTED_SESSION_RETRY,
+        sleep: waitMs,
+        isCancelled: () => !isCurrentLoad(),
+      }
+    );
+    if (!isCurrentLoad()) return;
+    const heldAfterSend =
+      auth.kind === "hold" &&
+      !historyNoticeStillApplies(sendsAtStart, sendCountRef.current);
+    if (heldAfterSend) return;
     if (auth.kind === "hold") {
       setError(auth.message);
       return;
     }
     const authorization = auth.authorization;
-    const history = await readChatHistory(async () => {
-      const response = await fetch(`/api/chat`, {
-        headers: buildBearerOnlyHeaders(authorization),
-      });
-      return { status: response.status, body: () => response.json() };
-    });
+    const history = await readChatHistory(
+      async () => {
+        const response = await fetch(`/api/chat`, {
+          headers: buildBearerOnlyHeaders(authorization),
+        });
+        return { status: response.status, body: () => response.json() };
+      },
+      (failure) => console.error(chatHistoryFailureLogLine(failure))
+    );
+    if (!isCurrentLoad()) return;
     if (history.kind === "failed") {
-      console.error("Failed to load chat history");
-      setError(history.message);
+      if (historyNoticeStillApplies(sendsAtStart, sendCountRef.current)) {
+        setError(history.message);
+      }
       return;
     }
 
@@ -106,7 +156,11 @@ export function useChat({
       }
     );
 
-    setMessages(formattedMessages);
+    // Messages added while the read was in flight (a sent message, its
+    // answer, a crisis notice) stay, after the loaded rows.
+    setMessages((current) =>
+      mergeLoadedHistory(formattedMessages, current, idsAtStart)
+    );
   }, [userId]);
 
   // Load chat history on mount
@@ -121,6 +175,7 @@ export function useChat({
       if (!content.trim() || isSendingRef.current) return;
 
       isSendingRef.current = true;
+      sendCountRef.current += 1;
 
       setIsLoading(true);
       setError(null);
@@ -166,8 +221,17 @@ export function useChat({
       // Without a session's token the message is not sent and nobody is
       // signed out; its bubble stays and the notice says to reload. Nothing
       // reaches the server, so a crisis notice is shown from here, as on the
-      // over-long refusal: always the standard one, and not counted.
-      const auth = await resolveChatRequestAuth(() => readSession());
+      // over-long refusal: always the standard one, and not counted. A read
+      // that does not answer is asked again, as the page's mount read is,
+      // before the send holds; the writing line shows meanwhile.
+      const auth = await resolveChatRequestAuth(
+        (timeoutMs, attempt) => readSession(timeoutMs, "chat-send", attempt),
+        {
+          plan: PROTECTED_SESSION_RETRY,
+          sleep: waitMs,
+          isCancelled: () => !mountedRef.current,
+        }
+      );
       if (auth.kind === "hold") {
         const heldCrisis = detectCrisisSignal(userMessage.content);
         if (heldCrisis) {

@@ -46,7 +46,7 @@ function region(start: number, endAnchor: string): string {
   return source.slice(start, end);
 }
 
-const READ_AUTH = "const auth = await resolveChatRequestAuth(() => readSession());";
+const READ_AUTH = "const auth = await resolveChatRequestAuth(";
 const HOLD_IF = 'if (auth.kind === "hold") {';
 
 describe("useChat request wiring", () => {
@@ -251,5 +251,83 @@ describe("useChat request wiring", () => {
     expect(failed).toContain("setError(history.message);");
     expect(failed).toContain("return;");
     expect(failed).not.toContain("setMessages");
+  });
+
+  // Red if: either read loses its own label, reads once with the default
+  // budget again, or stops retrying under the pages' plan.
+  it("each chat session read has its own label and retries under the pages' plan", () => {
+    expect(source).not.toContain("readSession()");
+    const historyRead = source.indexOf(READ_AUTH);
+    const sendRead = source.indexOf(READ_AUTH, historyRead + READ_AUTH.length);
+    const historyCall = region(historyRead, "\n    );\n").replace(/\s+/g, " ");
+    const sendCall = region(sendRead, "\n      );\n").replace(/\s+/g, " ");
+    expect(historyCall).toBe(
+      'const auth = await resolveChatRequestAuth( (timeoutMs, attempt) => readSession(timeoutMs, "chat-history", attempt), { plan: PROTECTED_SESSION_RETRY, sleep: waitMs, isCancelled: () => !isCurrentLoad(), }'
+    );
+    expect(sendCall).toBe(
+      'const auth = await resolveChatRequestAuth( (timeoutMs, attempt) => readSession(timeoutMs, "chat-send", attempt), { plan: PROTECTED_SESSION_RETRY, sleep: waitMs, isCancelled: () => !mountedRef.current, }'
+    );
+    expect(source).toContain(
+      'import { PROTECTED_SESSION_RETRY, waitMs } from "@/lib/sessionFlow";'
+    );
+  });
+
+  // Red if: a loaded history replaces the whole list again, so a message
+  // added while the read was in flight (a crisis notice included) vanishes.
+  it("a loaded history keeps the messages added while it was in flight", () => {
+    expect(source).not.toContain("setMessages(formattedMessages)");
+    expect(source.replace(/\s+/g, " ")).toContain(
+      "setMessages((current) => mergeLoadedHistory(formattedMessages, current, idsAtStart) );"
+    );
+    const historyRead = source.indexOf(READ_AUTH);
+    const idsAt = source.indexOf(
+      "const idsAtStart = new Set(messagesRef.current.map((m) => m.id));"
+    );
+    expect(idsAt).toBeGreaterThan(-1);
+    expect(idsAt).toBeLessThan(historyRead);
+    expect(source.replace(/\s+/g, " ")).toContain(
+      "useEffect(() => { messagesRef.current = messages; }, [messages]);"
+    );
+  });
+
+  // Red if: a late or superseded history read changes state, or its notice
+  // replaces the notice of a send that started after it.
+  it("a late history read drops its notice once a send has started, and a superseded one changes nothing", () => {
+    expect(occurrences("sendCountRef.current += 1;")).toBe(1);
+    const lockAt = source.indexOf("isSendingRef.current = true;");
+    const countAt = source.indexOf("sendCountRef.current += 1;");
+    expect(countAt).toBeGreaterThan(lockAt);
+    expect(countAt).toBeLessThan(source.indexOf("if (!apiMessages) {"));
+    expect(source).toContain("const sendsAtStart = sendCountRef.current;");
+    expect(source.indexOf("const sendsAtStart = sendCountRef.current;")).toBeLessThan(
+      source.indexOf(READ_AUTH)
+    );
+
+    const historyRead = source.indexOf(READ_AUTH);
+    const historyHold = source.indexOf(HOLD_IF, historyRead);
+    const historyFetch = source.indexOf("fetch(`/api/chat`");
+    const beforeHold = source.slice(historyRead, historyHold).replace(/\s+/g, " ");
+    expect(beforeHold).toContain("if (!isCurrentLoad()) return;");
+    expect(beforeHold).toContain(
+      'const heldAfterSend = auth.kind === "hold" && !historyNoticeStillApplies(sendsAtStart, sendCountRef.current); if (heldAfterSend) return;'
+    );
+
+    const failedAt = source.indexOf('if (history.kind === "failed") {');
+    const beforeFailed = source.slice(historyFetch, failedAt);
+    expect(beforeFailed).toContain("if (!isCurrentLoad()) return;");
+    const failed = region(failedAt, "\n    }\n").replace(/\s+/g, " ");
+    expect(failed).toContain(
+      "if (historyNoticeStillApplies(sendsAtStart, sendCountRef.current)) { setError(history.message); }"
+    );
+    expect(occurrences("mountedRef.current && historyLoadRef.current === load")).toBe(1);
+  });
+
+  // Red if: the hook logs anything but the failure line built from the
+  // failure kind (a body, a token or a header, say).
+  it("the only console line is the history failure line built from the failure kind", () => {
+    expect(occurrences("console.")).toBe(1);
+    expect(source).toContain(
+      "(failure) => console.error(chatHistoryFailureLogLine(failure))"
+    );
   });
 });
