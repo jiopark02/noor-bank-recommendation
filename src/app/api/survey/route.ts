@@ -70,6 +70,16 @@ function surveySaveFailed(): NextResponse {
   );
 }
 
+// Without the service-role key the admin client cannot be built. That is a
+// fault of the deployment, not of the request, so it is a 503 whose body
+// names no configuration: the same answer the confirmation resend gives.
+function adminUnconfigured(): NextResponse {
+  return NextResponse.json(
+    { success: false, code: "ADMIN_UNCONFIGURED", message: "Please try again later." },
+    { status: 503 }
+  );
+}
+
 // A write followed by .select("id") answers with the rows it changed. Only a
 // non-empty array confirms that a row was changed: an empty array is zero
 // rows, and anything that is not an array did not answer the question.
@@ -184,14 +194,7 @@ async function signupStepOne(request: NextRequest): Promise<NextResponse> {
 
   // A deployment fault, the same for every address.
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json(
-      {
-        success: false,
-        message:
-          "Supabase admin is not configured. Set SUPABASE_SERVICE_ROLE_KEY to enable signup.",
-      },
-      { status: 500 }
-    );
+    return adminUnconfigured();
   }
 
   const supabaseAdmin = createAdminClient();
@@ -332,14 +335,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (!isSupabaseAdminConfigured()) {
-      return NextResponse.json(
-        {
-          success: false,
-          message:
-            "Supabase admin is not configured. Set SUPABASE_SERVICE_ROLE_KEY to enable signup.",
-        },
-        { status: 500 }
-      );
+      return adminUnconfigured();
     }
 
     const supabaseAdmin = createAdminClient();
