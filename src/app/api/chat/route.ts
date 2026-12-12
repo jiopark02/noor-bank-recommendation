@@ -1019,6 +1019,12 @@ const CHAT_TIME_BUDGET_EXHAUSTED_BODY = {
   code: "CHAT_TIME_BUDGET_EXHAUSTED",
 } as const;
 
+/** The answer when no model provider key is configured. */
+const CHAT_PROVIDER_UNCONFIGURED_BODY = {
+  error: "Please try again later.",
+  code: "CHAT_PROVIDER_UNCONFIGURED",
+} as const;
+
 /** The waits a request can make around the model loop, as named in the log. */
 type ChatStage =
   | "auth"
@@ -2025,12 +2031,9 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    return respond(
-      {
-        error: "AI provider is not configured. Set OPENROUTER_API_KEY.",
-      },
-      { status: 503 }
-    );
+    // The cause goes to the server log only; the body names no configuration.
+    console.error("[chat-config] OPENROUTER_API_KEY is not set");
+    return respond(CHAT_PROVIDER_UNCONFIGURED_BODY, { status: 503 });
   } catch (error) {
     // A wait before the model loop was still running at the pre-loop
     // deadline. No model attempt was made.
