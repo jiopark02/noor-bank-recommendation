@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   DEFAULT_FIRST_NAME,
+  MAX_STORED_METADATA_BYTES,
+  metadataForStorage,
   syncProfileForUser,
   type ExistingProfileRow,
   type ProfileSyncDeps,
@@ -36,6 +38,9 @@ import {
  *   M23 a failed ensure answered 500                        -> T18
  *   M24 residence_state (null or any value) added to the
  *       upsert payload, so a sign-in changes the stored state -> P1
+ *   M25 the metadata size limit removed                     -> T21c, T21d
+ *   M26 the limit compared with >= instead of >             -> T21b
+ *   M27 the limit measured in characters, not bytes         -> T21d
  *
  * Nothing here executes the route; syncProfileRouteWiring.test.ts reads its
  * source.
@@ -446,5 +451,61 @@ describe("syncProfileForUser — the one-person household", () => {
     expect(result.status).toBe(200);
     expect(d.ensureHousehold).toHaveBeenCalledTimes(1);
     expect(d.ensureHousehold).toHaveBeenCalledWith("user_token_1");
+  });
+});
+
+/** Metadata whose JSON text is exactly `bytes` bytes of UTF-8. */
+function metadataOfBytes(bytes: number): Record<string, unknown> {
+  const base = JSON.stringify({ pad: "" }).length;
+  const value = { pad: "a".repeat(bytes - base) };
+  expect(new TextEncoder().encode(JSON.stringify(value)).byteLength).toBe(bytes);
+  return value;
+}
+
+describe("syncProfileForUser — the stored metadata blob has a size limit", () => {
+  it("T21a the limit is 8192 bytes", () => {
+    expect(MAX_STORED_METADATA_BYTES).toBe(8192);
+  });
+
+  it("T21b metadata of exactly 8192 bytes is stored as it is, with no log line", async () => {
+    const metadata = metadataOfBytes(8192);
+    const d = deps(null);
+    const result = await syncProfileForUser({ ...TOKEN_USER, userMetadata: metadata }, {}, d);
+    expect(result.status).toBe(200);
+    expect(writtenPayload(d).raw_user_meta_data).toEqual(metadata);
+    expect(d.log).not.toHaveBeenCalled();
+  });
+
+  it("T21c metadata of 8193 bytes is stored as null, logged without its content, and the sync succeeds", async () => {
+    const metadata = metadataOfBytes(8193);
+    const d = deps(null);
+    const result = await syncProfileForUser({ ...TOKEN_USER, userMetadata: metadata }, {}, d);
+    expect(result.status).toBe(200);
+    const payload = writtenPayload(d);
+    expect(payload).toHaveProperty("raw_user_meta_data", null);
+    expect(payload.created_at).toBe(NOW);
+    expect(d.log).toHaveBeenCalledTimes(1);
+    expect(d.log).toHaveBeenCalledWith(
+      "[sync-profile] metadata over the size limit; storing null"
+    );
+  });
+
+  it("T21d the limit counts UTF-8 bytes, not characters", () => {
+    // 4096 two-byte characters: 4106 characters of JSON, 8202 bytes.
+    const metadata = { pad: "é".repeat(4096) };
+    expect(JSON.stringify(metadata).length).toBeLessThanOrEqual(8192);
+    expect(metadataForStorage(metadata)).toEqual({ value: null, oversized: true });
+  });
+
+  it("T21e absent metadata is stored as null without the flag", () => {
+    expect(metadataForStorage(undefined)).toEqual({ value: null, oversized: false });
+    expect(metadataForStorage(null)).toEqual({ value: null, oversized: false });
+  });
+
+  it("T21f an existing row is not given the metadata, whatever its size", async () => {
+    const d = deps({ first_name: "Stored", last_name: "Name" });
+    await syncProfileForUser({ ...TOKEN_USER, userMetadata: metadataOfBytes(8193) }, {}, d);
+    expect(writtenPayload(d)).not.toHaveProperty("raw_user_meta_data");
+    expect(d.log).not.toHaveBeenCalled();
   });
 });
