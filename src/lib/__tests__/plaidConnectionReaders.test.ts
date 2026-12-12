@@ -109,7 +109,6 @@ const EXPECTED: Site[] = [
   { file: "lib/plaidApiUtils.ts", fn: "getPlaidConnectionsByItemIdAcrossUsers", op: "select", filters: ["item_id=itemId"] },
   { file: "lib/plaidApiUtils.ts", fn: "getRevocableConnectionByItemId", op: "select", filters: ["user_id=userId", "item_id=itemId"] },
   { file: "lib/plaidApiUtils.ts", fn: "getRevocableConnections", op: "select", filters: ["user_id=userId"] },
-  { file: "lib/plaidApiUtils.ts", fn: "storePlaidConnection", op: "insert", filters: ["insert user_id=userId"] },
   { file: "lib/plaidChatState.ts", fn: "getPlaidChatState", op: "select", filters: ["user_id=userId"] },
   // The same user's connections, for the chat's figures read (getOwnAggregatesForChat).
   { file: "lib/plaidChatState.ts", fn: "readAndComputeOwnAggregates", op: "select", filters: ["user_id=userId"] },
@@ -184,6 +183,42 @@ describe("plaid_connections queries", () => {
         file: "lib/householdSharedAccountsStore.ts",
         fn: "household_shared_connections",
         args: "p_user_id: userId,",
+      },
+    ]);
+  });
+
+  it("no direct insert or upsert: a row is stored only through plaid_connection_store, for the verified id", () => {
+    // The function holds the connection limit under a per-user lock; a
+    // direct insert would bypass it. The .from() list above has no insert or
+    // upsert, and this pins the one store call and the id it passes.
+    expect(sites().filter((s) => s.op === "insert" || s.op === "upsert")).toEqual([]);
+    const RPC = /\.rpc\(\s*"(plaid_connection_store)"\s*,\s*\{([^}]*)\}/g;
+    const found: Array<{ file: string; fn: string; args: string }> = [];
+    for (const file of walk(SRC)) {
+      const source = readFileSync(file, "utf8")
+        .replace(/\r\n/g, "\n")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+      let m: RegExpExecArray | null;
+      while ((m = RPC.exec(source)) !== null) {
+        found.push({
+          file: path.relative(SRC, file).split(path.sep).join("/"),
+          fn: enclosingFunction(source, m.index),
+          args: m[2].replace(/\s+/g, " ").trim(),
+        });
+      }
+      const named = source.split("plaid_connection_store").length - 1;
+      const called = source.split('.rpc("plaid_connection_store"').length - 1;
+      expect(named, path.relative(SRC, file)).toBe(called);
+    }
+    expect(found).toEqual([
+      {
+        file: "lib/plaidApiUtils.ts",
+        fn: "storePlaidConnection",
+        args:
+          "p_user_id: userId, p_access_token: encryptedAccessToken, p_item_id: itemId, " +
+          "p_institution_name: institutionName, p_institution_id: institutionId, " +
+          "p_max_connections: maxConnections,",
       },
     ]);
   });

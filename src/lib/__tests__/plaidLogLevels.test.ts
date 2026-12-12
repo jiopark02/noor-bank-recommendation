@@ -189,6 +189,26 @@ describe("[plaid-exchange] levels without an injected log", () => {
     expect(levelOf("reason=recheck_read_failed")).toBe("error");
   });
 
+  it("a limit answer with no row for the Item is refused at info; with the row it resolves at info", async () => {
+    // MUTATION: the store_limit refuse passing "error" or "warn", or the
+    // resolved=already_stored stage= emit passing anything but "info".
+    const deps = exchangeDeps();
+    deps.store.mockResolvedValue({ ok: false, kind: "limit", dbErrorCode: null });
+    await exchangeForUser(USER, INPUT, deps);
+    expect(levelOf("refused=store_limit")).toBe("info");
+
+    const present = exchangeDeps();
+    present.store.mockResolvedValue({ ok: false, kind: "limit", dbErrorCode: null });
+    (present.findOwnItem as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ ok: true, connection: null })
+      .mockResolvedValue({
+        ok: true,
+        connection: { institution_name: "Server Bank", institution_id: "ins_server" },
+      });
+    await exchangeForUser(USER, INPUT, present);
+    expect(levelOf("resolved=already_stored stage=limit")).toBe("info");
+  });
+
   it("a failed compensating revoke is an error", async () => {
     // MUTATION: the compensate=failed emit passing "warn" or "info".
     const deps = exchangeDeps();
