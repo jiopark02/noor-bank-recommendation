@@ -8,7 +8,11 @@ import {
   buildBearerOnlyHeaders,
   buildJsonAuthorizedHeaders,
 } from "@/lib/supabaseAuthHeaders";
-import { getSupabaseBearerHeaders } from "@/lib/supabase-browser";
+import { readSession } from "@/lib/supabase-browser";
+import {
+  readChatHistory,
+  resolveChatRequestAuth,
+} from "@/lib/chatRequestAuth";
 import { browserTimeZone } from "@/lib/bankSummaryView";
 import { asPlainObject, readErrorMessage } from "@/lib/requestJson";
 import {
@@ -53,50 +57,56 @@ export function useChat({
   const loadChatHistory = useCallback(async () => {
     if (!userId) return;
 
-    try {
-      const response = await fetch(`/api/chat`, {
-        headers: buildBearerOnlyHeaders(await getSupabaseBearerHeaders()),
-      });
-      const data = asPlainObject(await response.json());
-
-      if (Array.isArray(data.messages)) {
-        const formattedMessages: ChatMessage[] = data.messages.map(
-          (msg: unknown) => {
-            const m = asPlainObject(msg);
-            const role =
-              m.role === "assistant" || m.role === "user" ? m.role : "user";
-            const content =
-              typeof m.content === "string"
-                ? m.content
-                : typeof m.message === "string"
-                  ? m.message
-                  : "";
-            const ts =
-              typeof m.created_at === "string"
-                ? m.created_at
-                : typeof m.timestamp === "string" ||
-                    typeof m.timestamp === "number"
-                  ? m.timestamp
-                  : Date.now();
-            return {
-              id: typeof m.id === "string" ? m.id : generateId(),
-              role,
-              content,
-              timestamp: new Date(ts),
-              model: typeof m.model === "string" ? m.model : undefined,
-            };
-          }
-        );
-
-        setMessages(formattedMessages);
-        return;
-      }
-
-      setMessages([]);
-    } catch (err) {
-      console.error("Failed to load chat history:", err);
-      setMessages([]);
+    // Without a session's token nothing is requested and nobody is signed
+    // out. A failed read keeps the messages already on screen and says so,
+    // rather than drawing an empty conversation.
+    const auth = await resolveChatRequestAuth(() => readSession());
+    if (auth.kind === "hold") {
+      setError(auth.message);
+      return;
     }
+    const authorization = auth.authorization;
+    const history = await readChatHistory(async () => {
+      const response = await fetch(`/api/chat`, {
+        headers: buildBearerOnlyHeaders(authorization),
+      });
+      return { status: response.status, body: () => response.json() };
+    });
+    if (history.kind === "failed") {
+      console.error("Failed to load chat history");
+      setError(history.message);
+      return;
+    }
+
+    const formattedMessages: ChatMessage[] = history.rows.map(
+      (msg: unknown) => {
+        const m = asPlainObject(msg);
+        const role =
+          m.role === "assistant" || m.role === "user" ? m.role : "user";
+        const content =
+          typeof m.content === "string"
+            ? m.content
+            : typeof m.message === "string"
+              ? m.message
+              : "";
+        const ts =
+          typeof m.created_at === "string"
+            ? m.created_at
+            : typeof m.timestamp === "string" ||
+                typeof m.timestamp === "number"
+              ? m.timestamp
+              : Date.now();
+        return {
+          id: typeof m.id === "string" ? m.id : generateId(),
+          role,
+          content,
+          timestamp: new Date(ts),
+          model: typeof m.model === "string" ? m.model : undefined,
+        };
+      }
+    );
+
+    setMessages(formattedMessages);
   }, [userId]);
 
   // Load chat history on mount
@@ -153,6 +163,28 @@ export function useChat({
         return;
       }
 
+      // Without a session's token the message is not sent and nobody is
+      // signed out; its bubble stays and the notice says to reload. Nothing
+      // reaches the server, so a crisis notice is shown from here, as on the
+      // over-long refusal: always the standard one, and not counted.
+      const auth = await resolveChatRequestAuth(() => readSession());
+      if (auth.kind === "hold") {
+        const heldCrisis = detectCrisisSignal(userMessage.content);
+        if (heldCrisis) {
+          const noticeMessage: ChatMessage = {
+            id: generateId(),
+            role: "assistant",
+            content: CRISIS_NOTICES[heldCrisis].standard,
+            timestamp: new Date(),
+          };
+          setMessages((prev) => [...prev, noticeMessage]);
+        }
+        setError(auth.message);
+        setIsLoading(false);
+        isSendingRef.current = false;
+        return;
+      }
+
       // Set when the route refused the request under the chat usage limit.
       let usageLimitMessage: string | null = null;
       // Set when the route attached a crisis notice to an error response.
@@ -166,9 +198,7 @@ export function useChat({
         const timeZone = browserTimeZone();
         const response = await fetch("/api/chat", {
           method: "POST",
-          headers: buildJsonAuthorizedHeaders(
-            await getSupabaseBearerHeaders()
-          ),
+          headers: buildJsonAuthorizedHeaders(auth.authorization),
           body: JSON.stringify({
             messages: apiMessages,
             timeZone,
