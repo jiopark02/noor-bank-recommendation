@@ -10,7 +10,6 @@ import {
   getPasswordStrengthColor,
   getPasswordStrengthLabel,
   createSession,
-  acceptTerms,
   sanitizeNameField,
   clearLocalAuthState,
 } from "@/lib/validation";
@@ -24,7 +23,18 @@ import { buildJsonAuthorizedHeaders } from "@/lib/supabaseAuthHeaders";
 import type { Session } from "@supabase/supabase-js";
 import { surveyFailureMessage } from "@/lib/surveySubmitOutcome";
 import { checkPasswordForServer } from "@/lib/passwordPolicy";
-import { runSignOut } from "@/lib/sessionFlow";
+import {
+  readSurveyLookup,
+  runSignOut,
+  settleWithin,
+} from "@/lib/sessionFlow";
+import {
+  CONSENT_MESSAGES,
+  CONSENT_PAGE_COPY,
+  consentFailureMessage,
+} from "@/lib/consentCopy";
+import { consentRowsReader, readConsent } from "@/lib/consentState";
+import { CONSENT_ITEMS, LEGAL_VERSIONS } from "@/lib/legalVersions";
 import { MONEY_INPUT_MAX_LENGTH, moneyInputDigits } from "@/lib/moneyInputText";
 import { moneyInputKeyBlocked } from "@/lib/moneyInputText";
 import { AUTH_COPY } from "@/lib/authErrorCopy";
@@ -396,6 +406,23 @@ const ViewedMark = () => (
   </svg>
 );
 
+// The body of POST /api/consent: the version of every document this build
+// shows. The server compares it with the versions it knows and refuses any
+// other; it stores its own constants, not these values.
+function consentRequestBody(): string {
+  return JSON.stringify({
+    accepted: CONSENT_ITEMS.map((item) => ({
+      item,
+      version: LEGAL_VERSIONS[item].name,
+      sha256: LEGAL_VERSIONS[item].sha256,
+    })),
+  });
+}
+
+// How long the screen waits for the reads that decide whether it shows the
+// acceptance step alone.
+const CONSENT_SCREEN_READ_TIMEOUT_MS = 4000;
+
 // The browser record of a signed-in user, written after a successful submit on
 // the signed-in path. A new email signup writes none: it is not signed in.
 function recordSignedInUser(userId: string, keepSignedIn: boolean): void {
@@ -428,6 +455,15 @@ export default function SurveyPage() {
   // Set once the first password is written. Writing it ends every session of
   // the account, so the page signs this device out and asks to sign in.
   const [passwordSet, setPasswordSet] = useState(false);
+  // The signed-in user's id, from the adopted session; it starts the reads
+  // below.
+  const [sessionUserId, setSessionUserId] = useState<string | null>(null);
+  // True when the signed-in user has answered the survey but not accepted the
+  // current Terms of Service and Privacy Policy: the screen then asks for the
+  // acceptance alone. Display only: it is read with the browser client, and
+  // every other outcome, a failed read included, keeps the full form. The
+  // server decides what the user may reach.
+  const [consentOnly, setConsentOnly] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
   // Read markers only. See ViewedMark.
@@ -459,6 +495,7 @@ export default function SurveyPage() {
     if (!mountedRef.current || !nextSession?.user) return;
     const session = nextSession;
     setIsAuthed(true);
+    setSessionUserId(session.user.id);
     // One-way as well: a session whose copy of app_metadata predates the
     // password write never clears it, and the server answers such a submit.
     // The mark counts only while the account still signs in by email: a
@@ -506,6 +543,36 @@ export default function SurveyPage() {
       authListener.subscription?.unsubscribe();
     };
   }, [adoptSession]);
+
+  // Whether to ask for the acceptance alone: a survey row exists and the
+  // acceptance rows do not show the current versions. One-way, like
+  // adoptSession: it only ever turns the step on.
+  useEffect(() => {
+    const client = supabase;
+    if (!sessionUserId || !client || needsPassword) return;
+    let cancelled = false;
+    (async () => {
+      const [survey, consent] = await Promise.all([
+        settleWithin(
+          client
+            .from("survey_responses")
+            .select("id")
+            .eq("user_id", sessionUserId)
+            .limit(1)
+            .maybeSingle(),
+          CONSENT_SCREEN_READ_TIMEOUT_MS
+        ).catch(() => ({ timedOut: true as const })),
+        readConsent(consentRowsReader(client), sessionUserId, CONSENT_SCREEN_READ_TIMEOUT_MS),
+      ]);
+      if (cancelled) return;
+      if (readSurveyLookup(survey) === "found" && consent === "missing") {
+        setConsentOnly(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionUserId, needsPassword]);
 
   // Password validation
   const passwordValidation = useMemo(() => {
@@ -625,15 +692,18 @@ export default function SurveyPage() {
       await handleSignupStep();
       return;
     }
+    if (consentOnly) {
+      await handleConsentOnly();
+      return;
+    }
 
-    // Second layer of the consent gate. The disabled attribute on the button is
-    // UI only and can be stripped from the browser, so re-check before any
-    // network call. This runs before setIsSubmitting so a rejected submit never
-    // leaves the form locked.
+    // The box must be ticked before anything is sent. The disabled attribute
+    // on the button is UI only, so re-check here. This runs before
+    // setIsSubmitting so a rejected submit never leaves the form locked. The
+    // server records the acceptance (POST /api/consent below) and refuses
+    // the survey until it has.
     if (!data.agreeToTerms) {
-      setSubmitError(
-        "Please accept the Terms of Service and Privacy Policy to continue."
-      );
+      setSubmitError(CONSENT_MESSAGES.CONSENT_REQUIRED);
       return;
     }
 
@@ -700,6 +770,10 @@ export default function SurveyPage() {
         Authorization: `Bearer ${read.session.access_token}`,
       });
 
+      // The acceptance first: the server refuses the survey until it is
+      // recorded. A refused or failed acceptance stops here, with its message.
+      if (!(await postConsent(surveyHeaders))) return;
+
       // Every key below gets written to the database. The server decides what to
       // UPDATE by testing whether the KEY is present, not whether its value is
       // meaningful, so a key carrying null overwrites the stored column. Fields
@@ -735,18 +809,12 @@ export default function SurveyPage() {
       // is saved. Nothing is recorded locally on this path: the write ends the
       // session, and the panel asks to sign in with the new password.
       if (needsPassword) {
-        // Third layer of the consent gate, and the only one that is not UI: a
-        // user who did not tick the box gets no acceptance record written.
-        if (data.agreeToTerms) acceptTerms();
         await submitFirstPassword(surveyHeaders);
         return;
       }
 
       // Signed-in path: save the user id and keep the session, as before.
       recordSignedInUser(result.userId, true);
-      // Third layer of the consent gate, and the only one that is not UI: a user
-      // who did not tick the box gets no acceptance record written at all.
-      if (data.agreeToTerms) acceptTerms();
 
       // Merge over the cached profile rather than replacing it. The school
       // fields in it are copied from the stored survey row at sign-in, and
@@ -773,7 +841,10 @@ export default function SurveyPage() {
       };
       localStorage.setItem("noor_user_profile", JSON.stringify(userProfile));
 
-      router.push("/dashboard");
+      // A full page load, not a client navigation: the page middleware sent
+      // this browser here from /dashboard before the acceptance was recorded,
+      // and a full load asks it again.
+      window.location.assign("/dashboard");
     } catch (error) {
       console.error("Survey submission error:", error);
       setSubmitError("Something went wrong. Please try again.");
@@ -805,6 +876,74 @@ export default function SurveyPage() {
     } finally {
       setIsResending(false);
     }
+  };
+
+  // Records the acceptance of the current versions. True only on a 200; any
+  // other answer, or none, shows its message and leaves the form as it is.
+  const postConsent = async (
+    headers: Record<string, string>
+  ): Promise<boolean> => {
+    try {
+      const response = await fetch("/api/consent", {
+        method: "POST",
+        headers,
+        body: consentRequestBody(),
+      });
+      if (response.status === 200) return true;
+      const body = await response.json().catch(() => null);
+      setSubmitError(consentFailureMessage(body));
+      return false;
+    } catch {
+      setSubmitError(CONSENT_MESSAGES.CONSENT_SAVE_FAILED);
+      return false;
+    }
+  };
+
+  // The acceptance step alone, for a user who has answered the survey. The
+  // token is read the way the full form reads it; with no token nothing is
+  // sent.
+  const handleConsentOnly = async () => {
+    if (!data.agreeToTerms) {
+      setSubmitError(CONSENT_MESSAGES.CONSENT_REQUIRED);
+      return;
+    }
+    setIsSubmitting(true);
+    setSubmitError(null);
+    try {
+      let read = await readSession(3000, "survey-submit");
+      if (read.status === "unavailable") {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        read = await readSession(1500, "survey-submit-retry", 2);
+      }
+      if (read.status !== "session") {
+        setSubmitError(
+          read.status === "unavailable"
+            ? CONSENT_PAGE_COPY.SESSION_UNAVAILABLE
+            : CONSENT_PAGE_COPY.SESSION_NONE
+        );
+        return;
+      }
+      const headers = buildJsonAuthorizedHeaders({
+        Authorization: `Bearer ${read.session.access_token}`,
+      });
+      if (!(await postConsent(headers))) return;
+      // A full page load: see the end of handleSubmit.
+      window.location.assign("/dashboard");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Signs this device out from the survey screen, the one way out for a
+  // signed-in user who does not accept.
+  const handleSignOut = async () => {
+    const client = supabase;
+    await runSignOut("local", {
+      signOut: client ? (scope) => client.auth.signOut({ scope }) : null,
+      removeAuthCookies: removeSupabaseAuthCookies,
+      clearLocal: clearLocalAuthState,
+      navigate: () => router.push("/login"),
+    });
   };
 
   if (passwordSet) {
@@ -876,17 +1015,19 @@ export default function SurveyPage() {
       <div className="max-w-md mx-auto px-6 pb-32">
         <div className="animate-fade-in">
           <h1 className="text-3xl font-semibold tracking-tight mb-2">
-            {t("survey.step1.title")}
+            {consentOnly ? CONSENT_PAGE_COPY.PANEL_TITLE : t("survey.step1.title")}
           </h1>
           <p className="text-gray-500 mb-8">
-            {isAuthed
+            {consentOnly
+              ? CONSENT_PAGE_COPY.PANEL_BODY
+              : isAuthed
               ? t("survey.step1.subtitle")
               : "Enter your email to get started. We'll send a link to confirm it; you'll choose your password and answer a few questions after that."}
           </p>
 
           <div className="space-y-4">
             {/* The signup step asks for the email address only. */}
-            {isAuthed && (
+            {isAuthed && !consentOnly && (
             <Input
               placeholder={t("survey.step1.firstName")}
               value={data.firstName}
@@ -904,6 +1045,7 @@ export default function SurveyPage() {
             )}
 
             {/* Email with validation */}
+            {!consentOnly && (
             <div className="space-y-1">
               <Input
                 type="email"
@@ -931,6 +1073,7 @@ export default function SurveyPage() {
                 </button>
               )}
             </div>
+            )}
 
             {/* Password + confirm: shown only to an email signup whose owner
                 has not chosen a password yet. It is written after the survey
@@ -1033,7 +1176,7 @@ export default function SurveyPage() {
               </p>
             )}
 
-            {isAuthed && (
+            {isAuthed && !consentOnly && (
             <>
             {/* Money in */}
             <div className="pt-2">
@@ -1108,7 +1251,11 @@ export default function SurveyPage() {
                 onChange={(v) => updateField("hasUsCreditHistory", v)}
               />
             </div>
+            </>
+            )}
 
+            {isAuthed && (
+            <>
             {/* Terms & Privacy — standard clickwrap: ticking the box is the
                 consent, and each policy opens in its own titled modal. */}
             <label className="flex items-start gap-3 py-2 cursor-pointer">
@@ -1162,6 +1309,20 @@ export default function SurveyPage() {
                 <span className="text-red-400 ml-1">*</span>
               </span>
             </label>
+
+            {/* The way out for a signed-in user who does not accept. */}
+            <div className="pt-2">
+              <p className="text-xs text-gray-500 mb-2">
+                {CONSENT_PAGE_COPY.LEAVE_NOTICE}
+              </p>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="text-sm text-black underline hover:opacity-70"
+              >
+                {CONSENT_PAGE_COPY.SIGN_OUT}
+              </button>
+            </div>
             </>
             )}
           </div>
@@ -1296,20 +1457,21 @@ export default function SurveyPage() {
           <button
             onClick={handleSubmit}
             // The signup step needs a well-formed address only. The signed-in
-            // form is the first layer of the consent gate, and the only place
-            // required fields get checked now that this is a single screen;
-            // an email signup's first password is checked here too. The read
-            // markers (termsViewed / privacyViewed) are deliberately absent
-            // from this condition.
+            // form needs the box ticked, and is the only place required fields
+            // get checked now that this is a single screen; an email signup's
+            // first password is checked here too. The acceptance step alone
+            // needs only the box. The read markers (termsViewed /
+            // privacyViewed) are deliberately absent from this condition.
             disabled={
               isSubmitting ||
               (!isAuthed && !emailValid) ||
               (isAuthed &&
                 (!data.agreeToTerms ||
-                  firstNameMissing ||
-                  !data.monthlyIncome ||
-                  !data.monthlyExpenses ||
-                  (needsPassword && !passwordReady)))
+                  (!consentOnly &&
+                    (firstNameMissing ||
+                      !data.monthlyIncome ||
+                      !data.monthlyExpenses ||
+                      (needsPassword && !passwordReady)))))
             }
             className="w-full py-3.5 bg-black text-white rounded-xl font-medium transition-all duration-300 hover:bg-gray-800 disabled:bg-gray-300 disabled:cursor-not-allowed"
           >
@@ -1334,8 +1496,14 @@ export default function SurveyPage() {
                     d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
                   />
                 </svg>
-                {isAuthed ? t("survey.submit.creating") : "Sending..."}
+                {consentOnly
+                  ? CONSENT_PAGE_COPY.SAVING
+                  : isAuthed
+                  ? t("survey.submit.creating")
+                  : "Sending..."}
               </span>
+            ) : consentOnly ? (
+              CONSENT_PAGE_COPY.AGREE_BUTTON
             ) : isAuthed ? (
               t("survey.submit.complete")
             ) : (

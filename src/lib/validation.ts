@@ -440,36 +440,3 @@ export function calculateProfileCompletion(profile: Record<string, unknown> | nu
     optionalFields: missingOptional,
   };
 }
-
-// ============================================
-// TERMS & CONDITIONS
-// ============================================
-
-export interface TermsAcceptance {
-  accepted: boolean;
-  timestamp: string | null;
-  version: string;
-}
-
-const TERMS_KEY = 'noor_terms_accepted';
-const CURRENT_TERMS_VERSION = '1.0.0';
-
-export function hasAcceptedTerms(): boolean {
-  const stored = localStorage.getItem(TERMS_KEY);
-  if (!stored) return false;
-  try {
-    const data: TermsAcceptance = JSON.parse(stored);
-    return data.accepted && data.version === CURRENT_TERMS_VERSION;
-  } catch {
-    return false;
-  }
-}
-
-export function acceptTerms(): void {
-  const acceptance: TermsAcceptance = {
-    accepted: true,
-    timestamp: new Date().toISOString(),
-    version: CURRENT_TERMS_VERSION,
-  };
-  localStorage.setItem(TERMS_KEY, JSON.stringify(acceptance));
-}
