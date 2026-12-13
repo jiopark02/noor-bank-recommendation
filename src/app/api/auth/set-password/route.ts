@@ -40,7 +40,8 @@ const UNAVAILABLE: PasswordSetResult = {
  *   2. the bearer token verified (resolveRequestAuth): an auth server that
  *      gave no usable answer is 503, a missing or unreadable acceptance of
  *      the legal documents is answered by consentRefusal (the survey screen
- *      records the acceptance before it calls this), every other cause 401;
+ *      records the acceptance before it calls this; an unreadable one is
+ *      logged), every other cause 401;
  *   3. the body read under a byte limit: over it, 413;
  *   4. setInitialPassword with the verified user's id. The body's password is
  *      the only value read from it; no id or address is taken from it.
@@ -57,7 +58,10 @@ export async function POST(request: NextRequest) {
       return respond(UNAVAILABLE);
     }
     const consent = consentRefusal(auth.cause);
-    if (consent) return respond(consent);
+    if (consent) {
+      if (auth.cause === "consent_unavailable") log("[set-password] outcome=consent_unavailable");
+      return respond(consent);
+    }
     return respond({ status: 401, body: { error: "Unauthorized" } });
   }
 

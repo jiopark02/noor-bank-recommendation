@@ -30,6 +30,9 @@ import { codeBySourceFile, expectAllowlistHolds } from "./sourceProbe";
  *   M13 requireAdmin's acceptance read removed                             -> T13
  *   M14 the survey route passing consent: "exempt"                         -> T14
  *   M21 the survey route answering a request with no header 401 or 403     -> T21
+ *   M28 the line for an unreadable acceptance removed from householdGate,
+ *       the safety-floor, set-password, clear-password-marker or survey
+ *       route, or requireAdmin; or one logged for a missing acceptance     -> T28
  *   a token verified anywhere but resolveRequestAuth, requireAdmin and the
  *   page middleware (an added .auth.getUser( call, getClaims, a JWT
  *   library)                                                               -> TD1, TD2
@@ -270,6 +273,98 @@ describe("requireAdmin", () => {
       email: USER.email,
     });
   });
+});
+
+describe("an acceptance that could not be read is logged where the refusal is written", () => {
+  const LEVELS = ["error", "warn", "info", "log"] as const;
+
+  function loggedLines(): Array<[string, string]> {
+    return spies.flatMap((spy, i) =>
+      spy.mock.calls.map((call) => [LEVELS[i], call.map(String).join(" ")] as [string, string])
+    );
+  }
+
+  function expectNoIdentity(lines: Array<[string, string]>): void {
+    const all = lines.map(([, line]) => line).join("\n");
+    for (const secret of [USER.id, USER.email, BEARER]) expect(all, secret).not.toContain(secret);
+  }
+
+  const paths: Array<{
+    name: string;
+    line: [string, string];
+    run: () => Promise<Response | null>;
+    admin?: boolean;
+  }> = [
+    {
+      name: "householdGate",
+      line: ["warn", "[household] route=gate outcome=consent_unavailable"],
+      run: async () => (await import("../../app/api/household/route")).GET(
+        request("https://noor.test/api/household", "GET")
+      ),
+    },
+    {
+      name: "PUT /api/finance/safety-floor",
+      line: ["warn", "[engine-settings] route=safety-floor outcome=consent_unavailable"],
+      run: async () => (await import("../../app/api/finance/safety-floor/route")).PUT(
+        request("https://noor.test/api/finance/safety-floor", "PUT", undefined, { floorCents: 100 })
+      ),
+    },
+    {
+      name: "POST /api/auth/set-password",
+      line: ["warn", "[set-password] outcome=consent_unavailable"],
+      run: async () => (await import("../../app/api/auth/set-password/route")).POST(
+        request("https://noor.test/api/auth/set-password", "POST", undefined, { password: "Abcdef1!" })
+      ),
+    },
+    {
+      name: "POST /api/auth/clear-password-marker",
+      line: ["warn", "[password-marker] outcome=consent_unavailable"],
+      run: async () => (await import("../../app/api/auth/clear-password-marker/route")).POST(
+        request("https://noor.test/api/auth/clear-password-marker", "POST")
+      ),
+    },
+    {
+      name: "POST /api/survey",
+      line: ["warn", "[survey] route=auth outcome=consent_unavailable"],
+      run: async () => (await import("../../app/api/survey/route")).POST(
+        request("https://noor.test/api/survey", "POST", undefined, { first_name: "Sentinel" })
+      ),
+    },
+    {
+      name: "requireAdmin",
+      line: ["error", "requireAdmin: consent read unavailable"],
+      admin: true,
+      run: async () => {
+        const result = await (await import("../apiAuth")).requireAdmin(
+          request("https://noor.test/api/admin/cron-runs", "GET")
+        );
+        expect(result).toBeNull();
+        return null;
+      },
+    },
+  ];
+
+  for (const path of paths) {
+    it(`T28 ${path.name}: one fixed line for an unreadable acceptance, none for a missing one`, async () => {
+      state.adminUsable = Boolean(path.admin);
+
+      state.consentError = { code: "57014" };
+      const res = await path.run();
+      if (res) {
+        expect(res.status).toBe(503);
+        expect((await res.json()).code).toBe("CONSENT_UNAVAILABLE");
+      }
+      const unavailable = loggedLines();
+      expect(unavailable).toEqual([path.line]);
+      expectNoIdentity(unavailable);
+
+      for (const spy of spies) spy.mockClear();
+      state.consentError = null;
+      state.consentRows = [];
+      await path.run();
+      expect(loggedLines()).toEqual([]);
+    });
+  }
 });
 
 describe("POST /api/survey", () => {

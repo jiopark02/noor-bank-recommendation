@@ -294,7 +294,8 @@ export async function POST(request: NextRequest) {
     // the address. Header-only read; does not consume the JSON body.
     // A valid token whose user has not accepted the current legal documents
     // is refused by consentRefusal: the answers are saved only after the
-    // acceptance is recorded (POST /api/consent).
+    // acceptance is recorded (POST /api/consent). An acceptance that could
+    // not be read is logged as one fixed line.
     const auth = await resolveRequestAuth(request);
     const authUserId = auth.ok ? auth.user.id : null;
     if (!authUserId) {
@@ -303,6 +304,10 @@ export async function POST(request: NextRequest) {
       }
       const consent = auth.ok ? null : consentRefusal(auth.cause);
       if (consent) {
+        if (!auth.ok && auth.cause === "consent_unavailable") {
+          // A fixed line: nothing from the request reaches it.
+          console.warn("[survey] route=auth outcome=consent_unavailable");
+        }
         return NextResponse.json(
           { success: false, message: consent.body.error, code: consent.body.code },
           { status: consent.status }

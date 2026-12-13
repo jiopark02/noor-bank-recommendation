@@ -226,9 +226,13 @@ export async function requireAdmin(
     const admin = createAdminClient();
 
     // The acceptance check every signed-in route has (resolveRequestAuth),
-    // before membership is read. Anything but "current" denies.
+    // before membership is read. Anything but "current" denies; a read that
+    // failed is logged as a fixed line, a missing acceptance is not.
     const consent = await readConsent(consentRowsReader(admin), user.id);
     if (consent !== "current") {
+      if (consent === "unavailable") {
+        console.error("requireAdmin: consent read unavailable");
+      }
       return null;
     }
 

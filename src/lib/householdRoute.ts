@@ -25,7 +25,8 @@ import { consentRefusal } from "@/lib/requestAuthRefusal";
  *      session: 503 AUTH_UNAVAILABLE, logged as one fixed line. A user who
  *      has not accepted the current legal documents, or whose acceptance
  *      could not be read, gets the answer of consentRefusal
- *      (requestAuthRefusal.ts). Every other cause is
+ *      (requestAuthRefusal.ts); an acceptance that could not be read is
+ *      logged as one fixed line too. Every other cause is
  *      401 { error: "Unauthorized" } and is not logged. Unlike
  *      authRefusalResponse (requestAuthRefusal.ts), this gate checks the
  *      service-role key before the token and answers a missing anon key
@@ -79,6 +80,9 @@ export async function householdGate(
     }
     const consent = consentRefusal(auth.cause);
     if (consent) {
+      if (auth.cause === "consent_unavailable") {
+        console.warn("[household] route=gate outcome=consent_unavailable");
+      }
       return { ok: false, response: respond(consent.status, consent.body) };
     }
     return { ok: false, response: respond(401, { error: "Unauthorized" }) };
