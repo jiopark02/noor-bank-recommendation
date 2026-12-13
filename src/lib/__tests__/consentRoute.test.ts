@@ -12,6 +12,7 @@ import { CONSENT_ITEMS, LEGAL_VERSIONS } from "@/lib/legalVersions";
  *   M15 the version comparison removed (any submission inserted)       -> T15
  *   M16 a row's user id or version taken from the body                 -> T16
  *   M17 the read-back removed (200 after an insert it cannot confirm)  -> T17
+ *   M26 a stored row's version name compared as well as its hash      -> T27
  */
 
 const BEARER = "sentinel-bearer-token-6c1d";
@@ -229,6 +230,25 @@ describe("POST /api/consent", () => {
     res = await post();
     expect(res.status).toBe(500);
     expect(res.json).toEqual(failed);
+  });
+
+  it("T27 a stored row for the current text under another name is left as it is and answers 200", async () => {
+    // What the table's key does with such a row: the insert conflicts on
+    // (user_id, item, content_sha256) and stores nothing.
+    state.stored = CONSENT_ITEMS.map((item) => ({
+      user_id: USER_ID,
+      item,
+      version_name: "earlier-name",
+      content_sha256: LEGAL_VERSIONS[item].sha256,
+    }));
+    state.upsertStores = false;
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ success: true });
+    // The submission itself must still name the current version.
+    const entries = currentBody().accepted as Array<Record<string, string>>;
+    const renamed = await post({ accepted: [{ ...entries[0], version: "earlier-name" }].concat(entries.slice(1)) });
+    expect(renamed.status).toBe(409);
   });
 
   it("the log line names no user and nothing from the body", async () => {

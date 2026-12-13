@@ -19,12 +19,19 @@ import { settleWithin } from "@/lib/sessionFlow";
  *
  * The user id passed in must come from a verified token, never from a request
  * body.
+ *
+ * A stored row counts by its item and the sha256 of the text it accepted. Its
+ * version name is a label kept with it and is not compared: the table's key
+ * holds no name, so a row for the same text under another name is left as it
+ * is when the acceptance is recorded again, and comparing the name would leave
+ * that user unable to pass. What a submission must name is checked by
+ * POST /api/consent, not here.
  */
 
 export type ConsentState = "current" | "missing";
 export type ConsentRead = ConsentState | "unavailable";
 
-/** The versions a record may name for the user to count as having accepted. */
+/** The versions whose text a record may carry for the user to count as having accepted. */
 export const ENTRY_ACCEPTED_VERSIONS: Record<ConsentItem, readonly LegalVersion[]> = {
   terms: [LEGAL_VERSIONS.terms],
   privacy: [LEGAL_VERSIONS.privacy],
@@ -48,14 +55,10 @@ export function consentRowsReader(client: Pick<SupabaseClient, "from">): Consent
 function rowMatches(row: unknown, item: ConsentItem, version: LegalVersion): boolean {
   if (typeof row !== "object" || row === null) return false;
   const r = row as Record<string, unknown>;
-  return (
-    r.item === item &&
-    r.version_name === version.name &&
-    r.content_sha256 === version.sha256
-  );
+  return r.item === item && r.content_sha256 === version.sha256;
 }
 
-/** "current" only when every item has a row naming one of its accepted versions. */
+/** "current" only when every item has a row carrying the text of one of its accepted versions. */
 export function decideConsent(rows: readonly unknown[]): ConsentState {
   const accepted = CONSENT_ITEMS.every((item) =>
     ENTRY_ACCEPTED_VERSIONS[item].some((version) =>

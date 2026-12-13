@@ -10,8 +10,9 @@ import {
  *
  * A version is named (`name`) and identified by the sha256 of the document's
  * canonical text (`canonicalLegalText` below). Acceptance is recorded per item
- * and version (public.user_consents), and a user may use the signed-in app
- * only while every item here has a record for its current version.
+ * and text (public.user_consents), and a user may use the signed-in app only
+ * while every item here has a record carrying its current sha256; the name
+ * stored with a record is not compared (consentState.ts).
  *
  * Changing a document's text is a new version: change the text in
  * legalDocuments.ts, then this file's `name` and `sha256` for that item, then

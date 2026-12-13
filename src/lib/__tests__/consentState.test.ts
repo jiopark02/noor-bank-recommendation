@@ -14,6 +14,7 @@ import { CONSENT_ITEMS, LEGAL_VERSIONS } from "@/lib/legalVersions";
  *   M3  decideConsent asking for some item instead of every item     -> T3
  *   M4  a failed, thrown, timed-out or odd-shaped read made "current" -> T4
  *       (or "missing")
+ *   M26 a stored row's version name compared as well as its hash     -> T26
  */
 
 const USER_ID = "0b9b0d3e-6a1f-4a8e-9a63-2a2f7f0c1d11";
@@ -36,12 +37,8 @@ describe("decideConsent", () => {
     for (const item of CONSENT_ITEMS) {
       // Every item but this one.
       expect(decideConsent(ALL_CURRENT.filter((row) => row.item !== item)), item).toBe("missing");
-      // This one at another name, or another hash.
+      // This one at another hash. (Another name with the same hash is T26.)
       const others = ALL_CURRENT.filter((row) => row.item !== item);
-      expect(
-        decideConsent(others.concat([{ ...currentRow(item), version_name: "older" }])),
-        `${item} name`
-      ).toBe("missing");
       expect(
         decideConsent(others.concat([{ ...currentRow(item), content_sha256: "0".repeat(64) }])),
         `${item} hash`
@@ -53,6 +50,24 @@ describe("decideConsent", () => {
     ).toBe("current");
     // Rows that are not objects are ignored, not trusted.
     expect(decideConsent([null, "terms", 1] as unknown[])).toBe("missing");
+  });
+
+  it("T26 a row counts by its item and text: another name with the current hash is current", async () => {
+    // The table's key holds no name, so a row stored under an earlier name for
+    // the same text is never replaced; it must still count.
+    for (const item of CONSENT_ITEMS) {
+      const others = ALL_CURRENT.filter((row) => row.item !== item);
+      const renamed = others.concat([{ ...currentRow(item), version_name: "earlier-name" }]);
+      expect(decideConsent(renamed), `${item} name`).toBe("current");
+      expect(await readConsent(async () => ({ data: renamed, error: null }), USER_ID), item).toBe(
+        "current"
+      );
+    }
+    const allRenamed = ALL_CURRENT.map((row) => ({ ...row, version_name: "earlier-name" }));
+    expect(decideConsent(allRenamed)).toBe("current");
+    // The hash still decides: a row with the current name and another hash is not.
+    const wrongHash = ALL_CURRENT.map((row) => ({ ...row, content_sha256: "2".repeat(64) }));
+    expect(decideConsent(wrongHash)).toBe("missing");
   });
 });
 

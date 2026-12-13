@@ -97,9 +97,10 @@ function isCurrentSubmission(entries: Submitted[]): boolean {
  *      current, 409 CONSENT_VERSION_MISMATCH, and nothing is written;
  *   5. one insert of a row per item, from the token's user id and the server's
  *      constants (the body's values are only compared, never stored), with an
- *      existing row left as it is;
- *   6. the rows read again: 200 only when they show the current versions,
- *      otherwise 500 CONSENT_SAVE_FAILED.
+ *      existing row for the same item and text left as it is, whatever name
+ *      it carries;
+ *   6. the rows read again: 200 only when they show the current text of every
+ *      item (consentState.ts), otherwise 500 CONSENT_SAVE_FAILED.
  * Every answer carries Cache-Control: private, no-store.
  */
 export async function POST(request: NextRequest) {
