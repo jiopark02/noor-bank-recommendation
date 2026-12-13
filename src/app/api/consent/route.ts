@@ -103,7 +103,8 @@ function isCurrentSubmission(entries: Submitted[]): boolean {
  * Every answer carries Cache-Control: private, no-store.
  */
 export async function POST(request: NextRequest) {
-  const auth = await resolveRequestAuth(request);
+  // Exempt from the acceptance check: this is where the acceptance is made.
+  const auth = await resolveRequestAuth(request, { consent: "exempt" });
   if (!auth.ok) {
     const refusal = authRefusalResponse("consent", auth.cause);
     refusal.headers.set("Cache-Control", "private, no-store");

@@ -88,7 +88,10 @@ function fakeAdmin() {
 }
 
 vi.mock("@/lib/apiAuth", () => ({
-  getAuthenticatedUserIdFromRequest: async () => state.authUserId,
+  resolveRequestAuth: async () =>
+    state.authUserId
+      ? { ok: true, user: { id: state.authUserId } }
+      : { ok: false, cause: "token_rejected" },
 }));
 
 vi.mock("@/lib/supabase", () => ({

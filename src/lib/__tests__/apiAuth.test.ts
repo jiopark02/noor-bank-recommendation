@@ -40,6 +40,7 @@ import {
   getAuthenticatedUserIdFromRequest,
   resolveRequestAuth,
 } from "../apiAuth";
+import { withAcceptedConsent } from "./consentStub";
 
 const USER = { id: "user_1", email: "owner@example.com" };
 
@@ -58,7 +59,7 @@ beforeEach(() => {
   getUserMock.mockReset().mockResolvedValue({ data: { user: USER }, error: null });
   createServerClientMock
     .mockReset()
-    .mockImplementation(() => ({ auth: { getUser: getUserMock } }));
+    .mockImplementation(() => ({ auth: { getUser: getUserMock }, from: withAcceptedConsent() }));
 });
 
 describe("getAuthenticatedUserFromRequest", () => {
@@ -193,7 +194,7 @@ describe("resolveRequestAuth", () => {
       getUserMock.mockReset().mockResolvedValue({ data: { user: USER }, error: null });
       createServerClientMock
         .mockReset()
-        .mockImplementation(() => ({ auth: { getUser: getUserMock } }));
+        .mockImplementation(() => ({ auth: { getUser: getUserMock }, from: withAcceptedConsent() }));
       arrange();
       expect(await getAuthenticatedUserFromRequest(request(header))).toBeNull();
       expect(await getAuthenticatedUserIdFromRequest(request(header))).toBeNull();

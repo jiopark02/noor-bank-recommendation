@@ -5,10 +5,20 @@ import {
   classifyGetUserFailure,
   type AuthFailureCause,
 } from "@/lib/authFailureCause";
+import { consentRowsReader, readConsent } from "@/lib/consentState";
 
 export type RequestAuthResult =
   | { ok: true; user: User }
   | { ok: false; cause: AuthFailureCause };
+
+/**
+ * `consent: "exempt"` skips the acceptance check below. Only the routes a
+ * signed-in user needs before accepting, or to leave, pass it: recording the
+ * acceptance, the profile row written at sign-in, account deletion and export
+ * with their reauthentication, and signing other sessions out.
+ * apiConsentGate.test.ts holds which files pass it.
+ */
+export type RequestAuthOptions = { consent: "exempt" };
 
 function refused(cause: AuthFailureCause): RequestAuthResult {
   return { ok: false, cause };
@@ -36,9 +46,17 @@ function refused(cause: AuthFailureCause): RequestAuthResult {
  * Supabase is reached only inside the function body. Some tests mock the
  * supabase module with a partial set of exports and import this file
  * transitively; a module-scope call would break them.
+ *
+ * After the token is verified, the user must have accepted the current
+ * version of every legal document (consentState.ts, read from
+ * public.user_consents with the same service-role client): without it the
+ * cause is "consent_missing", and when it cannot be read (an error, a
+ * timeout, a missing table) "consent_unavailable", so the request is refused
+ * either way. Every caller is checked unless it passes `consent: "exempt"`.
  */
 export async function resolveRequestAuth(
-  request: NextRequest
+  request: NextRequest,
+  options?: RequestAuthOptions
 ): Promise<RequestAuthResult> {
   if (!isSupabaseConfigured()) {
     return refused("supabase_unconfigured");
@@ -76,6 +94,13 @@ export async function resolveRequestAuth(
       return refused("token_rejected");
     }
 
+    if (options?.consent !== "exempt") {
+      // readConsent never throws; every failure is "unavailable".
+      const consent = await readConsent(consentRowsReader(supabase), user.id);
+      if (consent === "missing") return refused("consent_missing");
+      if (consent !== "current") return refused("consent_unavailable");
+    }
+
     return { ok: true, user };
   } catch {
     // auth-js returns its own errors in the error field; a throw is anything
@@ -86,10 +111,12 @@ export async function resolveRequestAuth(
 
 /**
  * The user resolveRequestAuth resolves, or null for every failure, whatever
- * its cause. Callers answer null with a 401, so a deployment missing only the
- * service role key looks to the user like a sign-in problem. A route that must
- * tell the two apart calls resolveRequestAuth and answers its cause through
- * authRefusalResponse (requestAuthRefusal.ts) instead of using this.
+ * its cause, a missing acceptance of the legal documents included. Callers
+ * answer null with a 401, so a deployment missing only the service role key,
+ * or a user who has not accepted, looks to the user like a sign-in problem. A
+ * route that must tell these apart calls resolveRequestAuth and answers its
+ * cause through authRefusalResponse (requestAuthRefusal.ts) instead of using
+ * this.
  */
 export async function getAuthenticatedUserFromRequest(
   request: NextRequest
@@ -139,6 +166,8 @@ export async function getAuthenticatedUserIdFromRequest(
  *   - A valid Bearer access token (verified by Supabase Auth).
  *   - user.email present and user.email_confirmed_at set.
  *   - A matching row in admin_users for the user's id.
+ *   - The current version of every legal document accepted
+ *     (consentState.ts); a read that fails denies, as for every other route.
  *
  * @returns { userId, email } on success, otherwise null. Callers must treat
  *          null as "forbidden" (HTTP 403) and must NOT fall back to any
@@ -195,6 +224,14 @@ export async function requireAdmin(
     // admin_users is RLS-locked (no policies); only the service role can read
     // it. We look up the caller's own id only — no client-supplied value.
     const admin = createAdminClient();
+
+    // The acceptance check every signed-in route has (resolveRequestAuth),
+    // before membership is read. Anything but "current" denies.
+    const consent = await readConsent(consentRowsReader(admin), user.id);
+    if (consent !== "current") {
+      return null;
+    }
+
     const { data: membership, error: membershipError } = await admin
       .from("admin_users")
       .select("user_id")

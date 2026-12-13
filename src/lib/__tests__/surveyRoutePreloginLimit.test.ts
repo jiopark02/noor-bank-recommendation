@@ -47,7 +47,7 @@ vi.mock("next/server", async (importOriginal) => {
 });
 
 vi.mock("@/lib/apiAuth", () => ({
-  getAuthenticatedUserIdFromRequest: async () => null,
+  resolveRequestAuth: async () => ({ ok: false, cause: "token_rejected" }),
 }));
 
 vi.mock("@/lib/supabase", () => ({

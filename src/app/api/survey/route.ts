@@ -4,7 +4,8 @@ import { v4 as uuidv4 } from "uuid";
 import { sendAccountExistsEmail, sendSignupConfirmationEmail } from "@/lib/email";
 import { claimConfirmationSend } from "@/lib/confirmationSendLimit";
 import { sanitizeNameField } from "@/lib/validation";
-import { getAuthenticatedUserIdFromRequest } from "@/lib/apiAuth";
+import { resolveRequestAuth } from "@/lib/apiAuth";
+import { consentRefusal } from "@/lib/requestAuthRefusal";
 import { toLogSafeError } from "@/lib/logSafeError";
 import {
   checkSignupRequest,
@@ -291,10 +292,21 @@ export async function POST(request: NextRequest) {
     // is 401; it is never answered as a signup. Without a header the check
     // returns at once, so the signup step waits on nothing that depends on
     // the address. Header-only read; does not consume the JSON body.
-    const authUserId = await getAuthenticatedUserIdFromRequest(request);
+    // A valid token whose user has not accepted the current legal documents
+    // is refused by consentRefusal: the answers are saved only after the
+    // acceptance is recorded (POST /api/consent).
+    const auth = await resolveRequestAuth(request);
+    const authUserId = auth.ok ? auth.user.id : null;
     if (!authUserId) {
       if (!request.headers.get("authorization")) {
         return await signupStepOne(request);
+      }
+      const consent = auth.ok ? null : consentRefusal(auth.cause);
+      if (consent) {
+        return NextResponse.json(
+          { success: false, message: consent.body.error, code: consent.body.code },
+          { status: consent.status }
+        );
       }
       return NextResponse.json(
         { success: false, message: AUTH_REQUIRED_MESSAGE, code: "AUTH_REQUIRED" },

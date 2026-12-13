@@ -159,7 +159,7 @@ const ROUTES: Record<string, Row> = {
   },
   "app/api/survey/route.ts": {
     kind: "known-violation",
-    reason: "the signed-in path drops the cause; with no header it is the public signup step",
+    reason: "the signed-in path writes its own 401; with no header it is the public signup step",
   },
   "app/api/admin/cron-runs/route.ts": {
     kind: "known-violation",

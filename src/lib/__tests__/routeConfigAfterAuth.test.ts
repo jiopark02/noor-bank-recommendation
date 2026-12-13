@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 import { AuthApiError } from "@supabase/supabase-js";
+import { withAcceptedConsent } from "./consentStub";
 
 /**
  * The routes that need Plaid and the token encryption key, executed with the
@@ -43,7 +44,7 @@ vi.mock("@/lib/supabase", () => ({
           : { data: { user: null }, error: new AuthApiError("sentinel", 403, "bad_jwt") };
       },
     },
-    from: countingQuery,
+    from: withAcceptedConsent(countingQuery),
     rpc: countingQuery,
   }),
   createAdminClient: () => {

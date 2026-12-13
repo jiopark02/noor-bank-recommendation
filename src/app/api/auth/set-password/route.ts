@@ -8,6 +8,7 @@ import {
   setInitialPassword,
   type PasswordSetResult,
 } from "@/lib/passwordSet";
+import { consentRefusal } from "@/lib/requestAuthRefusal";
 
 export const dynamic = "force-dynamic";
 
@@ -37,7 +38,9 @@ const UNAVAILABLE: PasswordSetResult = {
  * email signup created (passwordSet.ts). In order:
  *   1. without the service-role key, 503 before any token is read;
  *   2. the bearer token verified (resolveRequestAuth): an auth server that
- *      gave no usable answer is 503, every other cause 401;
+ *      gave no usable answer is 503, a missing or unreadable acceptance of
+ *      the legal documents is answered by consentRefusal (the survey screen
+ *      records the acceptance before it calls this), every other cause 401;
  *   3. the body read under a byte limit: over it, 413;
  *   4. setInitialPassword with the verified user's id. The body's password is
  *      the only value read from it; no id or address is taken from it.
@@ -53,6 +56,8 @@ export async function POST(request: NextRequest) {
       log("[set-password] outcome=auth_unavailable");
       return respond(UNAVAILABLE);
     }
+    const consent = consentRefusal(auth.cause);
+    if (consent) return respond(consent);
     return respond({ status: 401, body: { error: "Unauthorized" } });
   }
 

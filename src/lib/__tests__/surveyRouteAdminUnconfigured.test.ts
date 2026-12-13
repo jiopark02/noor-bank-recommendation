@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
+import { withAcceptedConsent } from "./consentStub";
 
 /**
  * POST /api/survey when the admin client is not configured, on both paths:
@@ -49,6 +50,7 @@ vi.mock("@/lib/supabase", () => ({
           ? { data: { user: { id: SIGNED_IN_ID } }, error: null }
           : { data: { user: null }, error: null },
     },
+    from: withAcceptedConsent(),
   }),
   createAdminClient: () => {
     state.adminClients += 1;

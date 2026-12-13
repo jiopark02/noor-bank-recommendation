@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient, isSupabaseAdminConfigured } from "@/lib/supabase";
 import { resolveRequestAuth } from "@/lib/apiAuth";
+import { consentRefusal } from "@/lib/requestAuthRefusal";
 
 export const dynamic = "force-dynamic";
 
@@ -37,7 +38,9 @@ const UNAVAILABLE_BODY = {
  * In order:
  *   1. without the service-role key, 503 before any token is read;
  *   2. the bearer token verified (resolveRequestAuth): an auth server that
- *      gave no usable answer is 503, every other cause 401;
+ *      gave no usable answer is 503, a missing or unreadable acceptance of
+ *      the legal documents is answered by consentRefusal (so a reset before
+ *      acceptance leaves the mark), every other cause 401;
  *   3. one admin update of the verified user with app_metadata
  *      { password_unset: null }. The Auth server merges app_metadata key by
  *      key and removes a key set to null, so no other key is sent and none is
@@ -59,6 +62,8 @@ export async function POST(request: NextRequest) {
       log("[password-marker] outcome=auth_unavailable");
       return respond(503, UNAVAILABLE_BODY);
     }
+    const consent = consentRefusal(auth.cause);
+    if (consent) return respond(consent.status, consent.body);
     return respond(401, { error: "Unauthorized" });
   }
 

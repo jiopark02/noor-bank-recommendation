@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
+import { withAcceptedConsent } from "./consentStub";
 
 /**
  * GET /api/household/shared-accounts, executed. The real route, householdGate,
@@ -120,6 +121,7 @@ vi.mock("@/lib/supabase", () => ({
     auth: {
       getUser: async () => ({ data: { user: state.user }, error: null }),
     },
+    from: withAcceptedConsent(),
   }),
   createAdminClient: () => fakeClient(),
   isSupabaseConfigured: () => true,

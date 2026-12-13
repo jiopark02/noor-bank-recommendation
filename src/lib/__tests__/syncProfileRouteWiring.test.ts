@@ -116,7 +116,9 @@ function bodyOccurrences(text: string): number[] {
 
 describe("sync-profile route wiring", () => {
   it("W1 builds the identity from the user resolveRequestAuth verified", () => {
-    expect(code).toMatch(/const auth = await resolveRequestAuth\( ?request ?\)/);
+    // Exempt from the acceptance check: every sign-in calls this before the
+    // user can accept, and the acceptance record needs the users row it writes.
+    expect(codeWithStrings).toMatch(/const auth = await resolveRequestAuth\( ?request, \{ consent: "exempt" \} ?\)/);
     expect(code).toMatch(/const user = auth\.user;/);
     expect(code).toMatch(
       /syncProfileForUser\( ?\{ ?id: user\.id, email: user\.email, userMetadata: user\.user_metadata ?\}, body,/

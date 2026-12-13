@@ -1113,7 +1113,9 @@ describe("account export route: identity", () => {
     .replace(/\/\/.*$/gm, "");
 
   it("E12 the caller's id, address and confirmation come from the verified token, before any client is built, and nowhere else", () => {
-    const auth = ROUTE.indexOf("const auth = await resolveRequestAuth(request);");
+    // Exempt from the acceptance check: a user who does not accept the legal
+    // documents can still have their data.
+    const auth = ROUTE.indexOf('const auth = await resolveRequestAuth(request, { consent: "exempt" });');
     const unauthorized = ROUTE.indexOf("if (!auth.ok)");
     const admin = ROUTE.indexOf("createAdminClient()");
     expect(auth).toBeGreaterThan(-1);

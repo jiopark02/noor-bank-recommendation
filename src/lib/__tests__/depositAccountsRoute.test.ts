@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 import { AuthApiError } from "@supabase/supabase-js";
+import { withAcceptedConsent } from "./consentStub";
 
 /**
  * POST /api/finance/deposit-accounts, executed.
@@ -159,7 +160,7 @@ vi.mock("@/lib/supabase", () => ({
           : { data: { user: null }, error: new AuthApiError("bad", 403, "bad_jwt") };
       },
     },
-    from: tableBuilder,
+    from: withAcceptedConsent(tableBuilder),
     rpc: write,
   }),
   createAdminClient: () => {

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { NextRequest } from "next/server";
+import { withAcceptedConsent } from "./consentStub";
 
 /**
  * POST /api/plaid/relink, executed: a missing service-role key is answered as
@@ -43,6 +44,7 @@ vi.mock("@/lib/supabase", () => ({
           return { data: { user: { id: "user-1" } }, error: null };
         },
       },
+      from: withAcceptedConsent(),
     };
   },
   createAdminClient: () => {

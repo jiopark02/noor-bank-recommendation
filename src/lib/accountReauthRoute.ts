@@ -104,7 +104,9 @@ export async function reauthRouteGate(
       }),
     };
   }
-  const auth = await resolveRequestAuth(request);
+  // Exempt from the acceptance check: account deletion and export, which
+  // need this verification, are open to a user who does not accept.
+  const auth = await resolveRequestAuth(request, { consent: "exempt" });
   if (!auth.ok) {
     if (auth.cause === "auth_unreachable") {
       log(`[account-reauth] route=${route} outcome=auth_unavailable`);
