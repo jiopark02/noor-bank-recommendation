@@ -41,7 +41,8 @@ export type AuthRefusalRoute =
   | "plaid-create-link-token"
   | "account-export"
   | "account-residence"
-  | "auth-sync-profile";
+  | "auth-sync-profile"
+  | "consent";
 
 /**
  * The answer to a request resolveRequestAuth refused.

@@ -101,6 +101,10 @@ const ROUTES: Record<string, Row> = {
     kind: "gate",
     reason: "the profile row written after sign-in",
   },
+  "app/api/consent/route.ts": {
+    kind: "gate",
+    reason: "recording the user's acceptance of the current legal documents",
+  },
   "app/api/household/route.ts": {
     kind: "known-violation",
     reason: "householdGate: service-role key checked before the token, its own 401",
