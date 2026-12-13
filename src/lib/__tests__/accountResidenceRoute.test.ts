@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 import { AuthApiError } from "@supabase/supabase-js";
+import { withAcceptedConsent } from "./consentStub";
 
 /**
  * GET and PUT /api/account/residence, executed.
@@ -119,7 +120,7 @@ function client() {
           : { data: { user: null }, error: new AuthApiError("bad", 403, "bad_jwt") };
       },
     },
-    from: usersTable,
+    from: withAcceptedConsent(usersTable),
     rpc: otherWrite,
   };
 }

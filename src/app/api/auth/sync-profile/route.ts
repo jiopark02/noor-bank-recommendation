@@ -31,8 +31,10 @@ function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
 export async function POST(request: NextRequest) {
   try {
     // A refused token is a 401; a fault on our side (configuration, or no
-    // usable answer from the auth server) is a 503 with a code.
-    const auth = await resolveRequestAuth(request);
+    // usable answer from the auth server) is a 503 with a code. Exempt from
+    // the acceptance check: every sign-in calls this before the user can
+    // accept, and the acceptance record needs the users row it writes.
+    const auth = await resolveRequestAuth(request, { consent: "exempt" });
     if (!auth.ok) {
       return authRefusalResponse("auth-sync-profile", auth.cause);
     }

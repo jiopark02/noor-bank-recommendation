@@ -43,7 +43,8 @@ export async function POST(request: NextRequest) {
     log("[account-sessions] route=sign-out-others outcome=unavailable cause=admin_unconfigured");
     return respond(UNAVAILABLE);
   }
-  const auth = await resolveRequestAuth(request);
+  // Exempt from the acceptance check: signing out is always open.
+  const auth = await resolveRequestAuth(request, { consent: "exempt" });
   if (!auth.ok) {
     if (auth.cause === "auth_unreachable") {
       log("[account-sessions] route=sign-out-others outcome=auth_unavailable");

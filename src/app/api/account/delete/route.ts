@@ -93,7 +93,9 @@ export async function POST(request: NextRequest) {
   // time check counts from here, not from when the loop begins.
   const startedAt = Date.now();
 
-  const auth = await resolveRequestAuth(request);
+  // Exempt from the acceptance check: a user who does not accept can still
+  // delete their account.
+  const auth = await resolveRequestAuth(request, { consent: "exempt" });
   if (!auth.ok) {
     return authRefusalResponse("account-delete", auth.cause);
   }

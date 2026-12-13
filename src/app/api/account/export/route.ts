@@ -51,8 +51,9 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(request: NextRequest) {
   // A refused token is a 401; a fault on our side (configuration, or no
-  // usable answer from the auth server) is a 503 with a code.
-  const auth = await resolveRequestAuth(request);
+  // usable answer from the auth server) is a 503 with a code. Exempt from the
+  // acceptance check: a user who does not accept can still have their data.
+  const auth = await resolveRequestAuth(request, { consent: "exempt" });
   if (!auth.ok) {
     return authRefusalResponse("account-export", auth.cause);
   }

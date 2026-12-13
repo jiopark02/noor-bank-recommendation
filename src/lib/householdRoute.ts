@@ -13,6 +13,7 @@ import {
 } from "@/lib/householdInvite";
 import { makeHouseholdStore } from "@/lib/householdStore";
 import { HOUSEHOLD_CODES, HOUSEHOLD_MESSAGES } from "@/lib/householdCopy";
+import { consentRefusal } from "@/lib/requestAuthRefusal";
 
 /**
  * What every /api/household route does first, in this order:
@@ -21,8 +22,12 @@ import { HOUSEHOLD_CODES, HOUSEHOLD_MESSAGES } from "@/lib/householdCopy";
  *   2. the bearer token verified with the auth server (resolveRequestAuth),
  *      before any body is read or store built. An auth server that gave no
  *      usable answer (auth_unreachable) is ours to report, not the caller's
- *      session: 503 AUTH_UNAVAILABLE, logged as one fixed line. Every other
- *      cause is 401 { error: "Unauthorized" } and is not logged. Unlike
+ *      session: 503 AUTH_UNAVAILABLE, logged as one fixed line. A user who
+ *      has not accepted the current legal documents, or whose acceptance
+ *      could not be read, gets the answer of consentRefusal
+ *      (requestAuthRefusal.ts); an acceptance that could not be read is
+ *      logged as one fixed line too. Every other cause is
+ *      401 { error: "Unauthorized" } and is not logged. Unlike
  *      authRefusalResponse (requestAuthRefusal.ts), this gate checks the
  *      service-role key before the token and answers a missing anon key
  *      with the 401.
@@ -72,6 +77,13 @@ export async function householdGate(
           code: HOUSEHOLD_CODES.AUTH_UNAVAILABLE,
         }),
       };
+    }
+    const consent = consentRefusal(auth.cause);
+    if (consent) {
+      if (auth.cause === "consent_unavailable") {
+        console.warn("[household] route=gate outcome=consent_unavailable");
+      }
+      return { ok: false, response: respond(consent.status, consent.body) };
     }
     return { ok: false, response: respond(401, { error: "Unauthorized" }) };
   }

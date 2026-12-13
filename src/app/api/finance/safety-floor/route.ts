@@ -12,6 +12,7 @@ import {
 } from "@/lib/engineSettings";
 import { makeSafetyFloorStore } from "@/lib/engineSettingsStore";
 import { logSafeCode } from "@/lib/householdInvite";
+import { consentRefusal } from "@/lib/requestAuthRefusal";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +28,7 @@ function respond(result: SafetyFloorResult): NextResponse {
  *   info  - the write was made (saved, reset)
  *   warn  - the request was refused before any write, by what it sent or by
  *           what is not available (invalid, too_large, auth_unavailable,
- *           admin_unconfigured)
+ *           consent_unavailable, admin_unconfigured)
  *   error - a write was attempted and is not known to have been made
  *           (failed)
  * The table names every outcome there is: one added without a level here does
@@ -39,6 +40,7 @@ const LOG_LEVEL: Record<SafetyFloorOutcome, "info" | "warn" | "error"> = {
   invalid: "warn",
   too_large: "warn",
   auth_unavailable: "warn",
+  consent_unavailable: "warn",
   admin_unconfigured: "warn",
   failed: "error",
 };
@@ -57,7 +59,9 @@ function log(outcome: SafetyFloorOutcome, code?: string): void {
  *   1. without the service-role key, 503 ADMIN_UNCONFIGURED before any token
  *      is read (otherwise the missing key reads as a 401);
  *   2. the bearer token verified (resolveRequestAuth): an auth server that
- *      gave no usable answer is 503 AUTH_UNAVAILABLE, every other cause 401;
+ *      gave no usable answer is 503 AUTH_UNAVAILABLE, a missing or unreadable
+ *      acceptance of the legal documents is answered by consentRefusal (an
+ *      unreadable one logged as consent_unavailable), every other cause 401;
  *   3. the body read under a byte limit: more is 413 REQUEST_TOO_LARGE;
  *   4. the body's `floorCents` checked: null deletes the stored floor, whole
  *      cents within the limit are stored, anything else is 400
@@ -81,6 +85,11 @@ export async function PUT(request: NextRequest) {
     if (auth.cause === "auth_unreachable") {
       log("auth_unavailable");
       return respond(safetyFloorFailure(503, SAFETY_FLOOR_CODES.AUTH_UNAVAILABLE));
+    }
+    const consent = consentRefusal(auth.cause);
+    if (consent) {
+      if (auth.cause === "consent_unavailable") log("consent_unavailable");
+      return respond(consent);
     }
     return respond({ status: 401, body: { error: "Unauthorized" } });
   }

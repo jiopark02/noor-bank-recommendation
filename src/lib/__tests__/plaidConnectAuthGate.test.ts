@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
+import { withAcceptedConsent } from "./consentStub";
 
 /**
  * POST /api/plaid/exchange-token and /api/plaid/create-link-token, executed up
@@ -62,6 +63,7 @@ vi.mock("@/lib/supabase", () => ({
           return state.getUser;
         },
       },
+      from: withAcceptedConsent(),
     };
   },
   createAdminClient: () => {

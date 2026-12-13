@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 import { makeFakeClient, type FakeOptions } from "./householdFakeClient";
 import { readShareRequest } from "../householdShare";
+import { withAcceptedConsent } from "./consentStub";
 
 /**
  * GET and PUT /api/household/sharing, executed. The real route, the real
@@ -48,6 +49,7 @@ vi.mock("@/lib/supabase", () => ({
       getUser: async () =>
         state.user ? { data: { user: state.user }, error: null } : { data: { user: null }, error: null },
     },
+    from: withAcceptedConsent(),
   }),
   createAdminClient: () => state.fake.client,
   isSupabaseConfigured: () => true,

@@ -5,6 +5,21 @@ import {
   applySessionPersistence,
   isHttpsRequest,
 } from "@/lib/sessionFlow";
+import {
+  CONSENT_READ_TIMEOUT_MS,
+  consentRowsReader,
+  readConsent,
+} from "@/lib/consentState";
+
+// The cookies `from` holds (a token the session refresh rotated, among them)
+// copied onto `to`, so a response other than the pass-through does not drop
+// them: a refresh token the browser never receives cannot be used again.
+function withCookiesOf(from: NextResponse, to: NextResponse): NextResponse {
+  from.cookies.getAll().forEach((cookie) => {
+    to.cookies.set(cookie);
+  });
+  return to;
+}
 
 const PROTECTED_PREFIXES = [
   "/dashboard",
@@ -129,6 +144,35 @@ export async function middleware(request: NextRequest) {
   if (!user) {
     const loginUrl = new URL("/login", request.url);
     return NextResponse.redirect(loginUrl);
+  }
+
+  // The signed-in user must have accepted the current version of every legal
+  // document (consentState.ts). The rows are read with this client, under the
+  // user's own session, so RLS limits the read to their rows. Without the
+  // acceptance the user is sent to /survey, which asks for it (/survey is not
+  // a protected path, so this cannot loop). A read that fails or times out is
+  // refused with a 503, as a missing Supabase setting is above: sending a user
+  // who may have accepted to the acceptance screen would hide the fault.
+  const consent = await readConsent(
+    consentRowsReader(supabase),
+    user.id,
+    CONSENT_READ_TIMEOUT_MS
+  );
+  if (consent === "missing") {
+    return withCookiesOf(
+      response,
+      NextResponse.redirect(new URL("/survey", request.url))
+    );
+  }
+  if (consent !== "current") {
+    console.error("[middleware] consent read unavailable; refusing protected path");
+    return withCookiesOf(
+      response,
+      new NextResponse("Service temporarily unavailable", {
+        status: 503,
+        headers: { "Cache-Control": "no-store" },
+      })
+    );
   }
 
   return response;

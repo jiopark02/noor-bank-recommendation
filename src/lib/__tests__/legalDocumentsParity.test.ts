@@ -12,23 +12,22 @@ import {
 import en from "../../../messages/en.json";
 
 /**
- * The Terms of Service and Privacy Policy exist twice: hardcoded in the signup
- * modals of src/app/survey/page.tsx, and in src/lib/legalDocuments.ts, which
- * /terms and /privacy render. This test fails when the two drift.
+ * The Terms of Service and Privacy Policy exist once, in
+ * src/lib/legalDocuments.ts. /terms, /privacy and the signup modals of
+ * src/app/survey/page.tsx all render that module through LegalDocumentBody,
+ * so the text a user accepts is the text whose hash names its version
+ * (legalVersions.ts).
  *
  * The survey side is read from source, since the modals render only after a
- * click inside a page that needs a session. The /terms and /privacy side is
- * rendered: LegalDocumentBody turns the module into markup, so a page that
- * dropped, reordered or rewrote a section fails too, not only a module edit.
- *
- * Both sides become the same shape: the ordered list of heading and paragraph
- * elements, each with its visible text, whitespace collapsed. Heading level is
- * not compared (the modal uses h3 under its h2 title, the page h2 under its h1).
+ * click inside a page that needs a session. LegalDocumentBody is rendered, so
+ * a body that dropped, reordered or rewrote a section fails too.
  *
  * Mutations and the test each one turns red:
- *   M1  one word changed in a module section body          -> L1 (terms)
- *   M2  LegalDocumentBody skipping the "Last updated" line -> L1, L2
- *   M3  a privacy page rendering the terms document        -> L4
+ *   M24 the privacy modal rendering the terms document              -> T24
+ *       (or either modal carrying hardcoded text again)              -> T24
+ *   LegalDocumentBody skipping the "Last updated" line or a section -> T24
+ *   a privacy page rendering the terms document                     -> L4
+ *   M25 a copy of a section put back into messages/en.json          -> T25
  */
 
 const SURVEY = readFileSync(
@@ -51,7 +50,7 @@ function visibleText(inner: string): string {
   return decodeEntities(inner.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
 }
 
-/** Heading and paragraph elements of an HTML or JSX fragment, in order. */
+/** Heading and paragraph elements of an HTML fragment, in order. */
 function blocks(fragment: string): Block[] {
   const out: Block[] = [];
   const re = /<(h[1-6]|p)\b[^>]*>([\s\S]*?)<\/\1>/g;
@@ -63,33 +62,33 @@ function blocks(fragment: string): Block[] {
 }
 
 /** The modal between `startMarker` and `endMarker` in the survey source. */
-function surveyModal(startMarker: string, endMarker: string): { titleKey: string; body: string } {
+function surveyModal(startMarker: string, endMarker: string): string {
   const start = SURVEY.indexOf(startMarker);
   const end = SURVEY.indexOf(endMarker, start + 1);
   if (start < 0 || end < 0) {
     throw new Error(`survey/page.tsx: ${startMarker} or ${endMarker} not found; re-point this anchor.`);
   }
-  const modal = SURVEY.slice(start, end);
+  return SURVEY.slice(start, end);
+}
 
+function modalTitleKey(modal: string): string {
   const title = /<h2\b[^>]*>\s*\{t\("([^"]+)"\)\}\s*<\/h2>/.exec(modal);
-  if (!title) throw new Error(`survey/page.tsx: no t("...") title in ${startMarker}.`);
-
-  const bodyOpen = modal.indexOf('<div className="prose');
-  const bodyClose = modal.indexOf("</div>", bodyOpen);
-  if (bodyOpen < 0 || bodyClose < 0) {
-    throw new Error(`survey/page.tsx: no prose body in ${startMarker}; re-point this anchor.`);
-  }
-  const body = modal.slice(bodyOpen, bodyClose);
-  // The extractor reads JSX text only. An expression in the body would render
-  // something this comparison cannot see, so it must fail loudly instead.
-  if (/[{}]/.test(body)) {
-    throw new Error(`survey/page.tsx: ${startMarker} body contains a JSX expression; extend this test.`);
-  }
-  return { titleKey: title[1], body };
+  if (!title) throw new Error("survey/page.tsx: no t(\"...\") title in a modal.");
+  return title[1];
 }
 
 function renderedBlocks(doc: LegalDocument): Block[] {
   return blocks(renderToStaticMarkup(createElement(LegalDocumentBody, { doc })));
+}
+
+/** What LegalDocumentBody must show for a document: every line of it, in order. */
+function expectedBlocks(doc: LegalDocument): Block[] {
+  const out: Block[] = [{ kind: "paragraph", text: doc.lastUpdated }];
+  for (const section of doc.sections) {
+    out.push({ kind: "heading", text: section.heading });
+    out.push({ kind: "paragraph", text: section.body });
+  }
+  return out;
 }
 
 function lookup(key: string): unknown {
@@ -102,26 +101,38 @@ function lookup(key: string): unknown {
 const TERMS_MODAL = surveyModal("{/* Terms Modal */}", "{/* Privacy Modal */}");
 const PRIVACY_MODAL = surveyModal("{/* Privacy Modal */}", "{/* Bottom Navigation */}");
 
-describe("legal documents: /terms and /privacy match the survey modals", () => {
-  it("L1 terms: same headings and paragraphs, in order", () => {
-    const expected = blocks(TERMS_MODAL.body);
-    expect(expected.length).toBeGreaterThan(2);
-    expect(expected[0].text).toMatch(/^Last updated: /);
-    expect(renderedBlocks(TERMS_OF_SERVICE)).toEqual(expected);
-  });
-
-  it("L2 privacy: same headings and paragraphs, in order", () => {
-    const expected = blocks(PRIVACY_MODAL.body);
-    expect(expected.length).toBeGreaterThan(2);
-    expect(expected[0].text).toMatch(/^Last updated: /);
-    expect(renderedBlocks(PRIVACY_POLICY)).toEqual(expected);
+describe("legal documents: one copy, rendered by the pages and the survey modals", () => {
+  it("T24 each survey modal renders its own document from the module, and no text of its own", () => {
+    const termsRender = TERMS_MODAL.match(/<LegalDocumentBody doc=\{(\w+)\} \/>/g) || [];
+    const privacyRender = PRIVACY_MODAL.match(/<LegalDocumentBody doc=\{(\w+)\} \/>/g) || [];
+    expect(termsRender).toEqual(["<LegalDocumentBody doc={TERMS_OF_SERVICE} />"]);
+    expect(privacyRender).toEqual(["<LegalDocumentBody doc={PRIVACY_POLICY} />"]);
+    for (const modal of [TERMS_MODAL, PRIVACY_MODAL]) {
+      expect(modal).not.toMatch(/<h3\b/);
+      expect(modal).not.toContain("Last updated");
+    }
+    for (const doc of [TERMS_OF_SERVICE, PRIVACY_POLICY]) {
+      for (const section of doc.sections) {
+        expect(SURVEY).not.toContain(section.heading);
+      }
+    }
+    expect(renderedBlocks(TERMS_OF_SERVICE)).toEqual(expectedBlocks(TERMS_OF_SERVICE));
+    expect(renderedBlocks(PRIVACY_POLICY)).toEqual(expectedBlocks(PRIVACY_POLICY));
+    expect(TERMS_OF_SERVICE.sections.length).toBeGreaterThan(2);
+    expect(PRIVACY_POLICY.sections.length).toBeGreaterThan(2);
   });
 
   it("L3 titles come from the same messages key the modals use", () => {
-    expect(TERMS_OF_SERVICE.titleKey).toBe(TERMS_MODAL.titleKey);
-    expect(PRIVACY_POLICY.titleKey).toBe(PRIVACY_MODAL.titleKey);
+    expect(TERMS_OF_SERVICE.titleKey).toBe(modalTitleKey(TERMS_MODAL));
+    expect(PRIVACY_POLICY.titleKey).toBe(modalTitleKey(PRIVACY_MODAL));
     expect(typeof lookup(TERMS_OF_SERVICE.titleKey)).toBe("string");
     expect(typeof lookup(PRIVACY_POLICY.titleKey)).toBe("string");
+  });
+
+  it("T25 messages/en.json carries only the two titles, not a copy of the text", () => {
+    const survey = (en as unknown as { survey: Record<string, Record<string, unknown>> }).survey;
+    expect(Object.keys(survey.terms)).toEqual(["title"]);
+    expect(Object.keys(survey.privacy)).toEqual(["title"]);
   });
 
   it("L4 each page renders its own document", () => {
