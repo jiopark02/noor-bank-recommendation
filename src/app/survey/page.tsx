@@ -28,6 +28,8 @@ import { runSignOut } from "@/lib/sessionFlow";
 import { MONEY_INPUT_MAX_LENGTH, moneyInputDigits } from "@/lib/moneyInputText";
 import { moneyInputKeyBlocked } from "@/lib/moneyInputText";
 import { AUTH_COPY } from "@/lib/authErrorCopy";
+import { LegalDocumentBody } from "@/components/legal/LegalDocumentView";
+import { PRIVACY_POLICY, TERMS_OF_SERVICE } from "@/lib/legalDocuments";
 
 interface SurveyData {
   firstName: string;
@@ -1207,49 +1209,7 @@ export default function SurveyPage() {
                 </div>
               </div>
               <div className="p-6 min-h-0 overflow-y-auto">
-                <div className="prose prose-sm text-gray-600">
-                  <p className="mb-4">Last updated: January 2026</p>
-                  <h3 className="text-base font-medium text-gray-900 mb-2">
-                    1. Acceptance of Terms
-                  </h3>
-                  <p className="mb-4">
-                    By accessing and using Noor, you accept and agree to be
-                    bound by these Terms of Service. If you do not agree to
-                    these terms, please do not use our service.
-                  </p>
-                  <h3 className="text-base font-medium text-gray-900 mb-2">
-                    2. Description of Service
-                  </h3>
-                  <p className="mb-4">
-                    Noor provides financial guidance, banking recommendations,
-                    and tools. Our recommendations are for informational
-                    purposes only and do not constitute financial advice.
-                  </p>
-                  <h3 className="text-base font-medium text-gray-900 mb-2">
-                    3. User Responsibilities
-                  </h3>
-                  <p className="mb-4">
-                    You are responsible for maintaining the confidentiality of
-                    your account and password. You agree to provide accurate
-                    information and to update your information as necessary.
-                  </p>
-                  <h3 className="text-base font-medium text-gray-900 mb-2">
-                    4. Privacy
-                  </h3>
-                  <p className="mb-4">
-                    Your privacy is important to us. Please review our Privacy
-                    Policy to understand how we collect, use, and protect your
-                    information.
-                  </p>
-                  <h3 className="text-base font-medium text-gray-900 mb-2">
-                    5. Limitation of Liability
-                  </h3>
-                  <p className="mb-4">
-                    Noor is not liable for any financial decisions made based on
-                    our recommendations. Always consult with a qualified
-                    financial advisor for personalized advice.
-                  </p>
-                </div>
+                <LegalDocumentBody doc={TERMS_OF_SERVICE} />
               </div>
               <div className="shrink-0 p-6 border-t border-gray-100">
                 <button
@@ -1305,48 +1265,7 @@ export default function SurveyPage() {
                 </div>
               </div>
               <div className="p-6 min-h-0 overflow-y-auto">
-                <div className="prose prose-sm text-gray-600">
-                  <p className="mb-4">Last updated: January 2026</p>
-                  <h3 className="text-base font-medium text-gray-900 mb-2">
-                    What We Collect
-                  </h3>
-                  <p className="mb-4">
-                    We collect information you provide directly to us, including
-                    your name, email address, university, visa status, and
-                    financial preferences.
-                  </p>
-                  <h3 className="text-base font-medium text-gray-900 mb-2">
-                    How We Use Your Information
-                  </h3>
-                  <p className="mb-4">
-                    We use your information to provide personalized banking
-                    recommendations, send relevant updates and notifications,
-                    and improve our services.
-                  </p>
-                  <h3 className="text-base font-medium text-gray-900 mb-2">
-                    Data Storage
-                  </h3>
-                  <p className="mb-4">
-                    Your data is stored securely using industry-standard
-                    encryption. We never sell your personal information to third
-                    parties.
-                  </p>
-                  <h3 className="text-base font-medium text-gray-900 mb-2">
-                    Your Rights
-                  </h3>
-                  <p className="mb-4">
-                    You have the right to access, correct, or delete your
-                    personal data at any time. You can export your data or
-                    request account deletion from the Settings page.
-                  </p>
-                  <h3 className="text-base font-medium text-gray-900 mb-2">
-                    Contact Us
-                  </h3>
-                  <p className="mb-4">
-                    If you have questions about this Privacy Policy, please
-                    contact us at privacy@noor.financial.
-                  </p>
-                </div>
+                <LegalDocumentBody doc={PRIVACY_POLICY} />
               </div>
               <div className="shrink-0 p-6 border-t border-gray-100">
                 <button

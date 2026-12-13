@@ -7,8 +7,9 @@ import type { LegalDocument } from '@/lib/legalDocuments';
 import { legalBackTarget } from '@/lib/legalBackTarget';
 
 /**
- * The document text: "Last updated" line, then each section in order.
- * Rendered by legalDocumentsParity.test.ts, so it takes no hooks.
+ * The document text: "Last updated" line, then each section in order. The
+ * pages below and the survey modals render it. Rendered by
+ * legalDocumentsParity.test.ts, so it takes no hooks.
  */
 export function LegalDocumentBody({ doc }: { doc: LegalDocument }) {
   return (
