@@ -27,6 +27,7 @@ import en from "../../../messages/en.json";
  *       (or either modal carrying hardcoded text again)              -> T24
  *   LegalDocumentBody skipping the "Last updated" line or a section -> T24
  *   a privacy page rendering the terms document                     -> L4
+ *   M25 a copy of a section put back into messages/en.json          -> T25
  */
 
 const SURVEY = readFileSync(
@@ -126,6 +127,12 @@ describe("legal documents: one copy, rendered by the pages and the survey modals
     expect(PRIVACY_POLICY.titleKey).toBe(modalTitleKey(PRIVACY_MODAL));
     expect(typeof lookup(TERMS_OF_SERVICE.titleKey)).toBe("string");
     expect(typeof lookup(PRIVACY_POLICY.titleKey)).toBe("string");
+  });
+
+  it("T25 messages/en.json carries only the two titles, not a copy of the text", () => {
+    const survey = (en as unknown as { survey: Record<string, Record<string, unknown>> }).survey;
+    expect(Object.keys(survey.terms)).toEqual(["title"]);
+    expect(Object.keys(survey.privacy)).toEqual(["title"]);
   });
 
   it("L4 each page renders its own document", () => {
