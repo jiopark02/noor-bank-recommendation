@@ -713,6 +713,7 @@ describe("never throws", () => {
     state.engineRefuses = "accounts[0].currentCents: secret detail 12345";
     const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
     expect(result.outcome).toBe("engine_input_error");
+    expect(result.code).toBe("invalid_shape");
     expect(result.state).toEqual(unavailableOwnAggregates());
     expect(JSON.stringify(result)).not.toContain("secret detail");
     expect(JSON.stringify(result)).not.toContain("12345");

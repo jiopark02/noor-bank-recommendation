@@ -11,9 +11,10 @@
  * ResidenceStateField.tsx) and fails if they reach this file. No other
  * browser module is checked. This file still imports nothing that would pull
  * a server module into a bundle: no client, no adapter value and no engine
- * value. A code helper the adapter owns is passed in instead
- * (acctInputErrorCode).
+ * value.
  */
+
+import type { AcctInputErrorCode } from "@sungwon0162/cf-engine";
 
 /** Exactly "on" turns the evaluation on; anything else, unset included, is off. */
 export function resolveDepositAccountsEnabled(): boolean {
@@ -40,39 +41,41 @@ export function isSupportedResidenceState(state: string): boolean {
 
 // ---- engine refusals ----------------------------------------------------------
 
-/** Messages the evaluator refuses its input with that carry no value. */
-const ACCT_ERROR_EXACT: ReadonlyArray<string> = [
-  "schemaVersion",
-  "residence.state",
-  "catalog",
-  "productId",
-  "productId duplicate",
-  "cf",
-];
+/**
+ * The codes the evaluator refuses its input with: the package's closed list of
+ * AcctInputError codes, held here so that only a value of this list is ever
+ * logged. AcctErrorCodesMatchPackage fails to compile when the package adds or
+ * removes a code.
+ */
+export const ACCT_INPUT_ERROR_CODES = ["invalid_shape", "duplicate_id", "cf_input_invalid"] as const;
 
-/** The evaluator's own prefix for a refusal of the cash-flow input, by where it was found. */
-const ACCT_CF_PREFIXES: ReadonlyArray<[prefix: string, code: string]> = [
-  ["cf §1.3: ", "cf_"],
-  ["cf: ", "cf_analysis_"],
-];
+type SameUnion<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type Holds<T extends true> = T;
 
 /**
- * A fixed code for an evaluator refusal, safe to log: one of its own fixed
- * messages with every run of other characters made an underscore, or, for a
- * refusal of the cash-flow input, a prefix and the code `cfCodeOf` gives the
- * rest of the message (the adapter's engineInputErrorCode, which keeps only
- * the fixed part of a message). Anything else is "unknown". The message itself
- * is never returned.
+ * Compile-time only: the codes ACCT_INPUT_ERROR_CODES lists are exactly the
+ * package's AcctInputErrorCode, both ways.
  */
-export function acctInputErrorCode(
-  message: unknown,
-  cfCodeOf: (message: unknown) => string
-): string {
-  if (typeof message !== "string") return "unknown";
-  if (ACCT_ERROR_EXACT.indexOf(message) >= 0) return message.replace(/[^A-Za-z0-9]+/g, "_");
-  for (let i = 0; i < ACCT_CF_PREFIXES.length; i++) {
-    const [prefix, code] = ACCT_CF_PREFIXES[i];
-    if (message.indexOf(prefix) === 0) return code + cfCodeOf(message.slice(prefix.length));
+export type AcctErrorCodesMatchPackage = Holds<
+  SameUnion<(typeof ACCT_INPUT_ERROR_CODES)[number], AcctInputErrorCode>
+>;
+
+/**
+ * The refusal code of a thrown evaluator error, safe to log: its `code` when
+ * that is one of ACCT_INPUT_ERROR_CODES, else "unknown". The code is read
+ * once, and a code that cannot be read is "unknown". The message is never
+ * read.
+ */
+export function acctInputErrorCode(error: unknown): string {
+  if (error === null || typeof error !== "object") return "unknown";
+  let code: unknown;
+  try {
+    code = (error as { code?: unknown }).code;
+  } catch {
+    return "unknown";
+  }
+  for (let i = 0; i < ACCT_INPUT_ERROR_CODES.length; i++) {
+    if (code === ACCT_INPUT_ERROR_CODES[i]) return ACCT_INPUT_ERROR_CODES[i];
   }
   return "unknown";
 }

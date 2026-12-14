@@ -499,10 +499,10 @@ describe("POST /api/finance/deposit-accounts", () => {
 
   it("T11 answers an engine refusal with 500 and logs a fixed code, never the message", async () => {
     const cases: Array<[string, string]> = [
-      [`cf §1.3: date 2026-13-45-${SENTINEL}`, "code=cf_date"],
-      ["residence.state", "code=residence_state"],
-      ["productId duplicate", "code=productId_duplicate"],
-      [`something new ${SENTINEL}`, "code=unknown"],
+      [`cf §1.3: date 2026-13-45-${SENTINEL}`, "code=cf_input_invalid"],
+      ["residence.state", "code=invalid_shape"],
+      ["productId duplicate", "code=duplicate_id"],
+      [`something new ${SENTINEL}`, "code=invalid_shape"],
     ];
     for (const [message, logged] of cases) {
       for (const spy of spies) spy.mockClear();
@@ -877,7 +877,7 @@ describe("POST /api/finance/deposit-accounts, the result line", () => {
       },
       status: 500,
       method: "error",
-      line: "[deposit-accounts] outcome=engine_input_error code=residence_state",
+      line: "[deposit-accounts] outcome=engine_input_error code=invalid_shape",
     },
     {
       name: "engine threw",

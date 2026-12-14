@@ -936,20 +936,21 @@ describe("POST /api/finance/summary — the engine refuses or answers oddly", ()
       code: "ENGINE_INPUT_REJECTED",
     });
     const lines = errorLines();
-    expect(lines).toEqual(["[finance-summary] engine_input_error code=date"]);
+    expect(lines).toEqual(["[finance-summary] engine_input_error code=invalid_date"]);
     expect(res.text).not.toContain("2026-99-99");
   });
 
-  it("a refusal naming a field keeps the field name, never a value", async () => {
+  it("a refusal naming a field is logged under the engine's code, without the field name", async () => {
     state.engineRefuses = "missing balanceAsOf";
     await post();
-    expect(errorLines()).toEqual(["[finance-summary] engine_input_error code=missing_balanceAsOf"]);
+    expect(errorLines()).toEqual(["[finance-summary] engine_input_error code=invalid_shape"]);
   });
 
-  it("a refusal message outside the known list is logged as unknown", async () => {
+  it("a refusal message carrying values is logged under the engine's code only", async () => {
     state.engineRefuses = "acct 12345 owes 678.90";
-    await post();
-    expect(errorLines()).toEqual(["[finance-summary] engine_input_error code=unknown"]);
+    const res = await post();
+    expect(errorLines()).toEqual(["[finance-summary] engine_input_error code=invalid_shape"]);
+    expect(errorLines().join("\n") + res.text).not.toContain("12345");
   });
 
   it("an answer without a field the screens read is a fixed 500, not a partial summary", async () => {
