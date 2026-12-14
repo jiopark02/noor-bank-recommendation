@@ -3,9 +3,10 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { analyzeCashFlow, ENGINE_VERSION } from "@sungwon0162/cf-engine";
 import {
+  ENGINE_INPUT_ERROR_CODES,
   EngineContractBreach,
   bankWindow,
-  engineInputErrorCode,
+  engineInputErrorCodeOf,
   engineProfileOf,
   readBankData,
   runCashFlowEngine,
@@ -34,6 +35,8 @@ import {
   type BankView,
   type FieldSpec,
 } from "../bankSummaryView";
+import { ACCT_INPUT_ERROR_CODES } from "../depositAccounts";
+import { logSafeCode } from "../householdInvite";
 
 /**
  * Adapter -> engine package -> response summary, executed with the real
@@ -614,10 +617,11 @@ describe("adapter -> engine package -> summary", () => {
     });
   });
 
-  // "refused profile". Red if: the two messages the engine refuses a floor
-  // with are logged as "unknown" instead of their own fixed codes.
-  it("a floor the engine refuses becomes a fixed code", async () => {
+  // "refused profile". Red if: the adapter builds the refusal's code from
+  // anything but the engine error's own code (its message, say).
+  it("a floor the engine refuses carries the engine's own refusal code", async () => {
     const read = await readWith(computedBank());
+    const input = toPackageInput(read, DATES);
     const refused = (profile: Record<string, unknown>): unknown => {
       try {
         runCashFlowEngine(read, DATES, profile as never);
@@ -626,21 +630,82 @@ describe("adapter -> engine package -> summary", () => {
       }
       return null;
     };
-    const negative = refused({ cushionFloorCents: { value: -1, source: "user", asOf: null } });
-    expect(negative).toBeInstanceOf(EngineContractBreach);
-    expect((negative as EngineContractBreach).code).toBe("cushionFloorCents_value");
-    const future = refused({ cushionFloorCents: { value: 30000, source: "user", asOf: "2026-11-12" } });
-    expect(future).toBeInstanceOf(EngineContractBreach);
-    expect((future as EngineContractBreach).code).toBe("cushionFloorCents_asOf");
-    // A key present with no value is refused too, which is why an unset floor
-    // is given as no key at all.
-    const unset = refused({ cushionFloorCents: undefined });
-    expect(unset).toBeInstanceOf(EngineContractBreach);
-    expect((unset as EngineContractBreach).code).toBe("type_cushionFloorCents");
+    const engineCode = (profile: Record<string, unknown>): unknown => {
+      try {
+        analyzeCashFlow(input, profile as never);
+      } catch (error: unknown) {
+        return (error as { code?: unknown }).code;
+      }
+      return null;
+    };
+    // Each profile breaks one condition only: a negative floor, a floor dated
+    // after today, and a key present with no value (which is why an unset
+    // floor is given as no key at all).
+    const profiles: Array<[string, Record<string, unknown>]> = [
+      ["negative", { cushionFloorCents: { value: -1, source: "user", asOf: null } }],
+      ["future", { cushionFloorCents: { value: 30000, source: "user", asOf: "2026-11-12" } }],
+      ["unset", { cushionFloorCents: undefined }],
+    ];
+    for (const [name, profile] of profiles) {
+      const breach = refused(profile);
+      expect(breach, name).toBeInstanceOf(EngineContractBreach);
+      const expected = engineCode(profile);
+      expect(ENGINE_INPUT_ERROR_CODES as ReadonlyArray<unknown>, name).toContain(expected);
+      expect((breach as EngineContractBreach).code, name).toBe(expected);
+      expect((breach as EngineContractBreach).code, name).not.toBe("unknown");
+    }
+  });
+});
 
-    expect(engineInputErrorCode("cushionFloorCents value")).toBe("cushionFloorCents_value");
-    expect(engineInputErrorCode("cushionFloorCents asOf")).toBe("cushionFloorCents_asOf");
-    expect(engineInputErrorCode("cushionFloorCents value 12")).toBe("unknown");
+/*
+ * The code an engine refusal is logged under comes from the error's code
+ * field, and only a value of the application's closed list gets through.
+ *
+ * Mutations that turn this block red:
+ *   - the code built from the message instead of the code field  -> "its own code"
+ *   - any string code let through without the list check         -> "anything else"
+ *   - a list value that logSafeCode would change                 -> "unchanged"
+ */
+describe("engine refusal codes", () => {
+  const SENTINEL = "SENTINEL-acct-4417-balance-1234.56";
+
+  it("an error is logged under its own code, whatever its message says", () => {
+    for (const code of ENGINE_INPUT_ERROR_CODES) {
+      // "date" is a message the engine refuses with; it is not read.
+      expect(engineInputErrorCodeOf({ code, message: "date" })).toBe(code);
+    }
+    expect(engineInputErrorCodeOf({ code: "invalid_card_statements", message: "date" })).toBe(
+      "invalid_card_statements"
+    );
+  });
+
+  it("anything else is unknown", () => {
+    const throwing = {
+      get code(): unknown {
+        throw new Error(SENTINEL);
+      },
+    };
+    const others: unknown[] = [
+      { code: "x " + SENTINEL },
+      { code: 7 },
+      { code: "INVALID_SHAPE" },
+      { code: "cf_input_invalid" },
+      { message: "invalid_shape" },
+      {},
+      throwing,
+      null,
+      undefined,
+      "invalid_shape",
+    ];
+    for (const value of others) {
+      expect(engineInputErrorCodeOf(value)).toBe("unknown");
+    }
+  });
+
+  it("every code of both lists passes logSafeCode unchanged", () => {
+    for (const code of [...ENGINE_INPUT_ERROR_CODES, ...ACCT_INPUT_ERROR_CODES]) {
+      expect(logSafeCode(code)).toBe(code);
+    }
   });
 });
 

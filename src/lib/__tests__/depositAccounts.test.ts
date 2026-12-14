@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { evaluateAccounts } from "@sungwon0162/cf-engine";
 import {
+  ACCT_INPUT_ERROR_CODES,
   AcctOutputUnexpected,
   RESIDENCE_STATE_PATTERN,
   SUPPORTED_RESIDENCE_STATES,
@@ -12,7 +13,6 @@ import {
   pickDepositAccountsAnswer,
   resolveDepositAccountsEnabled,
 } from "../depositAccounts";
-import { engineInputErrorCode } from "../plaidEngineAdapter";
 
 /**
  * The deposit account evaluation's pure decisions, executed.
@@ -113,17 +113,18 @@ describe("the states the evaluation serves", () => {
 });
 
 describe("engine refusal codes", () => {
-  it("T11 keeps the fixed part of a refusal and never the message", () => {
-    expect(acctInputErrorCode("residence.state", engineInputErrorCode)).toBe("residence_state");
-    expect(acctInputErrorCode("productId duplicate", engineInputErrorCode)).toBe("productId_duplicate");
-    expect(acctInputErrorCode("productId", engineInputErrorCode)).toBe("productId");
-    expect(acctInputErrorCode("schemaVersion", engineInputErrorCode)).toBe("schemaVersion");
-    expect(acctInputErrorCode("cf §1.3: schemaVersion", engineInputErrorCode)).toBe("cf_schemaVersion");
-    expect(acctInputErrorCode("cf §1.3: date 2026-02-30", engineInputErrorCode)).toBe("cf_date");
-    expect(acctInputErrorCode("cf: date 2026-02-30", engineInputErrorCode)).toBe("cf_analysis_date");
-    expect(acctInputErrorCode("cf §1.3: something else 123", engineInputErrorCode)).toBe("cf_unknown");
-    expect(acctInputErrorCode("residence.state CA", engineInputErrorCode)).toBe("unknown");
-    expect(acctInputErrorCode(undefined, engineInputErrorCode)).toBe("unknown");
+  it("T11 keeps the error's own code from the closed list and never reads the message", () => {
+    for (const code of ACCT_INPUT_ERROR_CODES) {
+      expect(acctInputErrorCode({ code, message: "residence.state" })).toBe(code);
+    }
+    // A message alone, even one the evaluator refuses with, is not a code.
+    expect(acctInputErrorCode({ message: "cf §1.3: date 2026-02-30" })).toBe("unknown");
+    expect(acctInputErrorCode({ code: "invalid_date" })).toBe("unknown");
+    expect(acctInputErrorCode({ code: "residence.state CA" })).toBe("unknown");
+    expect(acctInputErrorCode({ code: 3 })).toBe("unknown");
+    expect(acctInputErrorCode("invalid_shape")).toBe("unknown");
+    expect(acctInputErrorCode(null)).toBe("unknown");
+    expect(acctInputErrorCode(undefined)).toBe("unknown");
   });
 });
 

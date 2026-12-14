@@ -936,20 +936,21 @@ describe("POST /api/finance/summary — the engine refuses or answers oddly", ()
       code: "ENGINE_INPUT_REJECTED",
     });
     const lines = errorLines();
-    expect(lines).toEqual(["[finance-summary] engine_input_error code=date"]);
+    expect(lines).toEqual(["[finance-summary] engine_input_error code=invalid_date"]);
     expect(res.text).not.toContain("2026-99-99");
   });
 
-  it("a refusal naming a field keeps the field name, never a value", async () => {
+  it("a refusal naming a field is logged under the engine's code, without the field name", async () => {
     state.engineRefuses = "missing balanceAsOf";
     await post();
-    expect(errorLines()).toEqual(["[finance-summary] engine_input_error code=missing_balanceAsOf"]);
+    expect(errorLines()).toEqual(["[finance-summary] engine_input_error code=invalid_shape"]);
   });
 
-  it("a refusal message outside the known list is logged as unknown", async () => {
+  it("a refusal message carrying values is logged under the engine's code only", async () => {
     state.engineRefuses = "acct 12345 owes 678.90";
-    await post();
-    expect(errorLines()).toEqual(["[finance-summary] engine_input_error code=unknown"]);
+    const res = await post();
+    expect(errorLines()).toEqual(["[finance-summary] engine_input_error code=invalid_shape"]);
+    expect(errorLines().join("\n") + res.text).not.toContain("12345");
   });
 
   it("an answer without a field the screens read is a fixed 500, not a partial summary", async () => {
@@ -958,6 +959,66 @@ describe("POST /api/finance/summary — the engine refuses or answers oddly", ()
     expect(res.status).toBe(500);
     expect(res.json.code).toBe("ENGINE_OUTPUT_UNEXPECTED");
     expect(errorLines()).toEqual(["[finance-summary] engine_output_unexpected"]);
+  });
+});
+
+/*
+ * Any other error reaching the route's last catch: only the error's name is
+ * logged, and the answer is still the one handlePlaidError gives.
+ *
+ * Mutations that turn this block red:
+ *   - the error object (or its message) written to the log    -> "logs only the name"
+ *   - the name logged as it is, whatever its shape            -> "a name outside the logged shape"
+ */
+describe("POST /api/finance/summary — any other error", () => {
+  const SENTINEL = "SENTINEL-acct-4417-balance-1234.56";
+
+  beforeEach(() => {
+    (console.error as unknown as { mockClear: () => void }).mockClear();
+  });
+
+  function errorCalls(): unknown[][] {
+    return (console.error as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+  }
+
+  /** A connection row whose status cannot be read: reading it throws `thrown()`. */
+  function throwingRow(thrown: () => unknown): Record<string, unknown> {
+    return {
+      ...conn(1),
+      get status(): unknown {
+        throw thrown();
+      },
+    };
+  }
+
+  it("logs only the name, never the error object or its message, and answers as before", async () => {
+    state.connections = [throwingRow(() => new RangeError("x " + SENTINEL))];
+    const res = await post();
+    const calls = errorCalls();
+    const lines = calls.map((c) => c.map(String).join(" "));
+    expect(lines).toContain("[finance-summary] unexpected error=RangeError");
+    for (const call of calls) {
+      for (const arg of call) {
+        expect(arg instanceof Error).toBe(false);
+        expect(typeof arg === "object" && arg !== null).toBe(false);
+      }
+    }
+    expect(lines.join("\n")).not.toContain(SENTINEL);
+    expect(res.text).not.toContain(SENTINEL);
+    // The answer is handlePlaidError's for the same error.
+    const { handlePlaidError } = await import("@/lib/plaidApiUtils");
+    const expected = handlePlaidError(new RangeError("x " + SENTINEL));
+    expect(res.status).toBe(expected.status);
+    expect(res.json).toEqual(await expected.json());
+  });
+
+  it("a name outside the logged shape is logged as other", async () => {
+    state.connections = [throwingRow(() => ({ name: "bad name 123", message: SENTINEL }))];
+    await post();
+    const lines = errorCalls().map((c) => c.map(String).join(" "));
+    expect(lines).toContain("[finance-summary] unexpected error=other");
+    expect(lines.join("\n")).not.toContain("bad name 123");
+    expect(lines.join("\n")).not.toContain(SENTINEL);
   });
 });
 

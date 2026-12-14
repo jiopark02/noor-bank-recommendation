@@ -74,6 +74,7 @@ import {
   type CardInterest,
   type CfInput,
   type CfResult,
+  type EngineInputErrorCode,
   type ReasonCode,
   type UserProfile,
 } from "@sungwon0162/cf-engine";
@@ -1946,63 +1947,41 @@ export function toPackageInput(
   return input;
 }
 
-// Messages the engine refuses an input with, as fixed codes. Some messages
-// end with the offending value; only the fixed part is ever kept.
-const ENGINE_ERROR_EXACT: ReadonlyArray<string> = [
-  "input",
-  "schemaVersion",
-  "date",
-  "datetime",
-  "tz",
-  "currency",
-  "windows",
-  "readWindow.end != today",
-  "dup account",
-  "invalidTransactions",
-  "legacyCategory",
-  "dup txn",
-  "pendingMove",
-  "pendingMove amount",
-  "pendingMove approvedAt",
-  "ownTransferTransactionIds",
-  "transactionIds",
-  "dup stream",
-  "profile",
-  "cushionFloorCents value",
-  "cushionFloorCents asOf",
-  "dup override",
-  "both targets",
-  "targetCents",
-  "targetMonths",
-  "planned",
-  "planned createdAt",
-  "output integer out of safe range",
-];
-const ENGINE_ERROR_WITH_VALUE: ReadonlyArray<string> = ["date range ", "datetime ", "date "];
-const ENGINE_ERROR_WITH_KEY: ReadonlyArray<string> = ["missing ", "type "];
-const FIELD_NAME = /^[A-Za-z]{1,40}$/;
-
-function codeOf(text: string): string {
-  return text.trim().replace(/[^A-Za-z0-9]+/g, "_");
-}
+/**
+ * The codes the engine refuses an input with: the package's closed list of
+ * EngineInputError codes, held here so that only a value of this list is
+ * ever logged. EngineErrorCodesMatchPackage fails to compile when the package
+ * adds or removes a code.
+ */
+export const ENGINE_INPUT_ERROR_CODES = [
+  "invalid_shape",
+  "invalid_date",
+  "duplicate_id",
+  "invalid_read_range",
+  "invalid_profile",
+  "output_out_of_range",
+  "invalid_pending_moves",
+  "invalid_transaction_counts",
+  "invalid_own_transfer_ids",
+  "invalid_advice",
+  "invalid_card_statements",
+] as const;
 
 /**
- * A fixed code for an EngineInputError message, safe to log: one of the
- * engine's own fixed messages, the fixed part of a message that ends with a
- * value, or "missing_<field>" / "type_<field>" for a field name. Anything
- * else is "unknown". The message itself is never returned.
+ * The refusal code of a thrown engine error, safe to log: its `code` when that
+ * is one of ENGINE_INPUT_ERROR_CODES, else "unknown". The code is read once,
+ * and a code that cannot be read is "unknown". The message is never read.
  */
-export function engineInputErrorCode(message: unknown): string {
-  if (typeof message !== "string") return "unknown";
-  if (ENGINE_ERROR_EXACT.indexOf(message) >= 0) return codeOf(message);
-  for (let i = 0; i < ENGINE_ERROR_WITH_KEY.length; i++) {
-    const prefix = ENGINE_ERROR_WITH_KEY[i];
-    if (message.indexOf(prefix) === 0 && FIELD_NAME.test(message.slice(prefix.length))) {
-      return codeOf(prefix) + "_" + message.slice(prefix.length);
-    }
+export function engineInputErrorCodeOf(error: unknown): string {
+  if (error === null || typeof error !== "object") return "unknown";
+  let code: unknown;
+  try {
+    code = (error as { code?: unknown }).code;
+  } catch {
+    return "unknown";
   }
-  for (let i = 0; i < ENGINE_ERROR_WITH_VALUE.length; i++) {
-    if (message.indexOf(ENGINE_ERROR_WITH_VALUE[i]) === 0) return codeOf(ENGINE_ERROR_WITH_VALUE[i]);
+  for (let i = 0; i < ENGINE_INPUT_ERROR_CODES.length; i++) {
+    if (code === ENGINE_INPUT_ERROR_CODES[i]) return ENGINE_INPUT_ERROR_CODES[i];
   }
   return "unknown";
 }
@@ -2070,6 +2049,43 @@ export type EngineAdviceSatisfiesNextAction = Holds<
 export type EngineResultIsNotAny = Holds<IsAny<CfResult> extends true ? false : true>;
 
 /**
+ * True when A and B are the same union, both ways. False when either side is
+ * `any`: `any` is assignable both ways to every type, so without that case a
+ * package type that degrades to `any` would pass every check built on this.
+ */
+type SameUnion<A, B> =
+  IsAny<A> extends true
+    ? false
+    : IsAny<B> extends true
+      ? false
+      : [A] extends [B]
+        ? [B] extends [A]
+          ? true
+          : false
+        : false;
+
+/** Compile-time only: SameUnion refuses `any` on either side and accepts equal unions. */
+export type SameUnionRefusesAny = Holds<
+  [SameUnion<"a", any>, SameUnion<any, "a">, SameUnion<any, any>, SameUnion<"a", "a">] extends [
+    false,
+    false,
+    false,
+    true,
+  ]
+    ? true
+    : false
+>;
+
+/**
+ * Compile-time only: the codes ENGINE_INPUT_ERROR_CODES lists are exactly the
+ * package's EngineInputErrorCode, both ways. A code the package adds or
+ * removes fails here, and so does either side being `any`.
+ */
+export type EngineErrorCodesMatchPackage = Holds<
+  SameUnion<(typeof ENGINE_INPUT_ERROR_CODES)[number], EngineInputErrorCode>
+>;
+
+/**
  * Compile-time only: no part of the result fields the insights are read from
  * is `any`, at any depth. The insights are read from the answer as unknown
  * and checked at run time either way; this keeps the declared shapes they are
@@ -2101,7 +2117,7 @@ function callEngine(input: CfInput, profile: UserProfile): unknown {
     return answer;
   } catch (error: unknown) {
     if (error instanceof EngineInputError) {
-      throw new EngineContractBreach(engineInputErrorCode(error.message));
+      throw new EngineContractBreach(engineInputErrorCodeOf(error));
     }
     throw error;
   }

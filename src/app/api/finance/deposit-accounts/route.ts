@@ -16,7 +16,6 @@ import { logSafeCode } from "@/lib/householdInvite";
 import {
   READ_WINDOW_DAYS,
   bankWindow,
-  engineInputErrorCode,
   everyConnectionRead,
   liveAdapterDeps,
   loggedErrorName,
@@ -228,7 +227,7 @@ async function evaluateFor(userId: string, timeZone: unknown): Promise<NextRespo
       log(
         "error",
         "engine_input_error",
-        ` code=${logSafeCode(acctInputErrorCode(error.message, engineInputErrorCode))}`
+        ` code=${logSafeCode(acctInputErrorCode(error))}`
       );
       return failed(500, "ACCT_INPUT_REJECTED");
     }
