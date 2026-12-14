@@ -2048,12 +2048,38 @@ export type EngineAdviceSatisfiesNextAction = Holds<
  */
 export type EngineResultIsNotAny = Holds<IsAny<CfResult> extends true ? false : true>;
 
-type SameUnion<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+/**
+ * True when A and B are the same union, both ways. False when either side is
+ * `any`: `any` is assignable both ways to every type, so without that case a
+ * package type that degrades to `any` would pass every check built on this.
+ */
+type SameUnion<A, B> =
+  IsAny<A> extends true
+    ? false
+    : IsAny<B> extends true
+      ? false
+      : [A] extends [B]
+        ? [B] extends [A]
+          ? true
+          : false
+        : false;
+
+/** Compile-time only: SameUnion refuses `any` on either side and accepts equal unions. */
+export type SameUnionRefusesAny = Holds<
+  [SameUnion<"a", any>, SameUnion<any, "a">, SameUnion<any, any>, SameUnion<"a", "a">] extends [
+    false,
+    false,
+    false,
+    true,
+  ]
+    ? true
+    : false
+>;
 
 /**
  * Compile-time only: the codes ENGINE_INPUT_ERROR_CODES lists are exactly the
  * package's EngineInputErrorCode, both ways. A code the package adds or
- * removes fails here.
+ * removes fails here, and so does either side being `any`.
  */
 export type EngineErrorCodesMatchPackage = Holds<
   SameUnion<(typeof ENGINE_INPUT_ERROR_CODES)[number], EngineInputErrorCode>

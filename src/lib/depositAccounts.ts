@@ -49,12 +49,40 @@ export function isSupportedResidenceState(state: string): boolean {
  */
 export const ACCT_INPUT_ERROR_CODES = ["invalid_shape", "duplicate_id", "cf_input_invalid"] as const;
 
-type SameUnion<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type IsAny<T> = 0 extends 1 & T ? true : false;
+
+/**
+ * True when A and B are the same union, both ways. False when either side is
+ * `any`: `any` is assignable both ways to every type, so without that case a
+ * package type that degrades to `any` would pass every check built on this.
+ */
+type SameUnion<A, B> =
+  IsAny<A> extends true
+    ? false
+    : IsAny<B> extends true
+      ? false
+      : [A] extends [B]
+        ? [B] extends [A]
+          ? true
+          : false
+        : false;
 type Holds<T extends true> = T;
+
+/** Compile-time only: SameUnion refuses `any` on either side and accepts equal unions. */
+export type SameUnionRefusesAny = Holds<
+  [SameUnion<"a", any>, SameUnion<any, "a">, SameUnion<any, any>, SameUnion<"a", "a">] extends [
+    false,
+    false,
+    false,
+    true,
+  ]
+    ? true
+    : false
+>;
 
 /**
  * Compile-time only: the codes ACCT_INPUT_ERROR_CODES lists are exactly the
- * package's AcctInputErrorCode, both ways.
+ * package's AcctInputErrorCode, both ways. Either side being `any` fails here.
  */
 export type AcctErrorCodesMatchPackage = Holds<
   SameUnion<(typeof ACCT_INPUT_ERROR_CODES)[number], AcctInputErrorCode>
