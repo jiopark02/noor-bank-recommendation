@@ -21,6 +21,7 @@ import {
   displayTransactions,
   engineProfileOf,
   liveAdapterDeps,
+  loggedErrorName,
   readBankData,
   resolveToday,
   runCashFlowEngineWithInsights,
@@ -207,7 +208,9 @@ export async function POST(request: NextRequest) {
         { status: 500 }
       );
     }
-    console.error("Error building finance summary:", error);
+    // Only the error's name: its message and stack can carry what a bank or
+    // the database sent. A Plaid error's code is logged by handlePlaidError.
+    console.error(`[finance-summary] unexpected error=${loggedErrorName(error)}`);
     return handlePlaidError(error);
   }
 }

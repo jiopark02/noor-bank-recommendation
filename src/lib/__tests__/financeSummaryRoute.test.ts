@@ -962,6 +962,66 @@ describe("POST /api/finance/summary — the engine refuses or answers oddly", ()
 });
 
 /*
+ * Any other error reaching the route's last catch: only the error's name is
+ * logged, and the answer is still the one handlePlaidError gives.
+ *
+ * Mutations that turn this block red:
+ *   - the error object (or its message) written to the log    -> "logs only the name"
+ *   - the name logged as it is, whatever its shape            -> "a name outside the logged shape"
+ */
+describe("POST /api/finance/summary — any other error", () => {
+  const SENTINEL = "SENTINEL-acct-4417-balance-1234.56";
+
+  beforeEach(() => {
+    (console.error as unknown as { mockClear: () => void }).mockClear();
+  });
+
+  function errorCalls(): unknown[][] {
+    return (console.error as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+  }
+
+  /** A connection row whose status cannot be read: reading it throws `thrown()`. */
+  function throwingRow(thrown: () => unknown): Record<string, unknown> {
+    return {
+      ...conn(1),
+      get status(): unknown {
+        throw thrown();
+      },
+    };
+  }
+
+  it("logs only the name, never the error object or its message, and answers as before", async () => {
+    state.connections = [throwingRow(() => new RangeError("x " + SENTINEL))];
+    const res = await post();
+    const calls = errorCalls();
+    const lines = calls.map((c) => c.map(String).join(" "));
+    expect(lines).toContain("[finance-summary] unexpected error=RangeError");
+    for (const call of calls) {
+      for (const arg of call) {
+        expect(arg instanceof Error).toBe(false);
+        expect(typeof arg === "object" && arg !== null).toBe(false);
+      }
+    }
+    expect(lines.join("\n")).not.toContain(SENTINEL);
+    expect(res.text).not.toContain(SENTINEL);
+    // The answer is handlePlaidError's for the same error.
+    const { handlePlaidError } = await import("@/lib/plaidApiUtils");
+    const expected = handlePlaidError(new RangeError("x " + SENTINEL));
+    expect(res.status).toBe(expected.status);
+    expect(res.json).toEqual(await expected.json());
+  });
+
+  it("a name outside the logged shape is logged as other", async () => {
+    state.connections = [throwingRow(() => ({ name: "bad name 123", message: SENTINEL }))];
+    await post();
+    const lines = errorCalls().map((c) => c.map(String).join(" "));
+    expect(lines).toContain("[finance-summary] unexpected error=other");
+    expect(lines.join("\n")).not.toContain("bad name 123");
+    expect(lines.join("\n")).not.toContain(SENTINEL);
+  });
+});
+
+/*
  * The safety floor the user stored: read once for the verified user, handed
  * to the engine as the user's own, and never replaced by the engine's default
  * when it could not be read.
