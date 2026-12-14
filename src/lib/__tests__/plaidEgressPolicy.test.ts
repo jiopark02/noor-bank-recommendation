@@ -20,13 +20,85 @@ describe("evaluatePlaidEgressDecision — off closes every channel", () => {
     expect(decision.allowed).toBe(false);
   });
 
-  it("covers the four known channels", () => {
+  it("covers the known channels", () => {
     expect([...PLAID_EGRESS_CHANNELS].sort()).toEqual([
       "balance_keyword",
       "capability_scaffold",
+      "financial_aggregates",
       "financial_analysis_keyword",
       "household_shared",
     ]);
+  });
+});
+
+// The engine's figures reach the prompt only when every condition holds; each
+// condition alone, taken away, closes the channel, and the reason names the
+// first one that failed.
+//
+// Mutations and the test each one turns red:
+//   the "off" check removed from this channel        -> "denies under off"
+//   the switch not checked                            -> "aggregates_switch_off"
+//   the switch checked after the keyword              -> "names the switch first"
+//   the keyword not checked                           -> "keyword_not_matched"
+describe("evaluatePlaidEgressDecision — financial_aggregates", () => {
+  const ALL = {
+    channel: "financial_aggregates" as const,
+    plaidStateMode: "connection" as const,
+    aggregatesEnabled: true,
+    wantsFinancialAnalysis: true,
+  };
+
+  it.each(["connection", "balances"] as const)(
+    "allows a financial turn with the switch on, under %s",
+    (plaidStateMode) => {
+      expect(evaluatePlaidEgressDecision({ ...ALL, plaidStateMode })).toEqual({
+        channel: "financial_aggregates",
+        allowed: true,
+        reason: "financial_turn_mode_not_off",
+      });
+    }
+  );
+
+  it("denies under off, whatever else holds", () => {
+    expect(evaluatePlaidEgressDecision({ ...ALL, plaidStateMode: "off" })).toEqual({
+      channel: "financial_aggregates",
+      allowed: false,
+      reason: "mode_off",
+    });
+  });
+
+  it.each([
+    ["aggregates_switch_off", { aggregatesEnabled: false }],
+    ["aggregates_switch_off", { aggregatesEnabled: undefined }],
+    ["keyword_not_matched", { wantsFinancialAnalysis: false }],
+    ["keyword_not_matched", { wantsFinancialAnalysis: undefined }],
+  ] as const)("denies with %s when that condition fails", (reason, change) => {
+    expect(evaluatePlaidEgressDecision({ ...ALL, ...change })).toEqual({
+      channel: "financial_aggregates",
+      allowed: false,
+      reason,
+    });
+  });
+
+  it("names the switch first when the switch is off and the keyword did not match", () => {
+    expect(
+      evaluatePlaidEgressDecision({
+        ...ALL,
+        aggregatesEnabled: false,
+        wantsFinancialAnalysis: false,
+      }).reason
+    ).toBe("aggregates_switch_off");
+  });
+
+  it("names off first when the switch is off too", () => {
+    expect(
+      evaluatePlaidEgressDecision({
+        ...ALL,
+        plaidStateMode: "off",
+        aggregatesEnabled: false,
+        wantsFinancialAnalysis: false,
+      }).reason
+    ).toBe("mode_off");
   });
 });
 

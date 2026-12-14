@@ -303,6 +303,12 @@ export default function LoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: email.trim().toLowerCase() }),
       });
+      // Too many requests from this network: its own fixed notice. Every
+      // other failure keeps the general one.
+      if (res.status === 429) {
+        setResendNotice(AUTH_COPY.RESEND_RATE_LIMITED);
+        return;
+      }
       setResendNotice(res.ok ? AUTH_COPY.RESEND_SENT : AUTH_COPY.RESEND_FAILED);
     } catch {
       setResendNotice(AUTH_COPY.RESEND_FAILED);
@@ -317,19 +323,17 @@ export default function LoginPage() {
     <div className="min-h-screen bg-white flex flex-col">
       <main className="flex-1 flex flex-col items-center justify-center px-8 pb-12">
         <div className="max-w-sm w-full">
-          {/* Logo */}
+          {/* Logo: a heading only, not a link */}
           <div className="text-center mb-12">
-            <Link href="/waitlist">
-              <h1
-                className="text-2xl tracking-[0.35em] font-semibold hover:opacity-60 transition-opacity"
-                style={{
-                  fontFamily:
-                    "'SF Pro Display', 'Helvetica Neue', Inter, sans-serif",
-                }}
-              >
-                NOOR
-              </h1>
-            </Link>
+            <h1
+              className="text-2xl tracking-[0.35em] font-semibold"
+              style={{
+                fontFamily:
+                  "'SF Pro Display', 'Helvetica Neue', Inter, sans-serif",
+              }}
+            >
+              NOOR
+            </h1>
           </div>
 
           {/* Header */}

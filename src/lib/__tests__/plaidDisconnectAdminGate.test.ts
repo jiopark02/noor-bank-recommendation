@@ -1,133 +1,139 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { NextRequest } from "next/server";
 
 /**
  * /api/plaid/disconnect refuses before it reads anything when the service-role
  * key is missing.
  *
- * WHAT THE GATE IS FOR
- * createServerClient() now throws on a missing service-role key. Without this
- * gate that throw lands inside authenticate(), which catches it and reports "no
- * user", so the route answers 401 and the fault reads as the caller's sign-in
- * problem rather than as our configuration. The gate names it instead.
+ * WHAT THE REFUSAL IS FOR
+ * A client built on the anon key attaches no user JWT, so `auth.uid()` is NULL.
+ * Under per-user policies on plaid_connections the row lookup would match zero
+ * rows, this route would read that as "already gone", and it would answer
+ * 200 { success: true } while the row and its live Plaid Item both survived:
+ * the user told their bank was removed when it was not. Verifying the token
+ * builds the server client, which cannot be built without the key, so the
+ * route is refused there, before the lookup, and answers by the cause: a 503
+ * that names our configuration, not a 401 that blames the caller's session.
  *
- * The gate was written against the behaviour that preceded that throw: the
- * client fell back to the anon key and attached no user JWT, so `auth.uid()` was
- * NULL. Every policy on plaid_connections was `(auth.uid())::text = user_id`
- * (live schema as observed 2026-09-25), so in that deployment the row lookup
- * matched zero rows, this route read that as "already gone", and answered
- * 200 { success: true } while the row and its live Plaid Item both survived.
- * The user was told their bank was removed when it was not. A later migration
- * drops those policies and revokes every anon/authenticated privilege on the
- * table; where it is applied, an anon-key client is refused outright rather
- * than shown zero rows.
+ * The route runs here with the real authenticateWithCause() and the real
+ * resolveRequestAuth(). Faked: the supabase module (the server client throws
+ * without the key, as the real constructor does), the Plaid configuration
+ * predicates, the row lookup and the revocation, each counting its calls, so
+ * "did not run" is observed.
  *
- * /api/account/delete has refused on exactly this condition since before the
- * revocation work (accountDeletion.ts, step 1a). This route did not, and the
- * asymmetry was invisible: both routes reach the same helpers, and the helpers
- * cannot tell which key they were built with.
- *
- * WHY THIS IS A SOURCE PROBE AND NOT AN EXECUTED TEST
- * The route cannot be executed offline. It authenticates first and nothing in
- * this suite fakes that boundary — plaidConnectionReadWiring.test.ts explains at
- * length why it declined to cut a seam through it, and accountDeletion.ts exists
- * because the same problem was solved there by moving the DECISION out of the
- * route instead. That option is not available here: this gate is a precondition
- * on the route's own first statements, not a decision with a seam around it.
- *
- * ⚠️ SO THIS FILE CANNOT OBSERVE A CALL THAT DID NOT HAPPEN. It proves the guard
- * is present and that it appears before the reads in source order. It does NOT
- * prove the lookup and the revocation are skipped at runtime — an early return
- * made unreachable by an edit above it would pass here. What closes that gap is
- * reading the route and the live verification, not this file.
- *
- * WHY A SEPARATE FILE FROM plaidConnectionLookupWiring.test.ts
- * That file's header declares three specific reverts it exists to catch, all
- * about a failed read not being an absent row. This is a fourth subject. Folding
- * it in would leave that header describing a file it no longer matches, which is
- * the failure mode CLAUDE.md's opening section exists to prevent.
+ * Mutations that turn this file red:
+ *   - the missing key answered 401, or with success          -> "refuses with a named 503"
+ *   - the lookup or the revocation run before verification   -> "refuses with a named 503" (counts), "verifies"
+ *   - the route reading the environment variable itself      -> "asks no environment variable"
  */
+
+const state = {
+  adminConfigured: true,
+  getUserCalls: 0,
+  lookupCalls: 0,
+  revokeCalls: 0,
+};
+
+vi.mock("@/lib/supabase", () => ({
+  createServerClient: () => {
+    if (!state.adminConfigured) {
+      throw new Error("SUPABASE_SERVICE_ROLE_KEY is required");
+    }
+    return {
+      auth: {
+        getUser: async () => {
+          state.getUserCalls++;
+          return { data: { user: { id: "user-1" } }, error: null };
+        },
+      },
+    };
+  },
+  createAdminClient: () => {
+    throw new Error("admin client must not be used in this test");
+  },
+  isSupabaseConfigured: () => true,
+  isSupabaseAdminConfigured: () => state.adminConfigured,
+}));
+
+vi.mock("@/lib/plaid", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plaid")>()),
+  isPlaidConfigured: () => true,
+}));
+
+vi.mock("@/lib/plaidTokenCrypto", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plaidTokenCrypto")>()),
+  isPlaidTokenCryptoConfigured: () => true,
+}));
+
+vi.mock("@/lib/plaidApiUtils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plaidApiUtils")>()),
+  getRevocableConnectionByItemId: async () => {
+    state.lookupCalls++;
+    return { ok: true, connection: null };
+  },
+}));
+
+vi.mock("@/lib/plaidRevocation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plaidRevocation")>()),
+  liveRevocationDeps: () => ({}),
+  revokeAndDeleteConnection: async () => {
+    state.revokeCalls++;
+    return { itemId: "item-1", ok: true };
+  },
+}));
+
+async function post(): Promise<{ status: number; json: any }> {
+  const { POST } = await import("../../app/api/plaid/disconnect/route");
+  const res = await POST(
+    new Request("https://noor.test/api/plaid/disconnect", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer test" },
+      body: JSON.stringify({ itemId: "item-1" }),
+    }) as unknown as NextRequest
+  );
+  return { status: res.status, json: await res.json() };
+}
 
 /** Resolved against this file, not the cwd, so the probe survives being run from anywhere. */
 function read(relativePath: string): string {
-  return readFileSync(
-    fileURLToPath(new URL(relativePath, import.meta.url)),
-    "utf8"
-  );
+  return readFileSync(fileURLToPath(new URL(relativePath, import.meta.url)), "utf8");
 }
 
 /**
- * The source with its comments removed, so an assertion can be about the CODE.
- *
- * Needed because the gate's own comment names the environment variable it exists
- * to talk about, and an assertion over the raw text could not tell that apart
- * from the code reading the variable directly.
- *
- * ⚠️ REGEX-LEVEL, WITH THE LIMITS THAT IMPLIES. It does not parse: a `//` or a
- * `/*` inside a string or template literal is treated as the start of a comment
- * and everything after it on that line is dropped. The `[^:]` guard keeps the
- * common case — a `https://` URL in a string — from being mangled, and nothing
- * more. If an assertion below ever fails inexplicably, check whether this
- * function ate a line it should not have before assuming a defect in the route.
+ * The source with its comments removed, so an assertion can be about the CODE:
+ * the route's comment names the environment variable on purpose. Regex-level:
+ * a `//` inside a string is treated as a comment start.
  */
 function withoutComments(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:])\/\/.*$/gm, "$1");
-}
-
-/**
- * The braced block that follows `anchor`, by brace matching from its `{`.
- *
- * Duplicated from plaidConnectionLookupWiring.test.ts rather than shared, for the
- * reason that file gives: a test file another test file imports from stops being
- * independently readable. Same known hole — a `}` inside a string, comment or
- * template literal ends the scan early and returns a TRUNCATED block, silently.
- */
-function blockAfter(source: string, anchor: RegExp, label: string): string {
-  const match = anchor.exec(source);
-  if (!match) {
-    throw new Error(
-      `${label}: anchor ${anchor} not found. Either the guard was removed (a ` +
-        `defect) or it was refactored and this probe needs re-pointing.`
-    );
-  }
-
-  const open = match.index + match[0].length - 1;
-  let depth = 0;
-  for (let i = open; i < source.length; i++) {
-    if (source[i] === "{") depth++;
-    else if (source[i] === "}") {
-      depth--;
-      if (depth === 0) return source.slice(open + 1, i);
-    }
-  }
-
-  throw new Error(`${label}: the block opened at the anchor never closes.`);
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 }
 
 const DISCONNECT_SOURCE = "../../app/api/plaid/disconnect/route.ts";
-const ADMIN_GATE_ANCHOR = /if\s*\(\s*!\s*isSupabaseAdminConfigured\(\)\s*\)\s*\{/;
 
-/** First index of `needle` in the source, or -1. Plain text, not a regex. */
-function indexOf(source: string, needle: string): number {
-  return source.indexOf(needle);
-}
+beforeEach(() => {
+  state.adminConfigured = true;
+  state.getUserCalls = 0;
+  state.lookupCalls = 0;
+  state.revokeCalls = 0;
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
 
 describe("/api/plaid/disconnect — the service-role key is a precondition", () => {
-  it("refuses with a named 503 and never with success", () => {
-    // MUTATION: deleting the guard fails all three assertions; answering
-    // { success: true } in its body fails the last two.
-    const body = blockAfter(
-      read(DISCONNECT_SOURCE),
-      ADMIN_GATE_ANCHOR,
-      "/api/plaid/disconnect !isSupabaseAdminConfigured()"
-    );
+  it("refuses with a named 503 and never with success, before anything is read", async () => {
+    state.adminConfigured = false;
 
-    expect(body).toContain("ADMIN_UNCONFIGURED");
-    expect(body).toMatch(/status:\s*503/);
-    expect(body).not.toMatch(/success/);
+    const res = await post();
+
+    expect(res.status).toBe(503);
+    expect(res.json).toEqual({
+      error: "Something went wrong on our end. Please check back in a moment.",
+      code: "ADMIN_UNCONFIGURED",
+    });
+    expect(state.getUserCalls).toBe(0);
+    expect(state.lookupCalls).toBe(0);
+    expect(state.revokeCalls).toBe(0);
   });
 
   it("uses the same code string /api/account/delete uses for this fault", () => {
@@ -139,44 +145,23 @@ describe("/api/plaid/disconnect — the service-role key is a precondition", () 
     expect(accountDeletion).toContain("ADMIN_UNCONFIGURED");
   });
 
-  it("checks the key before anything reads the database", () => {
-    // ORDERING IS THE WHOLE GUARANTEE and it is invisible to the type checker.
-    // authenticate() builds a createServerClient of its own, so a gate placed
-    // after it never runs on a deployment missing the key — the construction
-    // throws there, is caught, and the route has already answered 401 under a
-    // name that blames the caller. A gate after the lookup is worthless for the
-    // same reason plus one more: the lookup is where a wrong answer would be
-    // produced.
-    //
-    // MUTATION: moving the guard below `authenticate(request)` fails this.
-    const source = read(DISCONNECT_SOURCE);
+  it("verifies the token before the lookup, and looks up before revoking", () => {
+    // Source order backs the counts above for the paths that are not executed
+    // here: verification is where a missing key is refused.
+    const source = withoutComments(read(DISCONNECT_SOURCE));
 
-    const gateAt = ADMIN_GATE_ANCHOR.exec(source)?.index ?? -1;
-    const authAt = indexOf(source, "await authenticate(request)");
-    const lookupAt = indexOf(source, "await getRevocableConnectionByItemId(");
-    const revokeAt = indexOf(source, "await revokeAndDeleteConnection(");
+    const authAt = source.indexOf("await authenticateWithCause(request)");
+    const lookupAt = source.indexOf("await getRevocableConnectionByItemId(");
+    const revokeAt = source.indexOf("await revokeAndDeleteConnection(");
 
-    expect(gateAt).toBeGreaterThan(-1);
     expect(authAt).toBeGreaterThan(-1);
-    expect(lookupAt).toBeGreaterThan(-1);
-    expect(revokeAt).toBeGreaterThan(-1);
-
-    expect(gateAt).toBeLessThan(authAt);
-    expect(authAt).toBeLessThan(lookupAt);
-    expect(lookupAt).toBeLessThan(revokeAt);
+    expect(lookupAt).toBeGreaterThan(authAt);
+    expect(revokeAt).toBeGreaterThan(lookupAt);
   });
 
-  it("asks the predicate rather than reading the variable itself", () => {
-    // isSupabaseAdminConfigured reads the same module-scope service role key
-    // that createServerClient requires, so the two cannot disagree about that
-    // key. Re-reading the environment here would be a second source of truth
-    // for one fact.
-    //
-    // Asserted over the code only: the gate's comment names the variable
-    // deliberately, and that is documentation, not a read.
+  it("asks no environment variable itself", () => {
     const code = withoutComments(read(DISCONNECT_SOURCE));
 
-    expect(code).toContain("isSupabaseAdminConfigured");
     expect(code).not.toContain("SUPABASE_SERVICE_ROLE_KEY");
     expect(code).not.toContain("process.env");
   });

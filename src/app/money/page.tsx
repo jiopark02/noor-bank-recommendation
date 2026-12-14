@@ -651,7 +651,7 @@ export default function MoneyPage() {
             role="tab"
             aria-selected={activeTab === tab.id}
             onClick={() => setActiveTab(tab.id)}
-            className={`min-h-[40px] rounded-ui-sm text-[13px] ${
+            className={`min-h-[44px] rounded-ui-sm text-[13px] ${
               activeTab === tab.id ? "bg-white text-ui-ink" : "text-ui-muted"
             }`}
           >

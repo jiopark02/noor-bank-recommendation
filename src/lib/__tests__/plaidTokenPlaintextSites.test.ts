@@ -49,6 +49,9 @@ const TARGETS: ProbeTarget[] = [
       "lib/plaidEngineAdapter.ts": "definition: the bank-read dependency factory",
       // Passes it to readBankData for the money summary.
       "app/api/finance/summary/route.ts": "reads accounts, transactions and recurring for the summary",
+      // Passes it to readBankData for the deposit account evaluation, with the verified user's id.
+      "app/api/finance/deposit-accounts/route.ts":
+        "reads the user's own accounts, transactions and recurring for the deposit account evaluation",
       // Passes it to readBankData for the chat's bank state.
       "lib/plaidChatState.ts": "reads accounts for the chat's bank state: the user's own, and those another household member shares, one owner per call",
       // Passes it to readBankData once per owner, with that owner's id.

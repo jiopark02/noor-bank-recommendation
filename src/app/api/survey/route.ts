@@ -4,7 +4,8 @@ import { v4 as uuidv4 } from "uuid";
 import { sendAccountExistsEmail, sendSignupConfirmationEmail } from "@/lib/email";
 import { claimConfirmationSend } from "@/lib/confirmationSendLimit";
 import { sanitizeNameField } from "@/lib/validation";
-import { getAuthenticatedUserIdFromRequest } from "@/lib/apiAuth";
+import { resolveRequestAuth } from "@/lib/apiAuth";
+import { consentRefusal } from "@/lib/requestAuthRefusal";
 import { toLogSafeError } from "@/lib/logSafeError";
 import {
   checkSignupRequest,
@@ -18,6 +19,7 @@ import { DEFAULT_FIRST_NAME, firstNameForClient } from "@/lib/defaultFirstName";
 import { checkSurveyMoney } from "@/lib/surveyMoney";
 import { INVALID_MONTHLY_AMOUNT } from "@/lib/signupCodes";
 import { readRequestJsonWithByteLimit } from "@/lib/boundedRequestJson";
+import { preloginGate } from "@/lib/preloginRateLimit";
 
 // Temporary signup pause (fail-open). Gates ONLY the unauthenticated
 // email signup path below; the authenticated profile-completion path is
@@ -66,6 +68,16 @@ function surveySaveFailed(): NextResponse {
   return NextResponse.json(
     { success: false, message: SURVEY_SAVE_FAILED_MESSAGE },
     { status: 500 }
+  );
+}
+
+// Without the service-role key the admin client cannot be built. That is a
+// fault of the deployment, not of the request, so it is a 503 whose body
+// names no configuration: the same answer the confirmation resend gives.
+function adminUnconfigured(): NextResponse {
+  return NextResponse.json(
+    { success: false, code: "ADMIN_UNCONFIGURED", message: "Please try again later." },
+    { status: 503 }
   );
 }
 
@@ -183,17 +195,25 @@ async function signupStepOne(request: NextRequest): Promise<NextResponse> {
 
   // A deployment fault, the same for every address.
   if (!isSupabaseAdminConfigured()) {
-    return NextResponse.json(
-      {
-        success: false,
-        message:
-          "Supabase admin is not configured. Set SUPABASE_SERVICE_ROLE_KEY to enable signup.",
-      },
-      { status: 500 }
-    );
+    return adminUnconfigured();
   }
 
   const supabaseAdmin = createAdminClient();
+
+  // The per-network limit, after the format check so a mistyped address is
+  // not counted. Its key holds no part of the address, so the answer still
+  // does not depend on which address was sent.
+  const limited = await preloginGate({
+    rpc: (fn, args) => supabaseAdmin.rpc(fn, args),
+    bucket: "signup",
+    headers: request.headers,
+    mode: process.env.PRELOGIN_IP_LIMIT_MODE,
+    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  });
+  if (limited) {
+    return NextResponse.json(limited.body, { status: limited.status });
+  }
+
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://noor.financial";
   const email = check.email;
 
@@ -272,10 +292,26 @@ export async function POST(request: NextRequest) {
     // is 401; it is never answered as a signup. Without a header the check
     // returns at once, so the signup step waits on nothing that depends on
     // the address. Header-only read; does not consume the JSON body.
-    const authUserId = await getAuthenticatedUserIdFromRequest(request);
+    // A valid token whose user has not accepted the current legal documents
+    // is refused by consentRefusal: the answers are saved only after the
+    // acceptance is recorded (POST /api/consent). An acceptance that could
+    // not be read is logged as one fixed line.
+    const auth = await resolveRequestAuth(request);
+    const authUserId = auth.ok ? auth.user.id : null;
     if (!authUserId) {
       if (!request.headers.get("authorization")) {
         return await signupStepOne(request);
+      }
+      const consent = auth.ok ? null : consentRefusal(auth.cause);
+      if (consent) {
+        if (!auth.ok && auth.cause === "consent_unavailable") {
+          // A fixed line: nothing from the request reaches it.
+          console.warn("[survey] route=auth outcome=consent_unavailable");
+        }
+        return NextResponse.json(
+          { success: false, message: consent.body.error, code: consent.body.code },
+          { status: consent.status }
+        );
       }
       return NextResponse.json(
         { success: false, message: AUTH_REQUIRED_MESSAGE, code: "AUTH_REQUIRED" },
@@ -316,14 +352,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (!isSupabaseAdminConfigured()) {
-      return NextResponse.json(
-        {
-          success: false,
-          message:
-            "Supabase admin is not configured. Set SUPABASE_SERVICE_ROLE_KEY to enable signup.",
-        },
-        { status: 500 }
-      );
+      return adminUnconfigured();
     }
 
     const supabaseAdmin = createAdminClient();

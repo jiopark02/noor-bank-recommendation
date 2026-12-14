@@ -121,15 +121,16 @@ export type ExchangeResponseKind =
   | "plaid_refused"
   | "refused";
 
-/** The 503s the exchange route sends before it authenticates the request. */
-const GATE_CODES = ["ADMIN_UNCONFIGURED", "AUTH_UNAVAILABLE"];
+/** The codes of the 503s the exchange route sends before it uses the token. */
+const GATE_CODES = ["ADMIN_UNCONFIGURED", "AUTH_UNAVAILABLE", "PLAID_CRYPTO_UNCONFIGURED"];
 
 /**
  * What the exchange route's answer means for the held token.
  *
  * "resendable" is only an answer sent before the route did anything with the
  * token: a 401 from authentication, or a 503 from one of the checks in front
- * of it (those carry one of two codes, or no code at all when Plaid is not
+ * of it (those carry one of the GATE_CODES; a 503 with no code is read the same
+ * way, which is what a route from before those codes sends when Plaid is not
  * configured). The route also sends 401 for a mapped Plaid error and 503 for
  * failures after the exchange; the first carries `errorType` and the second a
  * code of its own, and neither is resendable.

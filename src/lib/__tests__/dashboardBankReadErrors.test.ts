@@ -307,7 +307,9 @@ describe("dashboard: the status card", () => {
 
   it("draws only what dashboardMoney returns", () => {
     expect(PAGE).not.toMatch(/\bdashboardStatus\(|\bnextActionCard\(|\bnextStepLink\(|NEXT_STEP_LINKS/);
-    expect(JSX.match(/<StatusCard\b[^>]*\/>/g) ?? []).toEqual(["<StatusCard status={money.status} />"]);
+    expect(JSX.match(/<StatusCard\b[^>]*\/>/g) ?? []).toEqual([
+      "<StatusCard status={money.status} onFloorSaved={fetchLiveMoneyData} />",
+    ]);
     // The page reads no field of the next step itself.
     expect(PAGE).not.toMatch(/\bnextAction\s*\??\.\s*\w/);
     expect(PAGE).not.toMatch(/\.pick\b/);
@@ -316,7 +318,7 @@ describe("dashboard: the status card", () => {
   it("the update line, the status, the charges coming up, the net worth, then the household", () => {
     const order = [
       "{money.updated}",
-      "<StatusCard status={money.status} />",
+      "<StatusCard status={money.status} onFloorSaved={fetchLiveMoneyData} />",
       "{money.comingUp.allLabel}",
       "{money.netWorth.amount}",
       "<HouseholdCard />",
@@ -336,7 +338,7 @@ describe("dashboard: the status card", () => {
     expect(row).toContain("href={action.href}");
     expect(row).toContain("{action.label}");
     expect(row).not.toMatch(/<button\b|<a\b|<form\b|onClick|onSubmit|onMouse|onPointer|onTouch/);
-    // The only control besides it opens the cushion line, in this file's state.
+    // The only control besides it opens the breakdown, in this file's state.
     expect(CARD.match(/onClick=/g) ?? []).toEqual(["onClick="]);
     expect(CARD).toContain("onClick={() => setOpen((was) => !was)}");
     expect(CARD).not.toMatch(/\bfetch\b|localStorage|sessionStorage|indexedDB|document\.cookie|router\.|useRouter/);

@@ -897,3 +897,162 @@ describe("resolvePlaidChatDepth — a household turn reads balances", () => {
     ).toBe("connection");
   });
 });
+
+// ---- amounts below zero are written in words, never with a sign --------------
+//
+// Mutations and the test each one turns red:
+//   the absolute value not taken before formatting                -> "a cash account below zero"
+//   a debt account below zero written as an amount owed           -> "a debt account below zero"
+//   the formatter's fallback writing the signed amount            -> "the fallback"
+//   new words added to a line at or above zero, or zero's sign
+//   kept                                                          -> "at or above zero"
+//   the log mask passing the new lines through unmasked           -> "the log mask"
+
+/** Any minus sign: the ASCII hyphen-minus before a digit or "$", or U+2212. */
+const MINUS = /-(?=[\d$])|−/;
+
+function accountLines(block: string): string[] {
+  return bankDataInner(block)
+    .split("\n")
+    .filter((l) => l.indexOf("- ") === 0);
+}
+
+function ownBlock(accounts: PlaidChatAccount[]): string {
+  return buildPlaidCapabilityBlock({
+    depth: "balances",
+    connected: true,
+    connections: [{ institution: "A", status: "active", read: "read" }],
+    accounts,
+  });
+}
+
+function sharedBlock(accounts: PlaidChatAccount[]): string {
+  return buildSharedBankBlock({
+    owners: [
+      {
+        firstName: "Sam",
+        connections: [{ institution: "Heron Bank", status: "active", read: "read" }],
+        accounts,
+      },
+    ],
+  });
+}
+
+const OVERDRAWN: PlaidChatAccount = {
+  label: "Checking 4417",
+  kind: "checking",
+  balanceStatus: "known",
+  current: -45.67,
+  available: -1234.5,
+  currency: "USD",
+};
+
+const OVERDRAWN_NO_AVAILABLE: PlaidChatAccount = {
+  label: "Savings 2208",
+  kind: "savings",
+  balanceStatus: "known",
+  current: -12,
+  currency: "USD",
+};
+
+const CARD_IN_CREDIT: PlaidChatAccount = {
+  label: "Card 9921",
+  kind: "credit card",
+  balanceStatus: "known",
+  owed: true,
+  current: -45.67,
+  available: 2045.67,
+  currency: "USD",
+};
+
+describe("amounts below zero in the bank block", () => {
+  it("a cash account below zero: available and current are each overdrawn by an unsigned amount", () => {
+    for (const block of [ownBlock([OVERDRAWN, OVERDRAWN_NO_AVAILABLE]), sharedBlock([OVERDRAWN, OVERDRAWN_NO_AVAILABLE])]) {
+      expect(accountLines(block)).toEqual([
+        "- Checking 4417 (checking): available overdrawn by $1,234.50, current overdrawn by $45.67 USD",
+        "- Savings 2208 (savings): balance overdrawn by $12.00 USD",
+      ]);
+      expect(bankDataInner(block)).not.toMatch(MINUS);
+    }
+    // Only the figure below zero gets the words.
+    const mixed = accountLines(ownBlock([{ ...OVERDRAWN, available: 20 }]));
+    expect(mixed).toEqual([
+      "- Checking 4417 (checking): available $20.00, current overdrawn by $45.67 USD",
+    ]);
+  });
+
+  it("a debt account below zero is a credit balance in the holder's favor, in the user's block and a shared one", () => {
+    for (const block of [ownBlock([CARD_IN_CREDIT]), sharedBlock([CARD_IN_CREDIT])]) {
+      expect(accountLines(block)).toEqual([
+        "- Card 9921 (credit card): credit balance in the holder's favor $45.67 USD",
+      ]);
+      expect(bankDataInner(block)).not.toContain("amount owed");
+      expect(bankDataInner(block)).not.toMatch(MINUS);
+    }
+  });
+
+  it("the fallback, taken when the currency code is refused, writes the same words and no sign", () => {
+    // "US" is not a currency code Intl accepts, so the formatter throws and
+    // the fallback writes the amount.
+    expect(() =>
+      new Intl.NumberFormat("en-US", { style: "currency", currency: "US" }).format(1)
+    ).toThrow(RangeError);
+    const block = ownBlock([
+      { ...OVERDRAWN, currency: "US" },
+      { ...OVERDRAWN_NO_AVAILABLE, currency: "US" },
+      { ...CARD_IN_CREDIT, currency: "US" },
+    ]);
+    expect(accountLines(block)).toEqual([
+      "- Checking 4417 (checking): available overdrawn by $1234.50, current overdrawn by $45.67 US",
+      "- Savings 2208 (savings): balance overdrawn by $12.00 US",
+      "- Card 9921 (credit card): credit balance in the holder's favor $45.67 US",
+    ]);
+    expect(bankDataInner(block)).not.toMatch(MINUS);
+  });
+
+  it("at or above zero, every line is written as it was; a zero below the cent is zero, unsigned", () => {
+    const lines = accountLines(
+      ownBlock([
+        CHECKING,
+        { ...OVERDRAWN_NO_AVAILABLE, label: "Plain", current: 1305 },
+        { ...CHECKING, label: "Empty", current: 0, available: 0 },
+        { ...CARD_IN_CREDIT, label: "Card", current: 450.5 },
+        { ...CARD_IN_CREDIT, label: "Paid Card", current: 0 },
+        { ...OVERDRAWN_NO_AVAILABLE, label: "Fallback", current: 45.67, currency: "US" },
+        { ...CHECKING, label: "Negative Zero", current: -0, available: -0.004 },
+        { ...CARD_IN_CREDIT, label: "Tiny Card", current: -0.004 },
+      ])
+    );
+    expect(lines).toEqual([
+      "- Everyday Checking (checking): available $790.12, current $812.34 USD",
+      "- Plain (savings): balance $1,305.00 USD",
+      "- Empty (checking): available $0.00, current $0.00 USD",
+      "- Card (credit card): amount owed $450.50 USD",
+      "- Paid Card (credit card): amount owed $0.00 USD",
+      "- Fallback (savings): balance $45.67 US",
+      "- Negative Zero (checking): available $0.00, current $0.00 USD",
+      "- Tiny Card (credit card): amount owed $0.00 USD",
+    ]);
+    for (const line of lines) {
+      expect(line).not.toContain("overdrawn");
+      expect(line).not.toContain("credit balance");
+      expect(line).not.toMatch(MINUS);
+    }
+  });
+
+  it("the log mask leaves no digit and no label of a line below zero, in the user's block and a shared one", () => {
+    const accounts = [OVERDRAWN, OVERDRAWN_NO_AVAILABLE, CARD_IN_CREDIT];
+    for (const block of [ownBlock(accounts), sharedBlock(accounts)]) {
+      const inner = bankDataInner(maskPlaidBlockForLog(block));
+      expect(inner).not.toBe("");
+      expect(inner).not.toMatch(/\d/);
+      for (const label of ["Checking", "Savings", "Card 9921"]) {
+        expect(inner).not.toContain(label);
+      }
+      // The lines are there, masked: the wording survives, the figures do not.
+      expect(inner).toContain("- *** (checking): available overdrawn by ***, current overdrawn by *** USD");
+      expect(inner).toContain("- *** (savings): balance overdrawn by *** USD");
+      expect(inner).toContain("- *** (credit card): credit balance in the holder's favor *** USD");
+    }
+  });
+});

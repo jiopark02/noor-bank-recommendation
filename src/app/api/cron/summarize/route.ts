@@ -218,6 +218,7 @@ Your summary must:
 - Capture concrete facts about the user (financial situation, goals, decisions made, and relevant circumstances like school if mentioned) — NOT generic advice Noor gave.
 - Preserve specifics the user states that a connected bank feed cannot know: money received from family or other people, rent or bills paid in cash, accounts or cards that are not connected, scholarship or aid amounts and dates, deadlines, and bank names.
 - Do NOT preserve live account balances or individual transaction amounts, even if they appear in the conversation. They are read fresh from the bank feed when needed, and a stored copy goes stale.
+- Do NOT preserve any amount Noor states from the user's connected accounts: balances, transaction amounts, monthly average income or spending, spending by group or category, safe to spend, recurring charge amounts or totals, or any other total or average. This applies even when the user repeats such an amount back.
 - Be written in third person ("The user...").
 - Omit pleasantries, greetings, and small talk.
 - Never include full sensitive identifiers (e.g. a complete SSN or card number), even if they appear in the conversation.

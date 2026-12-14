@@ -14,7 +14,8 @@
 //     bank connected only the status card says how to connect one, and the
 //     two blocks share one short sentence, so the ask is not repeated.
 //   - The status card is dashboardStatus's: one amount the summary sent, in
-//     one of three states.
+//     one of three states, and the breakdown of that amount it opens to,
+//     every amount in it one the summary sent.
 //   - The charges coming up are comingUp's, over the figure's period, counted
 //     from today on the calendar of the zone the request carried. When it
 //     lists none, comingUpEmpty says whether there are none, none listed
@@ -67,9 +68,10 @@ export const NET_WORTH_TITLE = NET_WORTH_LABEL;
 /**
  * The Coming up and Net worth blocks with no bank connected. One short
  * sentence for both: the status card above already asks for a bank and links
- * to Money, and each block's title says what will show up.
+ * to Money, and each block's title says what will show up. The plan screen's
+ * blocks say the same with no bank connected.
  */
-const BLOCK_NO_CONNECTION = "Shows up once a bank is connected.";
+export const BLOCK_NO_CONNECTION = "Shows up once a bank is connected.";
 export const COMING_UP_NO_CONNECTION = BLOCK_NO_CONNECTION;
 export const COMING_UP_NOT_READ = "We couldn't read your recurring charges just now.";
 export const COMING_UP_UNKNOWN =

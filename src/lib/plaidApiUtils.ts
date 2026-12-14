@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "./supabase";
-import { getAuthenticatedUserIdFromRequest, resolveRequestAuth } from "./apiAuth";
+import { resolveRequestAuth } from "./apiAuth";
 import type { AuthFailureCause } from "./authFailureCause";
 import { getPlaidErrorCode, getPlaidErrorStatus } from "./plaidErrorRedaction";
 import { asPlainObject, readRequestJson } from "@/lib/requestJson";
@@ -12,38 +12,16 @@ import {
 // module does not become a cycle.
 import type { RevocableConnection } from "./plaidRevocation";
 
-/**
- * Authenticate Plaid API requests via Supabase Bearer JWT.
- * userId comes only from the token; any client-supplied userId in the body is ignored.
- */
-export async function authenticate(
-  request: NextRequest
-): Promise<{ userId: string; body: Record<string, unknown> } | null> {
-  try {
-    const userId = await getAuthenticatedUserIdFromRequest(request);
-    if (!userId) {
-      return null;
-    }
-
-    const raw = await readRequestJson(request);
-    const body: Record<string, unknown> = { ...asPlainObject(raw) };
-    delete body.userId;
-
-    return { userId, body };
-  } catch {
-    return null;
-  }
-}
-
 export type PlaidAuthResult =
   | { ok: true; userId: string; body: Record<string, unknown> }
   | { ok: false; cause: AuthFailureCause };
 
 /**
- * authenticate(), with the reason kept when there is no user. For the routes
- * that answer an unreachable auth server differently from a refused token.
- * As in authenticate(), userId comes only from the token and any userId in the
- * body is dropped.
+ * Authenticate a Plaid API request via its Supabase Bearer JWT, and read its
+ * body. When there is no user, the reason is kept, so the route can tell a
+ * fault on our side from a refused token; the route answers it through
+ * authRefusalResponse (requestAuthRefusal.ts). userId comes only from the
+ * token; any client-supplied userId in the body is dropped.
  */
 export async function authenticateWithCause(
   request: NextRequest
@@ -58,38 +36,6 @@ export async function authenticateWithCause(
   delete body.userId;
 
   return { ok: true, userId: auth.user.id, body };
-}
-
-/** The routes that log why a request was not authenticated. */
-export type PlaidAuthRoute = "exchange-token" | "create-link-token";
-
-const AUTH_UNAVAILABLE_MESSAGE =
-  "We couldn't confirm your sign-in right now. Please try again in a moment.";
-
-/**
- * The answer to a request authenticateWithCause refused, and its log line.
- *
- * The line is built from two code-defined constants and nothing else: this
- * function is not given the request, so no header, token, body or user id can
- * reach it. Anyone can make these requests without signing in, so the line
- * must stay a fixed string per route and cause.
- *
- * An auth server that could not be reached is ours to report, not the
- * caller's session: 503 with a code. Every other cause keeps the 401 the
- * routes have always sent.
- */
-export function plaidAuthRefusal(
-  route: PlaidAuthRoute,
-  cause: AuthFailureCause
-): NextResponse {
-  console.warn(`[plaid-auth] route=${route} refused=${cause}`);
-  if (cause === "auth_unreachable") {
-    return NextResponse.json(
-      { error: AUTH_UNAVAILABLE_MESSAGE, code: "AUTH_UNAVAILABLE" },
-      { status: 503 }
-    );
-  }
-  return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 }
 
 /**
@@ -631,8 +577,18 @@ export async function getRevocableConnectionByItemId(
  * storing it, so every row this function writes can take part in duplicate
  * detection.
  *
- * The insert asks for no representation: nothing reads the stored row back,
- * and a returned row would carry the ciphertext.
+ * The row is written by the database function plaid_connection_store, never
+ * by a direct insert. The function takes a per-user lock, counts the user's
+ * rows whatever their status, and inserts only while the count is below
+ * `maxConnections`; at or above it, it writes nothing and answers
+ * `limit_reached`, reported here as kind `limit`. That is what holds the
+ * connection limit when two exchanges of the same user run at once. The
+ * limit is the caller's argument; this function holds no value of its own.
+ *
+ * The function answers a text and never the row: nothing reads the stored
+ * row back, and a returned row would carry the ciphertext. An answer that is
+ * neither `stored` nor `limit_reached` is a `db` failure with no SQLSTATE,
+ * which the caller treats as a store that may have committed.
  *
  * Logs the error CODE only. A PostgREST error's `details` can echo the failing
  * row ("Failing row contains (...)" on a CHECK violation), and that row holds
@@ -643,7 +599,8 @@ export async function storePlaidConnection(
   accessToken: string,
   itemId: string,
   institutionName: string,
-  institutionId: string
+  institutionId: string,
+  maxConnections: number
 ): Promise<PlaidConnectionStore> {
   let encryptedAccessToken: string;
   try {
@@ -658,17 +615,17 @@ export async function storePlaidConnection(
 
   try {
     const supabase = createServerClient();
-    const { error } = await supabase.from("plaid_connections").insert({
-      user_id: userId,
-      access_token: encryptedAccessToken,
-      item_id: itemId,
-      institution_name: institutionName,
-      institution_id: institutionId,
-      status: "active",
+    const { data, error } = await supabase.rpc("plaid_connection_store", {
+      p_user_id: userId,
+      p_access_token: encryptedAccessToken,
+      p_item_id: itemId,
+      p_institution_name: institutionName,
+      p_institution_id: institutionId,
+      p_max_connections: maxConnections,
     });
 
-    const result = storeResultFromInsert(error);
-    if (!result.ok) {
+    const result = storeResultFromRpc(data, error);
+    if (!result.ok && result.kind !== "limit") {
       console.error(
         "Error storing Plaid connection: code",
         result.dbErrorCode ?? "none"
@@ -683,7 +640,10 @@ export async function storePlaidConnection(
 }
 
 /**
- * What one plaid_connections insert did.
+ * What one store of a plaid_connections row did.
+ *
+ * `limit` means the database function counted the user's rows at or above the
+ * limit under its lock and wrote nothing; it carries no code.
  *
  * `unique_violation` is PostgreSQL's SQLSTATE 23505, and the code does not
  * say which constraint was violated. It can be the row for this
@@ -697,9 +657,36 @@ export type PlaidConnectionStore =
   | { ok: true }
   | {
       ok: false;
-      kind: "crypto" | "unique_violation" | "db";
+      kind: "crypto" | "unique_violation" | "db" | "limit";
       dbErrorCode: string | null;
     };
+
+/**
+ * The marker for an answer from plaid_connection_store that is neither of its
+ * two words. Its shape cannot collide with a SQLSTATE, so the caller reads it
+ * as a store that may have committed and reads the row again.
+ */
+export const UNEXPECTED_STORE_ANSWER = "UNEXPECTED_ANSWER";
+
+/**
+ * Pure, so every answer of the store function is decided by a test rather
+ * than read. An error is decided as before (storeResultFromInsert); with no
+ * error, only the exact text `stored` is success and only the exact text
+ * `limit_reached` is the limit. Anything else (null, a number, another text,
+ * an object) is an ambiguous `db` failure, never success.
+ */
+export function storeResultFromRpc(data: unknown, error: unknown): PlaidConnectionStore {
+  if (error) {
+    return storeResultFromInsert(error);
+  }
+  if (data === "stored") {
+    return { ok: true };
+  }
+  if (data === "limit_reached") {
+    return { ok: false, kind: "limit", dbErrorCode: null };
+  }
+  return { ok: false, kind: "db", dbErrorCode: UNEXPECTED_STORE_ANSWER };
+}
 
 /** Pure, so the 23505 decision is executed by a test rather than read. */
 export function storeResultFromInsert(error: unknown): PlaidConnectionStore {

@@ -19,7 +19,7 @@ interface PlaidExchangeStatusProps {
   progressClassName?: string;
 }
 
-const DEFAULT_TEXT_CLASS = "text-sm text-gray-600 text-center mt-3";
+const DEFAULT_TEXT_CLASS = "text-sm text-ui-muted text-center mt-3";
 
 /**
  * What a bank connection is doing after Plaid Link closed: a progress line
@@ -53,7 +53,7 @@ export function PlaidExchangeStatus({
         <button
           type="button"
           onClick={exchange.retry}
-          className="mt-2 rounded-lg border border-gray-300 px-3 py-2 text-xs font-medium text-black"
+          className="mt-2 rounded-ui-lg border border-ui-line px-3 py-2 text-xs font-medium text-ui-ink"
         >
           Try again
         </button>

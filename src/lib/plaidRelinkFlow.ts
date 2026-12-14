@@ -73,11 +73,11 @@ function readText(body: Record<string, unknown>, key: string): string | undefine
  * even after this notice it can still answer "try again".)
  *
  * A 401 the route's Plaid error mapping left no mark on (`errorType` /
- * `errorCode`) is the route saying it did not authenticate the request. That
- * is not read as an ended session: the route answers the same way when the
- * auth server gave it no usable answer, and this request went out only after
- * the browser read a session. Only that read, in requestRelinkToken, says a
- * session has ended.
+ * `errorCode`) is the route saying it did not authenticate the request, and a
+ * 503 with the code AUTH_UNAVAILABLE is the route saying the auth server gave
+ * it no usable answer. Both are told as an unconfirmed sign-in, not as an ended
+ * session: this request went out only after the browser read a session. Only
+ * that read, in requestRelinkToken, says a session has ended.
  *
  * A 404 is the bank no longer linked only when it carries no mark either: the
  * route's own 404 is the absent row, while a marked one is Plaid's status
@@ -98,6 +98,9 @@ export function classifyRelinkResponse(
     return "start_failed";
   }
   if (status === 401) return "sign_in_unconfirmed";
+  if (status === 503 && readText(body, "code") === "AUTH_UNAVAILABLE") {
+    return "sign_in_unconfirmed";
+  }
   if (status === 404) return "not_linked";
   return "start_failed";
 }

@@ -204,7 +204,7 @@ const CANNED_ANSWERS: Array<{ keywords: string[]; answer: string }> = [
   },
   {
     keywords: ['credit', 'score'],
-    answer: "Since you don't have an SSN-linked credit history yet, start with a secured card or a bank that reports rent payments — Capital One 360 and Chase Secure Banking both work well for building credit from zero.",
+    answer: "Since you don't have an SSN-linked credit history yet, a common first step is a secured credit card: you put down a small deposit, use it for a few regular bills, and pay it off in full each month. On-time payments are what build a score from zero.",
   },
   {
     keywords: ['save', 'saving', 'emergency'],
@@ -212,7 +212,7 @@ const CANNED_ANSWERS: Array<{ keywords: string[]; answer: string }> = [
   },
   {
     keywords: ['bank', 'account'],
-    answer: "Given you don't have an SSN yet, Capital One 360 is your strongest match — no SSN history required, zero monthly fees, and no minimum balance. It's the top pick in your Recommendations tab.",
+    answer: "When you compare checking accounts, look at three things first: the monthly fee, the minimum balance, and what ID the bank asks for to open the account. Since you don't have an SSN yet, check that last one before you apply.",
   },
   {
     keywords: ['subscription', 'spending'],

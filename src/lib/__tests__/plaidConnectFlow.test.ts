@@ -256,6 +256,8 @@ describe("which answers leave the token to send again", () => {
     [503, { error: "x", code: "ADMIN_UNCONFIGURED" }, "resendable"],
     [503, { error: "x", code: "AUTH_UNAVAILABLE" }, "resendable"],
     [503, { error: "Plaid is not configured" }, "resendable"],
+    // T10: the exchange route's own answer when Plaid or the key is missing.
+    [503, { error: "x", code: "PLAID_CRYPTO_UNCONFIGURED" }, "resendable"],
     [503, { error: "x", code: "CONNECTION_CHECK_FAILED" }, "refused"],
     [503, { error: "x", code: "INSTITUTION_LOOKUP_FAILED" }, "refused"],
     [400, { error: "Public token is required" }, "refused"],

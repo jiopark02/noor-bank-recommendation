@@ -355,7 +355,7 @@ describe("insights built from the engine's answer", () => {
 
   it("with two days of history the monthly rows are not enough history, and every section has exactly one of value and missing", async () => {
     const read = await readOf([{ accounts: [account("chk")], transactions: twoDays("chk") }]);
-    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES, {});
     expect(insights).not.toBeNull();
     expect(insights!.monthlyFlow.months).toEqual({ value: null, missing: "not_enough_history" });
     expect(insights!.monthlyFlow.average).toEqual({ value: null, missing: "not_enough_history" });
@@ -387,7 +387,7 @@ describe("insights built from the engine's answer", () => {
     expect(
       mapStream(deposit("s2", "chk", -1, { merchant_name: "", description: "" }) as never, new Map()).label
     ).toBe(UNNAMED_STREAM_LABEL);
-    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES, {});
     expect(insights!.recurringDeposits).toEqual({
       value: [{ name: null, frequency: "MONTHLY", amountCents: 250000 }],
       missing: null,
@@ -399,7 +399,7 @@ describe("insights built from the engine's answer", () => {
     const read = await readOf([
       { accounts: [account("chk")], transactions: twoDays("chk"), inflow: [deposit("s1", "chk", -2500)] },
     ]);
-    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES, {});
     expect(insights!.recurringDeposits.value).toEqual([
       { name: "Employer s1", frequency: "MONTHLY", amountCents: 250000 },
     ]);
@@ -413,7 +413,7 @@ describe("insights built from the engine's answer", () => {
 
   it("no recurring deposit is not applicable; a recurring read that failed is a data problem", async () => {
     const none = await readOf([{ accounts: [account("chk")], transactions: twoDays("chk") }]);
-    expect(runCashFlowEngineWithInsights(none, DATES).insights!.recurringDeposits).toEqual({
+    expect(runCashFlowEngineWithInsights(none, DATES, {}).insights!.recurringDeposits).toEqual({
       value: null,
       missing: "not_applicable",
     });
@@ -423,7 +423,7 @@ describe("insights built from the engine's answer", () => {
       incomeStreams: [],
       streams: [],
     };
-    expect(runCashFlowEngineWithInsights(failed, DATES).insights!.recurringDeposits).toEqual({
+    expect(runCashFlowEngineWithInsights(failed, DATES, {}).insights!.recurringDeposits).toEqual({
       value: null,
       missing: "data_problem",
     });
@@ -433,7 +433,7 @@ describe("insights built from the engine's answer", () => {
     const read = await readOf([{ accounts: [account("chk")], transactions: twoDays("chk") }]);
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Obj;
     expect(answer.adviceInputs.cardInterest).toEqual([]);
-    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES, {});
     expect(insights!.cardInterest).toEqual({ value: null, missing: "not_applicable" });
     // The screens' parser takes the section in that shape.
     expect(parseSummaryInsights(body(JSON.parse(JSON.stringify(insights))))!.cardInterest).toEqual({
@@ -446,7 +446,7 @@ describe("insights built from the engine's answer", () => {
       ...read,
       connections: [...read.connections, { itemId: "item-9", institutionName: "Bank", status: "failed" }],
     };
-    expect(runCashFlowEngineWithInsights(partly, DATES).insights!.cardInterest).toEqual({
+    expect(runCashFlowEngineWithInsights(partly, DATES, {}).insights!.cardInterest).toEqual({
       value: null,
       missing: "data_problem",
     });
@@ -464,7 +464,7 @@ describe("insights built from the engine's answer", () => {
     ]);
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Obj;
     expect(answer.adviceInputs.cardInterest[0].reason).toBe("card_interest_history_short");
-    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES, {});
     expect(insights!.cardInterest.missing).toBeNull();
     expect(insights!.cardInterest.value).toEqual([
       {
@@ -491,7 +491,7 @@ describe("insights built from the engine's answer", () => {
         ],
       },
     ]);
-    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES, {});
     expect(insights!.recurringDeposits.value!.map((d) => d.amountCents)).toEqual([250000, 7500, null, null]);
   });
 
@@ -546,7 +546,7 @@ describe("insights built from the engine's answer", () => {
       const read = await readOf(script);
       const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Obj;
       const engineCounted = answer.incomeMonthlyRegular.status === "available";
-      const listed = (runCashFlowEngineWithInsights(read, DATES).insights!.recurringDeposits.value ?? []).length === 1;
+      const listed = (runCashFlowEngineWithInsights(read, DATES, {}).insights!.recurringDeposits.value ?? []).length === 1;
       expect(engineCounted, `${name}: engine`).toBe(counted);
       expect(listed, `${name}: insights`).toBe(engineCounted);
     }
@@ -624,7 +624,7 @@ describe("insights built from the engine's answer", () => {
     const read = await readOf([{ accounts: [account("chk")], transactions: twoDays("chk") }]);
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Obj;
     expect(answer.emergencyFund.dataIssues.map((d: Obj) => d.reason)).toContain("no_savings_account");
-    expect(runCashFlowEngineWithInsights(read, DATES).insights!.emergencyFund).toEqual({
+    expect(runCashFlowEngineWithInsights(read, DATES, {}).insights!.emergencyFund).toEqual({
       value: null,
       missing: "not_applicable",
     });
@@ -635,7 +635,7 @@ describe("insights built from the engine's answer", () => {
     expect(partly.connections.map((c) => c.status)).toEqual(["ok", "failed"]);
     const partlyAnswer = analyzeCashFlow(toPackageInput(partly, DATES), {}) as unknown as Obj;
     expect(partlyAnswer.emergencyFund.dataIssues.map((d: Obj) => d.reason)).toContain("no_savings_account");
-    expect(runCashFlowEngineWithInsights(partly, DATES).insights!.emergencyFund).toEqual({
+    expect(runCashFlowEngineWithInsights(partly, DATES, {}).insights!.emergencyFund).toEqual({
       value: null,
       missing: "data_problem",
     });
@@ -664,7 +664,7 @@ describe("insights built from the engine's answer", () => {
     };
     const whole = await readOf([withSavings, otherBank()]);
     expect(whole.connections.map((c) => c.status)).toEqual(["ok", "ok"]);
-    const fund = runCashFlowEngineWithInsights(whole, DATES).insights!.emergencyFund;
+    const fund = runCashFlowEngineWithInsights(whole, DATES, {}).insights!.emergencyFund;
     expect(fund.missing).toBeNull();
     expect(fund.value!.currentCents).toBe(300000);
 
@@ -674,7 +674,7 @@ describe("insights built from the engine's answer", () => {
     const answer = analyzeCashFlow(toPackageInput(partly, DATES), {}) as unknown as Obj;
     expect(answer.emergencyFund.status).toBe("available");
     expect(answer.emergencyFund.value.currentCents).toBe(300000);
-    expect(runCashFlowEngineWithInsights(partly, DATES).insights!.emergencyFund).toEqual({
+    expect(runCashFlowEngineWithInsights(partly, DATES, {}).insights!.emergencyFund).toEqual({
       value: null,
       missing: "data_problem",
     });
@@ -690,7 +690,7 @@ describe("insights built from the engine's answer", () => {
     };
     const whole = await readOf([withCard, otherBank()]);
     expect(whole.connections.map((c) => c.status)).toEqual(["ok", "ok"]);
-    const cards = runCashFlowEngineWithInsights(whole, DATES).insights!.cardInterest;
+    const cards = runCashFlowEngineWithInsights(whole, DATES, {}).insights!.cardInterest;
     expect(cards.missing).toBeNull();
     expect(cards.value!.map((c) => c.accountId)).toEqual(["card"]);
 
@@ -699,7 +699,7 @@ describe("insights built from the engine's answer", () => {
     // The engine lists the card of the bank that was read.
     const answer = analyzeCashFlow(toPackageInput(partly, DATES), {}) as unknown as Obj;
     expect(answer.adviceInputs.cardInterest.map((c: Obj) => c.accountId)).toEqual(["card"]);
-    expect(runCashFlowEngineWithInsights(partly, DATES).insights!.cardInterest).toEqual({
+    expect(runCashFlowEngineWithInsights(partly, DATES, {}).insights!.cardInterest).toEqual({
       value: null,
       missing: "data_problem",
     });
@@ -711,13 +711,13 @@ describe("insights built from the engine's answer", () => {
       transactions: twoDays("chk"),
       inflow: [deposit("s1", "chk", -2500)],
     };
-    const whole = runCashFlowEngineWithInsights(await readOf([first, otherBank()]), DATES).insights!;
+    const whole = runCashFlowEngineWithInsights(await readOf([first, otherBank()]), DATES, {}).insights!;
     // With every bank read, the banks give these sections a value.
     expect(whole.leftOut.missing).toBeNull();
     expect(whole.recurringDeposits.missing).toBeNull();
 
     const partly = await readWithFailure([first, otherBank()], 1);
-    const { summary, insights } = runCashFlowEngineWithInsights(partly, DATES);
+    const { summary, insights } = runCashFlowEngineWithInsights(partly, DATES, {});
     for (const s of sections(insights!)) {
       expect(s, JSON.stringify(s)).toEqual({ value: null, missing: "data_problem" });
     }

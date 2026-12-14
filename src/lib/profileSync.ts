@@ -18,7 +18,8 @@ export { DEFAULT_FIRST_NAME } from "./defaultFirstName";
  * The metadata blob is also taken from that user, but it is NOT an identity
  * value: user_metadata is writable by the user through the Auth API
  * (auth.updateUser). It is stored as profile data on first insert, and nothing
- * should authorize on it.
+ * should authorize on it. Its size is the user's choice too, so a blob whose
+ * JSON text is over MAX_STORED_METADATA_BYTES is stored as null.
  *
  * NAMES
  * First and last name are written as a pair from one source, never mixed.
@@ -110,6 +111,39 @@ function emit(deps: ProfileSyncDeps, line: string): void {
   console.error(line);
 }
 
+/**
+ * The largest metadata blob stored on first insert, measured as the UTF-8
+ * length of its JSON text. The blob is user-writable through the Auth API, so
+ * its size is the user's choice; a larger one is stored as null.
+ */
+export const MAX_STORED_METADATA_BYTES = 8192;
+
+/**
+ * The value written to raw_user_meta_data: the blob as it is when its JSON
+ * text is at most MAX_STORED_METADATA_BYTES, otherwise null. A blob that is
+ * absent or cannot be written as JSON is null as well, without the flag.
+ */
+export function metadataForStorage(
+  metadata: unknown
+): { value: unknown; oversized: boolean } {
+  if (metadata === undefined || metadata === null) {
+    return { value: null, oversized: false };
+  }
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(metadata);
+  } catch {
+    return { value: null, oversized: false };
+  }
+  if (typeof text !== "string") {
+    return { value: null, oversized: false };
+  }
+  if (new TextEncoder().encode(text).byteLength > MAX_STORED_METADATA_BYTES) {
+    return { value: null, oversized: true };
+  }
+  return { value: metadata, oversized: false };
+}
+
 function failure(status: number, message: string): ProfileSyncResult {
   return { status, body: { success: false, message } };
 }
@@ -186,7 +220,11 @@ export async function syncProfileForUser(
   // routine re-login neither resets the signup date nor rewrites the blob.
   if (!row) {
     payload.created_at = now;
-    payload.raw_user_meta_data = identity.userMetadata ?? null;
+    const metadata = metadataForStorage(identity.userMetadata);
+    if (metadata.oversized) {
+      emit(deps, "[sync-profile] metadata over the size limit; storing null");
+    }
+    payload.raw_user_meta_data = metadata.value;
   }
 
   const { error } = await deps.upsertProfile(payload);

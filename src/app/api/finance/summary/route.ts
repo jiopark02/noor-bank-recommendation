@@ -2,18 +2,24 @@ import { NextRequest, NextResponse } from "next/server";
 import { ENGINE_VERSION } from "@sungwon0162/cf-engine";
 import { isPlaidConfigured } from "@/lib/plaid";
 import {
-  authenticate,
+  authenticateWithCause,
   getAllPlaidConnections,
   handlePlaidError,
 } from "@/lib/plaidApiUtils";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
+import { SERVER_FAULT_MESSAGE } from "@/lib/householdCopy";
 import { isPlaidTokenCryptoConfigured } from "@/lib/plaidTokenCrypto";
 import { DISPLAY_WINDOW_DAYS } from "@/lib/bankSummaryView";
+import { readEngineSettingForUser } from "@/lib/engineSettingsStore";
+import { logSafeCode } from "@/lib/householdInvite";
 import {
   EngineContractBreach,
   EngineOutputUnexpected,
+  EngineSettingUnusable,
   READ_WINDOW_DAYS,
   bankWindow,
   displayTransactions,
+  engineProfileOf,
   liveAdapterDeps,
   readBankData,
   resolveToday,
@@ -25,6 +31,18 @@ import {
 
 /** Shown when the figures could not be computed from what the banks sent. */
 const SUMMARY_NOT_COMPUTED = "We couldn't compute your summary right now.";
+
+/**
+ * The answer when the user's stored engine setting could not be read: a fixed
+ * code, and one log line with an error code only (no amount, no id).
+ */
+function settingsUnavailable(code: string): NextResponse {
+  console.error(`[finance-summary] settings_read_failed code=${logSafeCode(code)}`);
+  return NextResponse.json(
+    { error: SUMMARY_NOT_COMPUTED, code: "ENGINE_SETTINGS_UNAVAILABLE" },
+    { status: 503 }
+  );
+}
 
 /**
  * POST /api/finance/summary
@@ -45,6 +63,11 @@ const SUMMARY_NOT_COMPUTED = "We couldn't compute your summary right now.";
  *   - `includeTransactions`: exactly `true` adds the transaction list to the
  *     answer, for the screen that shows it. Any other value leaves the field
  *     out. The banks are read the same way either way.
+ *
+ * The safety floor the user stored, when there is one, is read for the
+ * verified user and handed to the engine; nothing about it is read from the
+ * body. When that read fails the answer is 503 ENGINE_SETTINGS_UNAVAILABLE and
+ * no bank is read.
  */
 
 // The cash-flow engine package uses node:crypto, so this handler runs on the
@@ -53,15 +76,24 @@ export const runtime = "nodejs";
 
 export async function POST(request: NextRequest) {
   try {
-    // Authentication first, before anything about configuration is revealed.
-    const auth = await authenticate(request);
-    if (!auth) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    // Authentication first: whether Plaid is configured is told only to a
+    // verified user. A verification that fails on our side (no service-role
+    // key, or no usable answer from the auth server) is a 503, since it says
+    // only that the service is unavailable. A request with no usable
+    // Authorization header still gets the 401 when only the service-role key
+    // is missing; a missing Supabase URL or anon key is checked before the
+    // header is read, so every request then gets the 503.
+    const auth = await authenticateWithCause(request);
+    if (!auth.ok) {
+      return authRefusalResponse("finance-summary", auth.cause);
     }
 
+    // The same body and code /api/plaid/disconnect sends for the same
+    // condition. What is missing goes to no one: the screens show their own
+    // fixed sentence for a failed load.
     if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
       return NextResponse.json(
-        { error: "Plaid is not configured" },
+        { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
         { status: 503 }
       );
     }
@@ -99,6 +131,20 @@ export async function POST(request: NextRequest) {
       `[finance-summary] date_basis=${userToday.dateBasis === "user_time_zone" ? "user" : "utc_fallback"} ` +
         `engine_pkg=${ENGINE_VERSION}`
     );
+    // What the user chose for the engine, read once per request and before
+    // any bank is read. A read that fails ends the request here: computing
+    // with the engine's default instead would show a figure the user did not
+    // choose, with nothing on the screen to say so.
+    const settingRead = await readEngineSettingForUser(userId);
+    if (!settingRead.ok) return settingsUnavailable(settingRead.code);
+    let profile: ReturnType<typeof engineProfileOf>;
+    try {
+      profile = engineProfileOf(settingRead.setting, userToday);
+    } catch (error: unknown) {
+      if (error instanceof EngineSettingUnusable) return settingsUnavailable(error.code);
+      throw error;
+    }
+
     const readWindow = bankWindow(today, READ_WINDOW_DAYS);
     const period = bankWindow(today, DISPLAY_WINDOW_DAYS);
     const read = await readBankData(
@@ -114,13 +160,19 @@ export async function POST(request: NextRequest) {
     // screens can say which bank needs attention.
     const anyRead = read.connections.some((c) => c.status === "ok");
     // One engine run gives both the figures and the insights.
+    // The profile carries the floor the user stored, or no floor at all when
+    // nothing is stored, in which case the engine applies its own default.
     const computed = anyRead
-      ? runCashFlowEngineWithInsights(read, {
-          ...userToday,
-          nowIso: now.toISOString(),
-          readWindow,
-          period,
-        })
+      ? runCashFlowEngineWithInsights(
+          read,
+          {
+            ...userToday,
+            nowIso: now.toISOString(),
+            readWindow,
+            period,
+          },
+          profile
+        )
       : null;
     const body: FinanceSummaryResponse = {
       success: true,
@@ -144,14 +196,14 @@ export async function POST(request: NextRequest) {
     if (error instanceof EngineContractBreach) {
       console.error(`[finance-summary] engine_input_error code=${error.code}`);
       return NextResponse.json(
-        { error: SUMMARY_NOT_COMPUTED, errorCode: "ENGINE_INPUT_REJECTED" },
+        { error: SUMMARY_NOT_COMPUTED, code: "ENGINE_INPUT_REJECTED" },
         { status: 500 }
       );
     }
     if (error instanceof EngineOutputUnexpected) {
       console.error("[finance-summary] engine_output_unexpected");
       return NextResponse.json(
-        { error: SUMMARY_NOT_COMPUTED, errorCode: "ENGINE_OUTPUT_UNEXPECTED" },
+        { error: SUMMARY_NOT_COMPUTED, code: "ENGINE_OUTPUT_UNEXPECTED" },
         { status: 500 }
       );
     }

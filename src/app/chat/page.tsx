@@ -147,7 +147,9 @@ export default function ChatPage() {
         onSend={handleSend}
         endRef={messagesEndRef}
       />
-      <BottomNav />
+      {/* The messages area's bottom padding already includes the bar's
+          clearance (CHAT_MESSAGES_BOTTOM_PADDING), so the bar adds no spacer. */}
+      <BottomNav spacer={false} />
     </div>
   );
 }

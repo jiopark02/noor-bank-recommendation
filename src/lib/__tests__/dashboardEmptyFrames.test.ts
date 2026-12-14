@@ -132,8 +132,23 @@ function summary(over: Partial<ScreenSummary> = {}): ScreenSummary {
       status: "computed",
       reason: null,
       amountCents: 75000,
+      // The parts add up to 45002, two cents over: each is rounded on its own.
+      keepCents: 45000,
       horizon: { to: "2026-11-30", rule: "end_of_calendar_month" },
-      totals: { spendableCashCents: 100000, cushionFloorCents: 30000 },
+      totals: {
+        spendableCashCents: 120000,
+        upcomingRecurringCents: 1599,
+        reservedCreditCents: 0,
+        bufferCents: 0,
+        essentialCents: 8701,
+        discretionaryCents: 4702,
+        lastYearReserveCents: 0,
+        plannedExpensesCents: 0,
+        pendingMovesCents: 0,
+        cushionFloorCents: 30000,
+        nextCycleDeficitCents: 0,
+        detectedTransfersCents: 0,
+      },
     },
     recurring: { totalMonthlyCents: 1599, items: [charge("Netflix", "2026-11-20")] },
     creditUtilization: { accounts: [{ accountId: "visa", balanceCents: 25000, ratioBasisPoints: 5000 }] },
@@ -490,7 +505,7 @@ describe("layout: titles, empty sentences, frame-end links and the update line",
   });
 
   it("the update line shares one gapless wrapper with the status card and keeps its 44px row", () => {
-    const m = /\{money\.kind === "ready" && \(\s*<div className="([^"]*)">([\s\S]*?)<StatusCard status=\{money\.status\} \/>\s*<\/div>\s*\)\}/.exec(JSX);
+    const m = /\{money\.kind === "ready" && \(\s*<div className="([^"]*)">([\s\S]*?)<StatusCard status=\{money\.status\} onFloorSaved=\{fetchLiveMoneyData\} \/>\s*<\/div>\s*\)\}/.exec(JSX);
     expect(m).not.toBeNull();
     const [, wrapper, inside] = m as RegExpExecArray;
     expect(wrapper.split(/\s+/)).toEqual(["flex", "flex-col"]);

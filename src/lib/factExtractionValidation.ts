@@ -11,12 +11,12 @@
 import type { UserFactCategory } from "@/lib/aiMemory";
 import { isUserFactCategory } from "@/lib/userFactCategories";
 
-// fact 텍스트 최대 길이 (검증). 초과 시 해당 항목 drop.
+// Maximum length of a fact's text (validation). An item over it is dropped.
 const MAX_FACT_LENGTH = 500;
-// 한 세션에서 supersede + expire 합계 상한. 초과 시 폭주로 간주.
+// Cap on supersede + expire combined in one session. Over it is treated as a runaway.
 const MAX_SUPERSEDE_EXPIRE = 30;
 
-// --- LLM 출력 타입 (파싱 후 검증 전) ---
+// --- LLM output types (after parsing, before validation) ---
 
 interface RawNewFact {
   category?: unknown;
@@ -38,7 +38,7 @@ interface RawExtractionOutput {
   expire?: unknown;
 }
 
-// --- 검증 통과 후 타입 ---
+// --- Types after validation passes ---
 
 interface ValidNewFact {
   category: UserFactCategory;
@@ -61,7 +61,7 @@ interface ValidatedExtraction {
 }
 
 /**
- * confidence를 0~1로 정규화. 숫자 아니거나 누락 → 1.0, 범위 밖 → clamp.
+ * Normalizes confidence to 0..1. Not a number or missing → 1.0; out of range → clamped.
  */
 function normalizeConfidence(value: unknown): number {
   if (typeof value !== "number" || Number.isNaN(value)) {
@@ -80,8 +80,8 @@ function isValidCategory(value: unknown): value is UserFactCategory {
 }
 
 /**
- * fact 텍스트가 비어있지 않은 string이고 길이 제한 내인지.
- * 통과 시 trim된 문자열 반환, 실패 시 null.
+ * Whether the fact text is a non-empty string within the length limit.
+ * Returns the trimmed string when it passes, null when it fails.
  */
 function validateFactText(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -92,7 +92,7 @@ function validateFactText(value: unknown): string | null {
 }
 
 /**
- * old_number가 1 ~ factsCount 범위의 정수인지.
+ * Whether old_number is an integer from 1 to factsCount.
  */
 function isValidOldNumber(value: unknown, factsCount: number): boolean {
   return (
@@ -104,12 +104,12 @@ function isValidOldNumber(value: unknown, factsCount: number): boolean {
 }
 
 /**
- * 파싱된 LLM 출력을 검증해 ValidatedExtraction을 만든다.
- * 개별 항목이 잘못되면 그 항목만 drop하고 로그. 세션 전체는 계속.
+ * Validates the parsed LLM output and builds a ValidatedExtraction.
+ * An invalid item is dropped and logged on its own; the rest of the session continues.
  *
- * @param raw          parseExtractionJson 결과
- * @param factsCount   기존 facts 개수 (old_number 범위 검증용)
- * @param sessionId    로그용
+ * @param raw          the result of parseExtractionJson
+ * @param factsCount   the number of existing facts (for the old_number range check)
+ * @param sessionId    for logging
  */
 function validateExtraction(
   raw: RawExtractionOutput,
@@ -122,7 +122,7 @@ function validateExtraction(
     expire: [],
   };
 
-  // 배열이 아니면 빈 배열로 간주.
+  // A value that is not an array is treated as an empty array.
   const rawNew: unknown[] = Array.isArray(raw.new_facts) ? raw.new_facts : [];
   const rawSup: unknown[] = Array.isArray(raw.supersede) ? raw.supersede : [];
   const rawExp: unknown[] = Array.isArray(raw.expire) ? raw.expire : [];
@@ -152,7 +152,7 @@ function validateExtraction(
     });
   }
 
-  // 중복 old_number 추적 (supersede + expire 공유).
+  // Tracks duplicate old_number values (shared by supersede and expire).
   const usedNumbers = new Set<number>();
 
   // --- supersede ---
@@ -219,7 +219,7 @@ function validateExtraction(
     result.expire.push({ oldNumber });
   }
 
-  // --- 상한 검증: supersede + expire 합계 ---
+  // --- Cap check: supersede + expire combined ---
   if (result.supersede.length + result.expire.length > MAX_SUPERSEDE_EXPIRE) {
     console.warn(
       `Extract cron: session ${sessionId} exceeded supersede+expire cap ` +

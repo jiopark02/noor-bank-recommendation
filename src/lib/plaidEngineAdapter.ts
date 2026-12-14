@@ -7,7 +7,13 @@
 // The chat's bank-state read (plaidChatState.ts) calls it for accounts only,
 // with no Item read and its own log origin (BankReadOptions). The household
 // shared-accounts route calls it the same way, once per owner, with that
-// owner's id and only that owner's rows.
+// owner's id and only that owner's rows. The chat's read of the engine's
+// figures (also plaidChatState.ts) makes the summary route's full read, under
+// a log origin of its own, and runs the engine through
+// runCashFlowEngineForChat. The deposit account evaluation route makes the
+// summary route's full read too, under a log origin of its own, and hands the
+// engine input built here (toPackageInput) to the deposit account evaluator;
+// it alone asks for each transaction's payment channel in that input.
 //
 // Server only: it decrypts stored access tokens and calls Plaid. Client code may
 // import its TYPES (`import type`), never its values; a source probe in the test
@@ -71,6 +77,7 @@ import {
   type ReasonCode,
   type UserProfile,
 } from "@sungwon0162/cf-engine";
+import { isFloorCents, type EngineSetting } from "@/lib/engineSettings";
 import {
   ENGINE_SUMMARY_FIELDS,
   NEXT_ACTION_KINDS,
@@ -360,7 +367,7 @@ export interface BankReadRequest {
 export interface BankReadOptions {
   itemStatus?: boolean;
   signal?: AbortSignal;
-  logOrigin?: "chat" | "chat-shared" | "household-shared";
+  logOrigin?: "chat" | "chat-shared" | "household-shared" | "chat-aggregates" | "deposit-accounts";
 }
 
 function originSuffix(opts: BankReadOptions): string {
@@ -548,9 +555,35 @@ export function mapAccount(
   };
 }
 
+/**
+ * The payment channels the deposit account evaluator reads on a transaction:
+ * Plaid's own payment_channel values, spelled as Plaid sends them.
+ */
+export type EnginePaymentChannel = "online" | "in store" | "other";
+
+const PAYMENT_CHANNELS: ReadonlyArray<EnginePaymentChannel> = ["online", "in store", "other"];
+
+/**
+ * Plaid's payment_channel when it is exactly one of EnginePaymentChannel, and
+ * null for anything else: null, missing, another value or another casing. A
+ * value outside the evaluator's list is never passed on; null tells the
+ * evaluator the channel is unknown.
+ */
+export function paymentChannelOf(raw: unknown): EnginePaymentChannel | null {
+  for (let i = 0; i < PAYMENT_CHANNELS.length; i++) {
+    if (raw === PAYMENT_CHANNELS[i]) return PAYMENT_CHANNELS[i];
+  }
+  return null;
+}
+
 /** A transaction as read: what the screens show plus what only the engine needs. */
 export interface ReadTransaction extends DisplayTransaction {
   merchantEntityId: string | null;
+  /**
+   * Given to the engine only when toPackageInput is asked for it
+   * (PackageInputOptions.paymentChannel); never to the screens.
+   */
+  paymentChannel: EnginePaymentChannel | null;
 }
 
 /**
@@ -594,6 +627,7 @@ export function mapTransaction(txn: Transaction): ReadTransaction {
     pfcPrimary: pfc ? textOrNull(pfc.primary) : null,
     pfcDetailed: pfc ? textOrNull(pfc.detailed) : null,
     merchantEntityId: nonEmpty(txn.merchant_entity_id) ? txn.merchant_entity_id : null,
+    paymentChannel: paymentChannelOf(txn.payment_channel),
   };
 }
 
@@ -1746,8 +1780,62 @@ function engineInstantWriter(dates: EngineInputDates): {
 /** The input schema this adapter writes. The package refuses any other. */
 export const ENGINE_INPUT_SCHEMA_VERSION = 1;
 
-/** No per-user settings are kept yet, so the engine runs on its defaults. */
-export const ENGINE_PROFILE: UserProfile = {};
+/** A stored setting that cannot be handed to the engine as it is. */
+export class EngineSettingUnusable extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super("engine setting unusable: " + code);
+    this.name = "EngineSettingUnusable";
+    this.code = code;
+  }
+}
+
+/** The calendar date of an instant on the calendar `today` was taken on, or null. */
+function dateOnBasis(epochMs: number, basis: TodayBasis): string | null {
+  let date: string;
+  if (basis.dateBasis === "user_time_zone") {
+    try {
+      const p = zoneClock(basis.timeZone)(epochMs);
+      date = `${p.year}-${p.month}-${p.day}`;
+    } catch {
+      return null;
+    }
+  } else {
+    date = new Date(epochMs).toISOString().slice(0, 10);
+  }
+  return isIsoDate(date) ? date : null;
+}
+
+/**
+ * The profile the engine is given for one request, from what the user stored.
+ *
+ * With nothing stored the profile carries no cushion key at all, so the
+ * engine applies its own default: the engine refuses a key that is present
+ * with no value. With a stored floor the profile names it as the user's, with
+ * the calendar date it was last set as `asOf`. That date is taken on the same
+ * calendar as the request's `today` (its time zone, or UTC), and a date later
+ * than `today` is given as `today`, since the engine refuses a later one; the
+ * database's clock and the request's clock are not the same clock.
+ *
+ * Throws EngineSettingUnusable when the stored floor is not a value the table
+ * accepts or its timestamp cannot be read as a date. A caller treats that as
+ * a failed read of the setting, never as "nothing stored".
+ */
+export function engineProfileOf(setting: EngineSetting, userToday: UserToday): UserProfile {
+  if (setting.kind === "default") return {};
+  if (!isFloorCents(setting.cushionFloorCents)) throw new EngineSettingUnusable("floor_value");
+  const epochMs = typeof setting.updatedAt === "string" ? Date.parse(setting.updatedAt) : Number.NaN;
+  if (!Number.isFinite(epochMs)) throw new EngineSettingUnusable("updated_at");
+  const setOn = dateOnBasis(epochMs, userToday);
+  if (setOn === null) throw new EngineSettingUnusable("updated_at");
+  return {
+    cushionFloorCents: {
+      value: setting.cushionFloorCents,
+      source: "user",
+      asOf: setOn > userToday.today ? userToday.today : setOn,
+    },
+  };
+}
 
 /**
  * When every connection's recurring read answered with no streams, recurring
@@ -1759,13 +1847,30 @@ export const ENGINE_PROFILE: UserProfile = {};
  */
 export const SAFE_TO_SPEND_WHEN_RECURRING_ALL_EMPTY: "hide" | "show" = "hide";
 
+/** What toPackageInput adds beyond the cash-flow engine's own fields. */
+export interface PackageInputOptions {
+  /**
+   * true: each transaction also carries `paymentChannel` (an
+   * EnginePaymentChannel, or null when unknown). Only the deposit account
+   * evaluator reads it. The engine counts every key of its input in the
+   * answer's input hash, read or not, so an input built without this option
+   * carries no such key at all and is the same as before the field existed.
+   */
+  paymentChannel?: boolean;
+}
+
 /**
  * The read as the engine package takes it: only the fields its contract
  * names, with each account's balanceAsOf and each connection's
  * lastSuccessfulUpdate written in the zone today was taken in
- * (engineInstantWriter). The read itself is not changed.
+ * (engineInstantWriter), plus what `opts` asks for. The read itself is not
+ * changed.
  */
-export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput {
+export function toPackageInput(
+  read: BankRead,
+  dates: EngineInputDates,
+  opts: PackageInputOptions = {}
+): CfInput {
   const instants = engineInstantWriter(dates);
   const stream = (s: EngineRecurringStream) => ({
     streamId: s.streamId,
@@ -1830,6 +1935,7 @@ export function toPackageInput(read: BankRead, dates: EngineInputDates): CfInput
       pfcDetailed: t.pfcDetailed,
       legacyCategory: t.category.slice(),
       merchantEntityId: t.merchantEntityId,
+      ...(opts.paymentChannel === true ? { paymentChannel: t.paymentChannel } : {}),
     })),
     recurring: {
       streams: read.streams.map(stream),
@@ -1862,6 +1968,8 @@ const ENGINE_ERROR_EXACT: ReadonlyArray<string> = [
   "transactionIds",
   "dup stream",
   "profile",
+  "cushionFloorCents value",
+  "cushionFloorCents asOf",
   "dup override",
   "both targets",
   "targetCents",
@@ -1982,10 +2090,14 @@ export type EngineInsightSourcesHaveNoAny = Holds<
   >
 >;
 
-/** The one place the engine is called. Its answer is unknown until checked. */
-function callEngine(input: CfInput): unknown {
+/**
+ * The one place the engine is called. Its answer is unknown until checked.
+ * The profile is the caller's: there is no default here, so a run never falls
+ * back to the engine's defaults without the caller having said so.
+ */
+function callEngine(input: CfInput, profile: UserProfile): unknown {
   try {
-    const answer: unknown = analyzeCashFlow(input, ENGINE_PROFILE);
+    const answer: unknown = analyzeCashFlow(input, profile);
     return answer;
   } catch (error: unknown) {
     if (error instanceof EngineInputError) {
@@ -2559,12 +2671,18 @@ export function everyConnectionRead(connections: BankConnectionStatus[]): boolea
  * The next step the engine picked (nextActionOf) is added beside them. One
  * that cannot be read is sent as null and logged as a fixed line with no
  * value in it; it never fails the figures.
- * Throws EngineContractBreach when the engine refuses the input, and
- * EngineOutputUnexpected when its answer lacks a field ENGINE_SUMMARY_FIELDS
- * lists.
+ * `profile` is what the user chose for the engine (engineProfileOf); an empty
+ * one runs the engine on its defaults.
+ * Throws EngineContractBreach when the engine refuses the input or the
+ * profile, and EngineOutputUnexpected when its answer lacks a field
+ * ENGINE_SUMMARY_FIELDS lists.
  */
-export function runCashFlowEngine(read: BankRead, dates: EngineInputDates): RouteSummary {
-  return runCashFlowEngineWithInsights(read, dates).summary;
+export function runCashFlowEngine(
+  read: BankRead,
+  dates: EngineInputDates,
+  profile: UserProfile
+): RouteSummary {
+  return runCashFlowEngineWithInsights(read, dates, profile).summary;
 }
 
 /**
@@ -2578,9 +2696,20 @@ export function runCashFlowEngine(read: BankRead, dates: EngineInputDates): Rout
  */
 export function runCashFlowEngineWithInsights(
   read: BankRead,
-  dates: EngineInputDates
+  dates: EngineInputDates,
+  profile: UserProfile
 ): { summary: RouteSummary; insights: RouteInsights | null } {
-  const answer = callEngine(toPackageInput(read, dates));
+  const run = runEngineOnce(read, dates, profile);
+  return { summary: run.summary, insights: run.insights };
+}
+
+/** One engine run over a read: its answer, and the summary and insights read from it. */
+function runEngineOnce(
+  read: BankRead,
+  dates: EngineInputDates,
+  profile: UserProfile
+): { answer: unknown; summary: RouteSummary; insights: RouteInsights | null } {
+  const answer = callEngine(toPackageInput(read, dates), profile);
   const summary = summaryOf(answer, read);
   let insights: RouteInsights | null;
   try {
@@ -2589,7 +2718,87 @@ export function runCashFlowEngineWithInsights(
     console.warn(`[finance-engine] insights=unreadable cause=threw error=${loggedErrorName(error)}`);
     insights = null;
   }
-  return { summary, insights };
+  return { answer, summary, insights };
+}
+
+/**
+ * The nearest expected recurring charge: its date, what is due that day, and
+ * how many charges that is. Read by the chat only; no screen receives it.
+ */
+export interface NextRecurringCharge {
+  date: string;
+  /** The charges due that day, added up; null when one of them has no known amount. */
+  cents: number | null;
+  count: number;
+}
+
+/**
+ * The nearest expected recurring charge of one engine answer, read from the
+ * answer as unknown. A charge counts only when the engine had an expected
+ * date for it (not today's date used in its place) and that date has not
+ * passed. The amount is what the charge takes each time, not its monthly
+ * equivalent. Only dates, amounts and a count are read: never a charge's
+ * label or id.
+ *
+ * null when there is no such charge, when the answer's recurring part cannot
+ * be read, or when every connection's recurring read was empty, the case in
+ * which the summary shows recurring charges as unknown.
+ */
+export function nextRecurringChargeOf(answer: unknown, read: BankRead): NextRecurringCharge | null {
+  if (recurringAllEmpty(read.engineConnections)) return null;
+  const recurring = recordOf(recordOf(answer)?.recurring);
+  if (recurring === null || !Array.isArray(recurring.items)) return null;
+  let next: NextRecurringCharge | null = null;
+  for (let i = 0; i < recurring.items.length; i++) {
+    const item = recordOf(recurring.items[i]);
+    if (item === null) continue;
+    if (item.nextDateAssumedToday !== false || item.pastDue !== false) continue;
+    const date: unknown = item.nextDate;
+    if (!isEngineDate(date)) continue;
+    const cents = centsOf(item.basisCents);
+    if (next === null || date < next.date) {
+      next = { date, cents, count: 1 };
+    } else if (date === next.date) {
+      next = {
+        date: next.date,
+        cents: next.cents === null || cents === null ? null : next.cents + cents,
+        count: next.count + 1,
+      };
+    }
+  }
+  if (next !== null && next.cents !== null && !isCents(next.cents)) {
+    return { date: next.date, cents: null, count: next.count };
+  }
+  return next;
+}
+
+/**
+ * One engine run for the chat: the summary and the insights exactly as
+ * runCashFlowEngineWithInsights returns them, and the nearest expected
+ * recurring charge of the same answer (nextRecurringChargeOf). A next charge
+ * that cannot be read is null and never fails the rest. Throws as
+ * runCashFlowEngine does.
+ */
+export function runCashFlowEngineForChat(
+  read: BankRead,
+  dates: EngineInputDates,
+  profile: UserProfile
+): {
+  summary: RouteSummary;
+  insights: RouteInsights | null;
+  nextRecurring: NextRecurringCharge | null;
+} {
+  const run = runEngineOnce(read, dates, profile);
+  let nextRecurring: NextRecurringCharge | null;
+  try {
+    nextRecurring = nextRecurringChargeOf(run.answer, read);
+  } catch (error: unknown) {
+    console.warn(
+      `[finance-engine] next_recurring=unreadable cause=threw error=${loggedErrorName(error)}`
+    );
+    nextRecurring = null;
+  }
+  return { summary: run.summary, insights: run.insights, nextRecurring };
 }
 
 /** An error's name is written to the log only in this shape. */

@@ -29,6 +29,7 @@ import { AUTH_COPY } from "@/lib/authErrorCopy";
 import { getSurveyFieldsForUserProfile } from "@/lib/surveyResponseProfile";
 import { createSession, validateEmail } from "@/lib/validation";
 import { namesFromSyncResponse } from "@/lib/syncProfileNames";
+import { buildCallbackSyncBody } from "@/lib/syncProfileRequestBody";
 
 /**
  * "oauth": the page was reached from an OAuth redirect (or with nothing in
@@ -202,12 +203,11 @@ async function completeSignIn(mode: SignInMode, ctx: SignInContext) {
           Authorization: `Bearer ${session.access_token}`,
         },
         // The server takes email and metadata from the verified token,
-        // so only the id and display names are sent.
-        body: JSON.stringify({
-          id: user.id,
-          first_name: profile.firstName,
-          last_name: profile.lastName,
-        }),
+        // so only the id and display names are sent, each cut as the
+        // server cuts it so the body stays under the route's size limit.
+        body: JSON.stringify(
+          buildCallbackSyncBody(user.id, profile.firstName, profile.lastName)
+        ),
       });
       syncOk = syncRes.ok;
       if (syncOk) {
@@ -235,7 +235,8 @@ async function completeSignIn(mode: SignInMode, ctx: SignInContext) {
       // names this screen keeps: an email signup writes no names there, and
       // an account made by an earlier version of the signup may hold names
       // whoever sent that request chose. (The sync request above still sends
-      // whatever user_metadata held; the server decides what it stores.)
+      // the names user_metadata held, cut as the server cuts them; the server
+      // decides what it stores.)
       // The synced names, else the stored row, else empty; the survey that
       // follows asks for the first name.
       const stored = syncedNames ? null : await readStoredNames(client, user.id);
@@ -403,6 +404,12 @@ export default function AuthCallbackPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: resendEmail.trim().toLowerCase() }),
       });
+      // Too many requests from this network: its own fixed notice. Every
+      // other failure keeps the general one.
+      if (res.status === 429) {
+        setResendNotice(AUTH_COPY.RESEND_RATE_LIMITED);
+        return;
+      }
       setResendNotice(res.ok ? AUTH_COPY.RESEND_SENT : AUTH_COPY.RESEND_FAILED);
     } catch {
       setResendNotice(AUTH_COPY.RESEND_FAILED);

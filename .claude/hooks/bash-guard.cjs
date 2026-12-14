@@ -23,6 +23,20 @@
 //     path or starts a process in one, since on Windows that alone can
 //     authenticate to a remote host
 //   - commits when git is not found on PATH (absolute entries only)
+//   - runs git in another directory with the global option -C (as its own
+//     word or with the path attached), also after other global options that
+//     are listed in GIT_GLOBAL_FLAGS, carry their value after "=", or are
+//     listed in GIT_GLOBAL_WITH_VALUE, whose separate value the guard skips;
+//     -C after the subcommand (git log -C, git commit -C HEAD) is that
+//     subcommand's own option and passes. A rule that reads the command alone
+//     answers first; the -C block comes before the guard runs any git
+//   - runs git with any other option before the subcommand (one in neither
+//     list, and not a "--" long option with its value after "="), since a
+//     separate value it takes would be read as the subcommand and hide the
+//     rest of the command from every git rule. -v / --version / -h / --help
+//     end the global options: git turns them into the version or help
+//     subcommand and passes it every later word, so those words (-C, push
+//     --force or an unknown option alike) pass
 //   - force-pushes (--force, -f, --force-with-lease, +refspec)
 //   - edits in place with sed (-i / --in-place), which rewrites CRLF files
 // Anything else exits 0 with no output, so the normal permission flow applies.
@@ -37,14 +51,26 @@
 //   - git aliases, including ones defined on the spot with -c alias.*=...
 //   - config pulled in by -c include.path=... or includeIf
 //   - a GIT_COMMON_DIR assignment
+//   - git that is not the first word of a simple command, which every git
+//     rule here (add, commit, push, -C and the unknown global option block
+//     alike) misses: a { ...; } group, a shell keyword such as if / then /
+//     while, !, an uppercase GIT, a wrapper outside env / command / exec /
+//     time / nohup (timeout 5 git ...), or a backtick substitution, which is
+//     not analysed as $( ) is
+//   - a global option the lists describe wrongly: one in GIT_GLOBAL_FLAGS or
+//     spelled with "=" that git would still read with a separate value, or
+//     one in GIT_GLOBAL_WITH_VALUE that git reads without one; the lists
+//     follow the git(1) options of the git release they were checked against,
+//     plus --shallow-file, which git(1) does not document but git accepts
+//   - --exec-path=<dir>, which makes git look for its subcommand programs in
+//     another directory
 //   - a cd earlier on the line: the core.hooksPath and hook-file reads use
-//     git -C <dir> or the hook cwd
+//     the hook cwd (a commit with the user's own git -C is blocked before
+//     them; the guard passes that directory to the git it runs as -C)
 //   - a GIT_DIR exported earlier (export GIT_DIR=...; git commit); assignments
 //     are seen only in front of the git word itself
 //   - prefixes of --no-verify shorter than --no-veri
 //   - edits to .githooks/pre-commit itself, or to git config other than by -c
-//   - a relative -F path under git -C <dir>, which is resolved against the
-//     hook cwd, not <dir>
 //   - a network share reached indirectly: the UNC and device check reads only
 //     how a path is spelled, so a share mapped to a drive letter (Z:\...), a
 //     junction or symbolic link to one, a .git file whose gitdir (or a
@@ -97,6 +123,10 @@ const MESSAGES = {
     "bash-guard: commit is blocked because its repository directory (git -C, the hook cwd or the repository top) is a UNC or device path, which the guard does not open; commit from a local checkout.",
   networkMessageFile:
     "bash-guard: commit -F / --file names a UNC or device path, which the guard does not open; write the message to a local file and pass that.",
+  gitDashC:
+    "bash-guard: git -C <dir> is blocked; run the git command from the current directory without -C.",
+  gitUnknownGlobal:
+    "bash-guard: a git global option the guard does not know (before the subcommand) is blocked, since a value it takes could hide the subcommand; drop the option or ask the operator.",
   push: "bash-guard: force push is blocked; push without force or ask the operator.",
   sed: "bash-guard: sed -i rewrites line endings on this CRLF tree; use the Edit tool or perl -i and check the CR count.",
 };
@@ -451,7 +481,37 @@ function parseArgs(args, valueLetters, longWithValue, attachedOnly = [], abbrevi
   return { longs, shortLetters, operands, values };
 }
 
-const GIT_GLOBAL_WITH_VALUE = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--attr-source"];
+// Global options git reads before the subcommand. Those that take a separate
+// value (the next word) are in GIT_GLOBAL_WITH_VALUE; those that take none
+// are in GIT_GLOBAL_FLAGS. Anything else in that position is blocked: an
+// option the guard does not know may take a separate value, which would then
+// be read as the subcommand and hide the rest of the command from every git
+// rule. --shallow-file is not in git(1); it is listed because the git program
+// accepts it, with a separate value.
+// --exec-path takes its value only after "="; without one, it and --html-path,
+// --man-path and --info-path make git print a path and exit. The guard still
+// reads the next word as the subcommand, which can only over-block.
+const GIT_GLOBAL_WITH_VALUE = [
+  "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file",
+];
+// git turns these into the version or help subcommand, and every word after
+// them is an argument of that subcommand, not a global option.
+const GIT_GLOBAL_AS_SUBCOMMAND = ["-v", "--version", "-h", "--help"];
+const GIT_GLOBAL_FLAGS = [
+  "-p", "--paginate", "-P", "--no-pager",
+  "--exec-path", "--html-path", "--man-path", "--info-path",
+  "--bare", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice",
+  "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
+];
+
+// True for a global option the guard can step over without reading a value
+// from the next word: a known flag, a long option with its value after "=",
+// or -C with the path attached.
+function isSingleWordGlobalOption(a) {
+  if (GIT_GLOBAL_FLAGS.includes(a)) return true;
+  if (a.startsWith("--") && a.indexOf("=") > 2) return true;
+  return a.startsWith("-C") && a.length > 2;
+}
 
 // Git accepts any unambiguous prefix of a long option, so --al is --all and
 // --upd is --update. A long option counts as one of the given names when it
@@ -573,8 +633,9 @@ function runGit(repoDir, args) {
 }
 
 // The pre-commit hook in .githooks refuses commits on main, so a commit must
-// run where git will find it. Reads core.hooksPath in repoDir (the git -C
-// directory, or the hook cwd); anything other than ".githooks", including
+// run where git will find it. Reads core.hooksPath in repoDir (the hook cwd,
+// since a commit with the user's own git -C is blocked before this read),
+// passing it to git as -C; anything other than ".githooks", including
 // unset or unreadable, blocks.
 function checkHooksPath(repoDir) {
   if (runGit(repoDir, ["config", "--get", "core.hooksPath"]) !== ".githooks") return MESSAGES.hooksPathUnset;
@@ -612,7 +673,7 @@ function isNoVerify(longName) {
   return longName.length >= "--no-veri".length && "--no-verify".startsWith(longName);
 }
 
-function checkGitCommit(args, raw, cwd, repoDir, networkDirArg) {
+function checkGitCommit(args, raw, cwd, repoDir, networkDirArg, dashC) {
   const p = parseArgs(
     args,
     ["m", "F", "c", "C", "t", "u", "S"],
@@ -647,6 +708,8 @@ function checkGitCommit(args, raw, cwd, repoDir, networkDirArg) {
     }
   }
   if (networkDirArg || isNetworkOrDevicePath(repoDir)) return MESSAGES.networkRepoDir;
+  // Before git is looked up or run: a -C commit never starts a git process.
+  if (dashC) return MESSAGES.gitDashC;
   if (!resolveGit()) return MESSAGES.gitNotFound;
   return checkHooksPath(repoDir) || checkHookFile(repoDir);
 }
@@ -706,8 +769,13 @@ function checkCommand(cmd, cwd, depth) {
     // Windows would turn //host into /host).
     let networkDirArg = false;
     let gitDirOption = false;
+    // -C in global-option position, as "-C <dir>" or with the path attached.
+    let dashC = false;
     while (k < args.length && args[k].startsWith("-")) {
       const a = args[k];
+      // Read as the subcommand below, which no rule of its own matches.
+      if (GIT_GLOBAL_AS_SUBCOMMAND.includes(a)) break;
+      if (a.startsWith("-C")) dashC = true;
       if (a.startsWith("--config-env=") && HOOKS_PATH_SETTING.test(a.slice("--config-env=".length))) {
         return MESSAGES.hooksPathOverride;
       }
@@ -724,19 +792,23 @@ function checkCommand(cmd, cwd, depth) {
           repoDir = path.resolve(repoDir, v);
         }
         k += 2;
-      } else {
+      } else if (isSingleWordGlobalOption(a)) {
         k += 1;
+      } else {
+        return MESSAGES.gitUnknownGlobal;
       }
     }
     const sub = args[k];
     const rest = args.slice(k + 1);
+    const dashCReason = dashC ? MESSAGES.gitDashC : null;
     // git stage is a built-in synonym of git add, not an alias.
-    if (sub === "add" || sub === "stage") return checkGitAdd(rest);
+    if (sub === "add" || sub === "stage") return checkGitAdd(rest) || dashCReason;
     if (sub === "commit") {
       if (gitDirEnv || gitDirOption) return MESSAGES.gitDirOverride;
-      return checkGitCommit(rest, cmd.raw, cwd, repoDir, networkDirArg);
+      return checkGitCommit(rest, cmd.raw, cwd, repoDir, networkDirArg, dashC);
     }
-    if (sub === "push") return checkGitPush(rest);
+    if (sub === "push") return checkGitPush(rest) || dashCReason;
+    return dashCReason;
   }
   return null;
 }

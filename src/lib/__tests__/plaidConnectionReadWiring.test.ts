@@ -71,7 +71,7 @@ import { describe, it, expect } from "vitest";
  *
  * A real behavioral regression line — calling the handler and asserting on the
  * response — needs the route reached with the connection read forced to fail.
- * The route authenticates first, and passing `authenticate()` offline requires
+ * The route authenticates first, and passing that check offline requires
  * either a mock or a dependency seam cut through the auth boundary in production
  * code.
  *
@@ -84,7 +84,7 @@ import { describe, it, expect } from "vitest";
  * would now be a description of the suite that the suite contradicts.
  *
  * The auth seam has since been crossed too. Route tests now fake the token
- * verification under authenticate() and call the handler: the chat route's
+ * verification (resolveRequestAuth()) and call the handler: the chat route's
  * tests do, and financeSummaryRoute.test.ts does for /api/finance/summary,
  * including a failed connection read answered as a 500. For a route that has
  * such a test, this file is a second, textual line; for a route that does not,

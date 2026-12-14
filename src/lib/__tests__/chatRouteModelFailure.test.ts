@@ -59,6 +59,7 @@ vi.mock("@/lib/crisisNoticeTally", () => ({
 
 vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: async () => USER_ID,
+  resolveRequestAuth: async () => ({ ok: true, user: { id: USER_ID } }),
 }));
 
 vi.mock("@/lib/supabase", () => ({
@@ -486,7 +487,11 @@ describe("responses that are not a failed model attempt keep their own shape", (
     const res = await post();
     expect(res.status).toBe(503);
     expect(res.json).toEqual({
-      error: "AI provider is not configured. Set OPENROUTER_API_KEY.",
+      error: "Please try again later.",
+      code: "CHAT_PROVIDER_UNCONFIGURED",
     });
+    // The body names no environment variable.
+    expect(JSON.stringify(res.json)).not.toMatch(/OPENROUTER|[A-Z][A-Z0-9]*_[A-Z0-9_]*KEY/);
+    expect(fetchCalls).toBe(0);
   });
 });

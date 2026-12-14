@@ -191,7 +191,7 @@ const LOOP_HEAD = `      // Which optional blocks the system prompt carries, for
         memory: memoryBlock !== "",
         plaidScaffold: capabilityScaffoldDecision.allowed,
         balance: plaidBalancesInjected,
-        financialSnapshot: false,
+        financialSnapshot: ownFiguresInjected,
       };
       let attemptIndex = 0;
 

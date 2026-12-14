@@ -123,9 +123,12 @@ describe("survey route wiring: email signup step", () => {
     expect(step).toMatch(
       /return NextResponse\.json\(check\.result\.body, \{ status: check\.result\.status \}\);\s*\}\s*$/
     );
-    // Nothing is awaited between the check and the answer but the body read.
+    // Nothing is awaited between the check and the answer but the body read
+    // and the per-network limit, which reads no part of the address.
     const beforeAfter = step.slice(0, step.indexOf("after(() =>"));
-    expect(beforeAfter.split("await ").length - 1).toBe(1);
+    expect(beforeAfter.split("await ").length - 1).toBe(2);
+    const awaits = beforeAfter.split("await ").slice(1);
+    expect(awaits[1].startsWith("preloginGate({")).toBe(true);
   });
 
   it("W2 passes the real SIGNUP_DISABLED gate", () => {

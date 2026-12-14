@@ -50,7 +50,7 @@ export default function DebtTab({ tab }: { tab: TabView<DebtTabValue> }) {
             {line}
           </p>
         ))}
-        {value.emptyLine !== null && <p className="mt-2 text-[15px] text-ui-ink">{value.emptyLine}</p>}
+        {value.emptyLine !== null && <p className="mt-2 text-[15px] text-ui-muted">{value.emptyLine}</p>}
       </section>
 
       {value.cards.length > 0 && (

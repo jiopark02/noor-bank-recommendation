@@ -303,6 +303,7 @@ describe("account export: what each section reads", () => {
     household_invites: "invited_by",
     household_invite_issues: "user_id",
     account_reauth_codes: "user_id",
+    user_engine_settings: "user_id",
     joint_goals_created: "created_by",
     household_invites_received: "invitee_email",
   };
@@ -333,6 +334,7 @@ describe("account export: what each section reads", () => {
     household_invites: "id",
     household_invite_issues: "user_id",
     account_reauth_codes: "user_id",
+    user_engine_settings: "user_id",
   };
 
   it("E5 the file carries exactly these top-level keys", async () => {
@@ -363,6 +365,7 @@ describe("account export: what each section reads", () => {
         "household_invites",
         "household_invite_issues",
         "account_reauth_codes",
+        "user_engine_settings",
         "joint_goals_created",
         "household_invites_received",
       ].sort()
@@ -617,6 +620,7 @@ describe("account export: explicit column lists match the schema", () => {
     "goals",
     "household_invite_issues",
     "account_reauth_codes",
+    "user_engine_settings",
   ];
 
   /**
@@ -1109,15 +1113,17 @@ describe("account export route: identity", () => {
     .replace(/\/\/.*$/gm, "");
 
   it("E12 the caller's id, address and confirmation come from the verified token, before any client is built, and nowhere else", () => {
-    const auth = ROUTE.indexOf(
-      "const user = await getAuthenticatedUserFromRequest(request);"
-    );
-    const unauthorized = ROUTE.indexOf("if (!user)");
+    // Exempt from the acceptance check: a user who does not accept the legal
+    // documents can still have their data.
+    const auth = ROUTE.indexOf('const auth = await resolveRequestAuth(request, { consent: "exempt" });');
+    const unauthorized = ROUTE.indexOf("if (!auth.ok)");
     const admin = ROUTE.indexOf("createAdminClient()");
     expect(auth).toBeGreaterThan(-1);
     expect(unauthorized).toBeGreaterThan(auth);
     expect(admin).toBeGreaterThan(unauthorized);
-    expect(ROUTE.slice(unauthorized, admin)).toContain("status: 401");
+    expect(ROUTE.slice(unauthorized, admin)).toContain(
+      'authRefusalResponse("account-export", auth.cause)'
+    );
 
     expect(ROUTE).not.toMatch(/request\.(json|text|formData|body|nextUrl|url)|searchParams/);
     expect(ROUTE).not.toContain("getAuthenticatedUserIdFromRequest");

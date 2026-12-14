@@ -37,6 +37,10 @@ vi.mock("@/lib/chatUsageLedger", async (importOriginal) => ({
 
 vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: async () => "00000000-0000-4000-8000-000000000001",
+  resolveRequestAuth: async () => ({
+    ok: true,
+    user: { id: "00000000-0000-4000-8000-000000000001" },
+  }),
 }));
 
 /** One connected bank, whatever columns or filters the read asks for. */

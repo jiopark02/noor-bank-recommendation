@@ -32,6 +32,9 @@ vi.mock("../supabase", () => ({
 
 import { getPlaidChatState } from "../plaidChatState";
 
+/** The request's date, which the caller decides and hands over. */
+const UTC_TODAY = { today: "2026-11-11", dateBasis: "utc" as const, timeZone: null };
+
 /**
  * supabase.from(...).select(...).eq(...).order(...)  ->  { data, error }
  *
@@ -67,7 +70,7 @@ describe("getPlaidChatState — the connection read is scoped to the owning user
     const stub = clientResolving({ data: [], error: null });
     createServerClientMock.mockReturnValue(stub.client);
 
-    await getPlaidChatState("user_scope_9", { depth: "connection" });
+    await getPlaidChatState("user_scope_9", { depth: "connection", userToday: UTC_TODAY });
 
     expect(stub.from).toHaveBeenCalledTimes(1);
     expect(stub.from).toHaveBeenCalledWith("plaid_connections");
@@ -89,6 +92,7 @@ describe("getPlaidChatState — the connection read is scoped to the owning user
 
     const state = await getPlaidChatState("user_scope_9", {
       depth: "connection",
+      userToday: UTC_TODAY,
     });
 
     expect(state.connected).toBe(true);

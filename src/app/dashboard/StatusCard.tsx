@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import type { DashboardStatus } from "@/lib/bankSummaryView";
+import type { BreakdownLine, DashboardStatus, KeepBreakdown } from "@/lib/bankSummaryView";
+import SafetyFloorPicker from "./SafetyFloorPicker";
 
 // The card's background and dot follow its state; no border. Every string
 // comes from dashboardStatus; this file only lays them out.
@@ -19,15 +20,89 @@ const DOT: Record<DashboardStatus["kind"], string> = {
 };
 
 /**
- * The status card at the top of the dashboard: one dot and one line. When
- * the status carries a cushion line, the status line opens it. A short
- * status may carry one link row to where the move can be made; it only goes
- * somewhere, it changes nothing.
+ * One row of the breakdown, with the mark the line carries when its amount is
+ * taken away. `children`, when given, is drawn under the row's words and
+ * amount, inside the same list item.
  */
-export default function StatusCard({ status }: { status: DashboardStatus }) {
+function Row({ line, sub, children }: { line: BreakdownLine; sub: boolean; children?: ReactNode }) {
+  return (
+    <li className={sub ? "pl-3 text-[13px] text-ui-muted" : "text-[14px] text-ui-ink"}>
+      <div className="flex items-baseline justify-between gap-3">
+        <span>{line.label}</span>
+        <span className="ui-amount shrink-0">
+          {line.takenAway !== undefined && (
+            <>
+              <span aria-hidden="true">{line.takenAway.shown}</span>
+              <span className="sr-only">{line.takenAway.spoken}</span>
+            </>
+          )}
+          {line.amount}
+        </span>
+      </div>
+      {children}
+    </li>
+  );
+}
+
+/**
+ * How the figure was reached: the lines keepBreakdown gives, in its order.
+ * The line that carries the floor in use (the safety floor's) also draws the
+ * choice of floor under it; no other line does, and without a breakdown there
+ * is no choice to draw.
+ */
+function Breakdown({
+  breakdown,
+  onFloorSaved,
+}: {
+  breakdown: KeepBreakdown;
+  onFloorSaved: (mode: "quiet") => Promise<boolean>;
+}) {
+  return (
+    <div className="px-4 pb-4 pl-9">
+      <ul className="space-y-1">
+        <Row line={breakdown.spendable} sub={false} />
+        {breakdown.approvedMoves !== null && <Row line={breakdown.approvedMoves} sub={false} />}
+        <Row line={breakdown.keptBack} sub={false} />
+        {breakdown.kept.map((line) => (
+          <Row key={line.label} line={line} sub>
+            {line.floor !== undefined && (
+              <SafetyFloorPicker
+                floor={line.floor}
+                spendableCents={breakdown.spendable.cents}
+                onSaved={onFloorSaved}
+              />
+            )}
+          </Row>
+        ))}
+      </ul>
+      <ul className="mt-2 border-t border-ui-line pt-2">
+        <Row line={breakdown.result} sub={false} />
+      </ul>
+      <p className="mt-2 text-[13px] text-ui-muted">{breakdown.note}</p>
+    </div>
+  );
+}
+
+/**
+ * The status card at the top of the dashboard: one dot and one line. When
+ * the status carries a breakdown, the status line opens it. A short or free
+ * status may carry one link row to where the move can be made; it only goes
+ * somewhere, it changes nothing. The open breakdown offers the choice of
+ * safety floor on its own line (SafetyFloorPicker); `onFloorSaved` is called
+ * after a save, for the screen to read the figures again without dropping
+ * what it shows, and answers whether they are now up to date.
+ */
+export default function StatusCard({
+  status,
+  onFloorSaved,
+}: {
+  status: DashboardStatus;
+  onFloorSaved: (mode: "quiet") => Promise<boolean>;
+}) {
   const [open, setOpen] = useState(false);
-  const cushion = status.kind === "held_back" ? null : status.cushion;
-  const action = status.kind === "short" ? status.action : null;
+  const breakdown = status.kind === "held_back" ? null : status.breakdown;
+  const action =
+    status.kind === "short" ? status.action : status.kind === "free" ? status.action ?? null : null;
 
   const head = (
     <>
@@ -38,7 +113,7 @@ export default function StatusCard({ status }: { status: DashboardStatus }) {
 
   return (
     <div className={`rounded-ui-lg ${SURFACE[status.kind]}`}>
-      {cushion !== null ? (
+      {breakdown !== null ? (
         <button
           type="button"
           onClick={() => setOpen((was) => !was)}
@@ -50,7 +125,7 @@ export default function StatusCard({ status }: { status: DashboardStatus }) {
       ) : (
         <div className="flex items-start gap-3 px-4 py-4">{head}</div>
       )}
-      {cushion !== null && open && <p className="px-4 pb-4 pl-9 text-[14px] text-ui-muted">{cushion}</p>}
+      {breakdown !== null && open && <Breakdown breakdown={breakdown} onFloorSaved={onFloorSaved} />}
       {action !== null && (
         <Link
           href={action.href}

@@ -5,9 +5,10 @@ import { describe, it, expect } from "vitest";
 /**
  * Every response POST /api/chat returns after the body has parsed goes through
  * respond(), which attaches the crisis notice. Only the three returns before
- * detection — unauthenticated, a body over the byte ceiling, a body that does
- * not parse — build a response directly. A new return that calls
- * NextResponse.json in POST, or one moved above detection, fails here.
+ * detection — unauthenticated (through authRefusalResponse), a body over the
+ * byte ceiling, a body that does not parse — build a response without it. A
+ * new return that calls NextResponse.json or authRefusalResponse in POST, or
+ * one moved above detection, fails here.
  * chatRouteCrisis.test.ts executes each return; this probe also covers the
  * returns where a signal cannot occur (no user message, a blank message), so
  * no execution test can see them bypass respond().
@@ -51,10 +52,13 @@ describe("chat route: responses after parsing go through respond()", () => {
     expect(detection).toBeLessThan(post.indexOf("windowChatMessages(parsedMessages)"));
   });
 
-  it("builds a response directly only in the three returns before detection", () => {
+  it("builds a response without respond() only in the three returns before detection", () => {
     const direct = indexesOf(post, "NextResponse.json(");
-    expect(direct).toHaveLength(3);
+    expect(direct).toHaveLength(2);
     for (const at of direct) expect(at).toBeLessThan(detection);
+    const refusal = indexesOf(post, "authRefusalResponse(");
+    expect(refusal).toHaveLength(1);
+    expect(refusal[0]).toBeLessThan(detection);
   });
 
   it("the outer catch answers through respond()", () => {

@@ -251,6 +251,11 @@ DO NOT EXTRACT:
   cash rent, unlinked accounts, scholarship dates).
   OK: "User receives about $800 a month from family abroad, in cash."
   NG: "User has $3,000 in checking."
+- Amounts Noor states from the user's connected accounts: balances, transaction amounts,
+  monthly average income or spending, spending by group or category, safe to spend,
+  recurring charge amounts or totals, and any other total or average. Do not make them
+  facts, even when the user repeats one back.
+  NG: "User spends about $2,900 a month."   (a figure Noor computed from the bank feed)
 - Full sensitive identifiers (complete SSN, full card numbers).
 - Immigration or visa status: visa type, F-1, OPT, CPT, I-20, work authorization, or
   residency status. Do not store it under any category.

@@ -246,7 +246,7 @@ describe("extractor", () => {
  */
 const CONSOLE_CALL_COUNTS: Record<keyof typeof FILES, number> = {
   cronRuns: 3,
-  survey: 7,
+  survey: 8,
   waitlist: 3,
   syncProfile: 2,
   email: 4,

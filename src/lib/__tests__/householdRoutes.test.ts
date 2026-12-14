@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { makeFakeClient, type FakeOptions } from "./householdFakeClient";
+import { withAcceptedConsent } from "./consentStub";
 
 /**
  * The /api/household routes, executed. The real routes, householdGate, the
@@ -57,6 +58,7 @@ vi.mock("@/lib/supabase", () => ({
           : { data: { user: null }, error: null };
       },
     },
+    from: withAcceptedConsent(),
   }),
   createAdminClient: () => {
     state.adminClientCalls++;

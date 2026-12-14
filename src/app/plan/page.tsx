@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { BottomNav, Header } from "@/components/layout";
+import { PLAN_COLUMN_WIDTH } from "@/components/layout/columnWidth";
 import { readSession } from "@/lib/supabase-browser";
 import {
   PROTECTED_SESSION_RETRY,
@@ -60,18 +61,18 @@ export default function PlanPage() {
   // hung until the page recreates it.
   if (sessionDelayed) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white px-6">
+      <div className="min-h-screen flex items-center justify-center bg-white px-6 font-ui">
         <div className="max-w-sm w-full text-center">
-          <h1 className="text-xl font-semibold text-black mb-2">
+          <h1 className="font-display text-[24px] text-ui-ink mb-2">
             We couldn&apos;t confirm your sign-in
           </h1>
-          <p className="text-gray-500 mb-6">
+          <p className="text-[15px] text-ui-muted mb-6">
             Please check your connection and try again.
           </p>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="w-full py-3 bg-black text-white rounded-xl font-medium hover:bg-gray-800 transition-colors"
+            className="w-full min-h-[44px] bg-ui-ink text-white rounded-ui-lg text-[15px]"
           >
             Try again
           </button>
@@ -95,7 +96,7 @@ export default function PlanPage() {
   return (
     <div className="min-h-screen bg-white">
       <Header />
-      <main className="max-w-2xl mx-auto px-[22px] py-8">
+      <main className={`${PLAN_COLUMN_WIDTH} mx-auto px-[22px] py-8`}>
         <h1 className="font-display text-[30px] text-ui-ink">Plan</h1>
         <PlanContent />
       </main>

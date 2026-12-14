@@ -1084,3 +1084,162 @@ describe("storeResultFromInsert", () => {
     });
   });
 });
+
+describe("the store refuses at the limit under its lock", () => {
+  // Step 1 counted below the limit, then another exchange of the same user
+  // stored first; the store's own count under the lock is at the limit.
+  it("answers 422 CONNECTION_LIMIT_REACHED and revokes the new Item exactly once", async () => {
+    // MUTATION: treating kind `limit` as success, folding it into the
+    // ambiguous re-read, or returning without the compensating revocation.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue({ ok: false, kind: "limit", dbErrorCode: null });
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(422);
+    expect(out.body.code).toBe("CONNECTION_LIMIT_REACHED");
+    expect(out.body.error).toBe(
+      `You can connect up to ${CONNECTION_LIMIT} banks. Remove one to add another.`
+    );
+    expect(deps.store).toHaveBeenCalledTimes(1);
+    expect(deps.itemRemove).toHaveBeenCalledTimes(1);
+    expect(deps.itemRemove).toHaveBeenCalledWith(ACCESS_SENTINEL);
+    expect(deps.itemRemove.mock.invocationCallOrder[0]).toBeGreaterThan(
+      deps.store.mock.invocationCallOrder[0]
+    );
+    // Step 4's read, then one read of this Item's row before revoking.
+    expect(deps.findOwnItem).toHaveBeenCalledTimes(2);
+    expect(
+      deps.lines.some(
+        (l) => l.includes(`item_id=${NEW_ITEM}`) && l.includes("refused=store_limit")
+      )
+    ).toBe(true);
+    expect(deps.lines.some((l) => l.includes("compensate=revoked"))).toBe(true);
+    expect(deps.lines.some((l) => l.includes("resolved="))).toBe(false);
+    expect(deps.lines.some((l) => l.includes("store_failed"))).toBe(false);
+    expect(deps.lines.join("\n")).not.toContain(ACCESS_SENTINEL);
+  });
+
+  it("answers the same 422 even when the revocation fails", async () => {
+    // MUTATION: letting a failed compensating revocation change the answer.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue({ ok: false, kind: "limit", dbErrorCode: null });
+    deps.itemRemove.mockRejectedValue(plaidRejection("INTERNAL_SERVER_ERROR", "API_ERROR", 500));
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(422);
+    expect(out.body.code).toBe("CONNECTION_LIMIT_REACHED");
+    expect(deps.itemRemove).toHaveBeenCalledTimes(1);
+    expect(deps.lines.some((l) => l.includes("compensate=failed"))).toBe(true);
+  });
+
+  it("treats a lock wait that ran out (55P03) as a definite rejection: revoke and 500", async () => {
+    // MUTATION: adding class 55 to the ambiguous codes, which would re-read
+    // instead of revoking.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue({ ok: false, kind: "db", dbErrorCode: "55P03" });
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(500);
+    expect(out.body.code).toBe("CONNECTION_SAVE_FAILED");
+    expect(deps.itemRemove).toHaveBeenCalledTimes(1);
+    expect(deps.findOwnItem).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a limit answer is decided by this Item's row, as a unique violation is", () => {
+  // The store function counts before it inserts, so a row for this Item that
+  // is already counted turns what would be a 23505 into a limit answer.
+  const NO_ROW = { ok: true as const, connection: null };
+  const LIMIT = { ok: false as const, kind: "limit" as const, dbErrorCode: null };
+  const ROW = {
+    ok: true as const,
+    connection: { institution_name: "Counted Bank", institution_id: "ins_counted" },
+  };
+
+  it("answers 200 with the row's values and never revokes when the row exists", async () => {
+    // MUTATION: revoking on a limit answer without reading the row, or
+    // revoking even when the read finds the row.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue(LIMIT);
+    deps.findOwnItem.mockResolvedValueOnce(NO_ROW).mockResolvedValueOnce(ROW);
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(200);
+    expect(out.body.success).toBe(true);
+    expect(out.body.institutionName).toBe("Counted Bank");
+    expect(out.body.institutionId).toBe("ins_counted");
+    expect(deps.itemRemove).not.toHaveBeenCalled();
+    expect(deps.findOwnItem).toHaveBeenCalledTimes(2);
+    expect(deps.lines.some((l) => l.includes("refused="))).toBe(false);
+    expect(
+      deps.lines.some(
+        (l) => l.includes(`item_id=${NEW_ITEM}`) && l.includes("resolved=already_stored stage=limit")
+      )
+    ).toBe(true);
+  });
+
+  it("answers 422 and revokes exactly once when the read finds no row", async () => {
+    // MUTATION: answering anything but the limit refusal when the row is
+    // absent, or skipping the compensating revocation.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue(LIMIT);
+    deps.findOwnItem.mockResolvedValueOnce(NO_ROW).mockResolvedValueOnce(NO_ROW);
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(422);
+    expect(out.body.code).toBe("CONNECTION_LIMIT_REACHED");
+    expect(deps.itemRemove).toHaveBeenCalledTimes(1);
+    expect(deps.itemRemove).toHaveBeenCalledWith(ACCESS_SENTINEL);
+    expect(deps.itemRemove.mock.invocationCallOrder[0]).toBeGreaterThan(
+      deps.findOwnItem.mock.invocationCallOrder[1]
+    );
+  });
+
+  it("retries a failed read once and finds the row: 200, no revoke", async () => {
+    // MUTATION: removing the retry of the read on the limit answer.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue(LIMIT);
+    deps.findOwnItem
+      .mockResolvedValueOnce(NO_ROW)
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce(ROW);
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(200);
+    expect(deps.itemRemove).not.toHaveBeenCalled();
+    expect(deps.findOwnItem).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ["reports a failure", () => ({ ok: false as const })],
+    ["throws", () => {
+      throw new Error("read failed");
+    }],
+  ])("when the read %s twice, answers as a unique violation's failed read does", async (_n, failedRead) => {
+    // MUTATION: reading a failed read as "no row" (revoking and answering
+    // 422), or answering differently from the unique-violation path.
+    const limited = passingDeps();
+    limited.store.mockResolvedValue(LIMIT);
+    limited.findOwnItem
+      .mockResolvedValueOnce(NO_ROW)
+      .mockImplementation(async () => failedRead());
+    const fromLimit = response(await exchangeForUser(USER, INPUT, limited));
+
+    const conflicted = passingDeps();
+    conflicted.store.mockResolvedValue({ ok: false, kind: "unique_violation", dbErrorCode: "23505" });
+    conflicted.findOwnItem
+      .mockResolvedValueOnce(NO_ROW)
+      .mockImplementation(async () => failedRead());
+    const fromConflict = response(await exchangeForUser(USER, INPUT, conflicted));
+
+    expect(fromLimit.status).toBe(500);
+    expect(fromLimit.body.code).toBe("CONNECTION_SAVE_FAILED");
+    expect(fromLimit.status).toBe(fromConflict.status);
+    expect(fromLimit.body).toEqual(fromConflict.body);
+    expect(limited.itemRemove).not.toHaveBeenCalled();
+    expect(limited.itemRemove.mock.calls.length).toBe(conflicted.itemRemove.mock.calls.length);
+    expect(limited.findOwnItem).toHaveBeenCalledTimes(3);
+    expect(
+      limited.lines.some(
+        (l) =>
+          l.includes(`item_id=${NEW_ITEM}`) &&
+          l.includes("refused=store_limit revoke=skipped reason=recheck_read_failed")
+      )
+    ).toBe(true);
+    expect(limited.lines.some((l) => l.includes("compensate="))).toBe(false);
+  });
+});

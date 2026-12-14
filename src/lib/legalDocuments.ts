@@ -1,9 +1,12 @@
 /**
- * Text of the Terms of Service and Privacy Policy shown on /terms and /privacy.
+ * Text of the Terms of Service and Privacy Policy: the one copy, rendered by
+ * /terms, /privacy and the modals of src/app/survey/page.tsx, where a user
+ * accepts them.
  *
- * The signup modals in src/app/survey/page.tsx carry their own hardcoded copy of
- * the same text. legalDocumentsParity.test.ts fails when the two drift apart, so
- * a wording change has to land in both places in the same commit.
+ * Each document's version is named in src/lib/legalVersions.ts by the sha256
+ * of this text. A wording change here is a new version: legalVersions.test.ts
+ * fails until the version there is changed too, and every user is then asked
+ * to accept the new text.
  *
  * `titleKey` is the messages/en.json key the survey modal header uses; the
  * pages read their heading through the same key.

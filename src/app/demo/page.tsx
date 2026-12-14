@@ -8,7 +8,7 @@ import { FONT, GRADIENT, SURFACE, INK, LINE, ensureDemoSession } from './_lib';
 const STEPS = [
   'Creating your demo session…',
   'Loading sample profile…',
-  'Generating bank recommendations…',
+  'Preparing sample transactions…',
 ];
 
 export default function DemoEntryPage() {

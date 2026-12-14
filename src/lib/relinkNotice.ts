@@ -18,10 +18,10 @@
  *
  *   session_ended       - the browser's own session read said there is no
  *                         session. Nothing else is called this.
- *   sign_in_unconfirmed - the route did not authenticate the request. That is
- *                         not known to be an ended session: the route answers
- *                         the same way when the auth server gave it no usable
- *                         answer. Worth another try.
+ *   sign_in_unconfirmed - the route did not authenticate the request: it
+ *                         refused the token, or the auth server gave it no
+ *                         usable answer. Neither is known to be an ended
+ *                         session. Worth another try.
  *   token_refused       - Plaid no longer has the Item the stored token names;
  *                         asking again cannot help, the bank has to be removed
  *                         and connected anew.

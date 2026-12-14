@@ -55,12 +55,15 @@
 // The AAD is `v1:<userId>`, so a ciphertext is bound to the row that owns it.
 // A ciphertext copied out of user A's row and into user B's fails to decrypt
 // instead of silently handing A's bank access to B. This is only worth
-// anything if the userId string is byte-identical at write and at read: every
-// call site derives it from getAuthenticatedUserIdFromRequest() (i.e. Supabase
-// `user.id`) and applies NO trimming, casing or substitution. An AAD mismatch
-// surfaces here as reason "auth_failed", which is indistinguishable from a
-// wrong key — it is invisible to tsc and to the unit tests, so it is checked by
-// reading the call sites, not by the type system.
+// anything if the userId string is byte-identical at write and at read: it is
+// the id of the row's owner. For the caller's own rows that is the id of the
+// verified token (resolveRequestAuth(), i.e. Supabase `user.id`); for a
+// connection shared with the caller it is the owner id
+// household_shared_connections returns with the row. No call site applies
+// trimming, casing or substitution. An AAD mismatch surfaces here as reason
+// "auth_failed", which is indistinguishable from a wrong key — it is invisible
+// to tsc and to the unit tests, so it is checked by reading the call sites, not
+// by the type system.
 //
 // FAIL-CLOSED, WITHOUT EXCEPTION
 // Every failure below throws. Nothing here returns "", returns the input

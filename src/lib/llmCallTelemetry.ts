@@ -47,6 +47,10 @@ export interface ChatPromptBlocks {
   memory: boolean;
   plaidScaffold: boolean;
   balance: boolean;
+  /**
+   * The prompt carries the block of figures the finance engine computed from
+   * the user's own banks, whether or not each figure in it was available.
+   */
   financialSnapshot: boolean;
 }
 

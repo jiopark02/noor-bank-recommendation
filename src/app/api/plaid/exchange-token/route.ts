@@ -10,14 +10,17 @@ import {
   countPlaidConnections,
   getActivePlaidConnectionByInstitution,
   getPlaidConnectionByItemId,
-  plaidAuthRefusal,
   storePlaidConnection,
   handlePlaidError,
 } from "@/lib/plaidApiUtils";
-import { isSupabaseAdminConfigured } from "@/lib/supabase";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import { isPlaidTokenCryptoConfigured } from "@/lib/plaidTokenCrypto";
 import { liveRevocationDeps } from "@/lib/plaidRevocation";
-import { exchangeForUser, INSTITUTION_NAME_MAX } from "@/lib/plaidExchange";
+import {
+  CONNECTION_LIMIT,
+  exchangeForUser,
+  INSTITUTION_NAME_MAX,
+} from "@/lib/plaidExchange";
 
 // Literal, because the platform reads it statically. Must equal
 // PLAID_REVOKE_ROUTE_MAX_DURATION_SECONDS (plaidRevocation.ts); a test holds it.
@@ -53,32 +56,29 @@ function capInstitutionId(value: string | undefined): string | undefined {
  */
 export async function POST(request: NextRequest) {
   try {
+    // Authentication first: whether Plaid or the token key is configured is
+    // told only to a verified user. A refused token is a 401; a fault on our
+    // side (Supabase configuration, a missing service-role key on a request
+    // with a token, or no usable answer from the auth server) is a 503 with a
+    // code. The connect flow reads every one of these as an answer sent
+    // before the public token was used, so the token is kept.
+    const auth = await authenticateWithCause(request);
+    if (!auth.ok) {
+      return authRefusalResponse("plaid-exchange-token", auth.cause);
+    }
+
     if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
       // Refuse BEFORE the exchange, not after. Without
       // PLAID_TOKEN_ENCRYPTION_KEY the token cannot be stored, so every
       // exchange would mint an Item only to revoke it again. Checking here
-      // means the failure costs nothing.
+      // means the failure costs nothing. The same body and code
+      // /api/plaid/disconnect sends for the same condition; the name of the
+      // missing setting reaches no one. The connect flow reads this code as
+      // an answer sent before the token was used, so the token is kept.
       return NextResponse.json(
-        { error: "Plaid is not configured" },
+        { error: SERVER_FAULT_MESSAGE, code: "PLAID_CRYPTO_UNCONFIGURED" },
         { status: 503 }
       );
-    }
-
-    // The service-role key must exist before the token is verified: verifying
-    // builds a server client, which cannot be built without the key, and that
-    // would come back as "no user" — a 401 that blames the caller's session
-    // for our configuration. Same status, code and message as the same gate in
-    // /api/plaid/relink. It reads configuration only.
-    if (!isSupabaseAdminConfigured()) {
-      return NextResponse.json(
-        { error: SERVER_FAULT_MESSAGE, code: "ADMIN_UNCONFIGURED" },
-        { status: 503 }
-      );
-    }
-
-    const auth = await authenticateWithCause(request);
-    if (!auth.ok) {
-      return plaidAuthRefusal("exchange-token", auth.cause);
     }
 
     const { userId, body } = auth;
@@ -124,8 +124,17 @@ export async function POST(request: NextRequest) {
           };
         },
         findOwnItem: (id, itemId) => getPlaidConnectionByItemId(id, itemId),
+        // The limit the store holds under its lock is the same constant the
+        // exchange checks before minting.
         store: (id, token, itemId, institutionName, institutionId) =>
-          storePlaidConnection(id, token, itemId, institutionName, institutionId),
+          storePlaidConnection(
+            id,
+            token,
+            itemId,
+            institutionName,
+            institutionId,
+            CONNECTION_LIMIT
+          ),
         itemRemove: liveRevocationDeps().itemRemove,
         plaidEnvironment: PLAID_ENVIRONMENT,
       }

@@ -13,6 +13,10 @@ import { isAuthError, isAuthRetryableFetchError } from "@supabase/supabase-js";
  *   token_rejected         Supabase Auth answered and did not accept the token,
  *                          or answered without a user
  *   auth_unreachable       Supabase Auth gave no usable answer
+ *   consent_missing        the token is valid, but the user has not accepted
+ *                          the current Terms of Service and Privacy Policy
+ *   consent_unavailable    the token is valid, but whether the user accepted
+ *                          them could not be read
  */
 export type AuthFailureCause =
   | "supabase_unconfigured"
@@ -21,7 +25,9 @@ export type AuthFailureCause =
   | "empty_token"
   | "client_unavailable"
   | "token_rejected"
-  | "auth_unreachable";
+  | "auth_unreachable"
+  | "consent_missing"
+  | "consent_unavailable";
 
 function readStatus(error: unknown): number | undefined {
   if (typeof error !== "object" || error === null) return undefined;

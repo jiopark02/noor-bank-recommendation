@@ -10,7 +10,7 @@ import { describe, it, expect } from "vitest";
  *
  * Mutations of route.ts and the tests each one turns red:
  *   R1  the body email passed as the identity email          -> W1, W2
- *   R2  getAuthenticatedUserIdFromRequest restored           -> W1, W2
+ *   R2  a cause-dropping auth helper restored                -> W1
  *   R3  findExisting returns error: null                     -> W3a
  *   R4  .eq("id", userId) changed to .eq("user_id", userId)  -> W3b
  *   R5  onConflict removed from the upsert                   -> W3c
@@ -27,6 +27,8 @@ import { describe, it, expect } from "vitest";
  *   R16 upsertProfile writes to another table                -> W3i
  *   R17 .upsert( changed to .insert(                         -> W3j
  *   R18 ensureHousehold not wired, or passed another id      -> W4
+ *   R19 read.value used anywhere else in the route           -> W5
+ *   R20 read aliased, destructured or passed on              -> W5
  *
  * Two masked views of the source are used. `code` has comments and the
  * contents of string literals blanked, so text in either cannot satisfy or
@@ -113,10 +115,11 @@ function bodyOccurrences(text: string): number[] {
 }
 
 describe("sync-profile route wiring", () => {
-  it("W1 builds the identity from the user returned by getAuthenticatedUserFromRequest", () => {
-    expect(code).toMatch(
-      /const user = await getAuthenticatedUserFromRequest\( ?request ?\)/
-    );
+  it("W1 builds the identity from the user resolveRequestAuth verified", () => {
+    // Exempt from the acceptance check: every sign-in calls this before the
+    // user can accept, and the acceptance record needs the users row it writes.
+    expect(codeWithStrings).toMatch(/const auth = await resolveRequestAuth\( ?request, \{ consent: "exempt" \} ?\)/);
+    expect(code).toMatch(/const user = auth\.user;/);
     expect(code).toMatch(
       /syncProfileForUser\( ?\{ ?id: user\.id, email: user\.email, userMetadata: user\.user_metadata ?\}, body,/
     );
@@ -126,12 +129,39 @@ describe("sync-profile route wiring", () => {
     const at = bodyOccurrences(code);
     expect(at).toHaveLength(2);
     expect(code.slice(at[0] - "const ".length)).toMatch(
-      /^const body = await request\.json\(\)/
+      /^const body = read\.value;/
     );
+    expect(code).not.toMatch(/request\.json\(/);
     expect(code.slice(0, at[1] + "body,".length)).toMatch(
       /syncProfileForUser\( ?\{[^{}]*\}, body,$/
     );
     expect(code).not.toMatch(/\bgetAuthenticatedUserIdFromRequest\b/);
+  });
+
+  it("W5 the parsed body is reached only through the guard and the body assignment", () => {
+    // Every occurrence of the identifier `read`, member access excluded. Each
+    // must be one of four forms, in this order; anything else that reads the
+    // parsed body (a second read.value, an alias, a destructuring) adds one.
+    const at: number[] = [];
+    const re = /(?<![\w$])read(?![\w$])/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(code)) !== null) {
+      const memberAccess =
+        code.charAt(m.index - 1) === "." && code.charAt(m.index - 2) !== ".";
+      if (!memberAccess) at.push(m.index);
+    }
+    expect(at).toHaveLength(4);
+    const forms: Array<[RegExp, RegExp]> = [
+      [/const $/, /^read = await readRequestJsonWithByteLimit\(/],
+      [/if \( ?$/, /^read\.kind === /],
+      [/if \( ?!isPlainJsonObject\( ?$/, /^read\.value ?\) ?\)/],
+      [/const body = $/, /^read\.value;/],
+    ];
+    forms.forEach(([before, after], k) => {
+      expect(code.slice(0, at[k])).toMatch(before);
+      expect(code.slice(at[k])).toMatch(after);
+    });
+    expect(code.match(/(?<![\w$.])read\.value(?![\w$])/g)).toHaveLength(2);
   });
 
   it("W3a findExisting passes the query's row and error through", () => {

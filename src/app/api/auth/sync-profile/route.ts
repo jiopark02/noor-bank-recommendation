@@ -1,10 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient, isSupabaseAdminConfigured } from "@/lib/supabase";
-import { getAuthenticatedUserFromRequest } from "@/lib/apiAuth";
+import { resolveRequestAuth } from "@/lib/apiAuth";
+import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import { syncProfileForUser } from "@/lib/profileSync";
 import { ensureHouseholdForUser } from "@/lib/householdEnsure";
 import { toLogSafeError } from "@/lib/logSafeError";
+import { readRequestJsonWithByteLimit } from "@/lib/boundedRequestJson";
+
+// The callers send an id and at most two display names, well under this.
+const SYNC_PROFILE_MAX_BODY_BYTES = 4096;
+
+const INVALID_BODY_MESSAGE = "Request body must be a JSON object.";
+
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 /**
  * POST /api/auth/sync-profile — writes the caller's own public.users row.
@@ -19,15 +30,37 @@ import { toLogSafeError } from "@/lib/logSafeError";
  */
 export async function POST(request: NextRequest) {
   try {
-    const user = await getAuthenticatedUserFromRequest(request);
-    if (!user) {
+    // A refused token is a 401; a fault on our side (configuration, or no
+    // usable answer from the auth server) is a 503 with a code. Exempt from
+    // the acceptance check: every sign-in calls this before the user can
+    // accept, and the acceptance record needs the users row it writes.
+    const auth = await resolveRequestAuth(request, { consent: "exempt" });
+    if (!auth.ok) {
+      return authRefusalResponse("auth-sync-profile", auth.cause);
+    }
+    const user = auth.user;
+
+    // A body over the byte limit is 413, and a body that is not a plain JSON
+    // object (no body, not JSON, null, an array or any other value) is 400,
+    // each before the admin client is built. Nothing about the failure is
+    // logged: a parse error's message can quote the input.
+    const read = await readRequestJsonWithByteLimit(
+      request,
+      SYNC_PROFILE_MAX_BODY_BYTES
+    );
+    if (read.kind === "too_large") {
       return NextResponse.json(
-        { success: false, message: "Unauthorized" },
-        { status: 401 }
+        { success: false, message: "Request is too large" },
+        { status: 413 }
       );
     }
-
-    const body = await request.json();
+    if (!isPlainJsonObject(read.value)) {
+      return NextResponse.json(
+        { success: false, message: INVALID_BODY_MESSAGE },
+        { status: 400 }
+      );
+    }
+    const body = read.value;
 
     // Constructed lazily: createAdminClient() throws without the service-role
     // key, and syncProfileForUser checks isSupabaseAdminConfigured() before it

@@ -48,6 +48,14 @@ export const AUTH_COPY = {
   RESEND_SENT:
     "If this email belongs to an account that still needs confirming, we've sent a new confirmation link. Please check your inbox.",
   RESEND_FAILED: "We couldn't send the request. Please try again.",
+  // A confirmation resend refused by the per-network request limit (429).
+  // Not a Supabase Auth code: the text is the route's own refusal message,
+  // kept here because the screens must not import the server module that
+  // holds it (it pulls node:crypto into the client bundle). A test holds the
+  // two equal. The window can last up to an hour, so it says "a while", not
+  // "a moment" as RATE_LIMITED does.
+  RESEND_RATE_LIMITED:
+    "Too many attempts from this network. Please wait a while and try again.",
   RESET_REQUEST_FAILED: "We couldn't send the reset email. Please try again.",
   RESET_LINK_EXPIRED:
     "This reset link has expired or has already been used. Please request a new one.",

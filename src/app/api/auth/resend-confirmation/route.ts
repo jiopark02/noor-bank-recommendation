@@ -5,6 +5,7 @@ import { claimConfirmationSend } from "@/lib/confirmationSendLimit";
 import { sendSignupConfirmationEmail } from "@/lib/email";
 import { lookupAuthUserByEmail } from "@/lib/authUserLookup";
 import { SIGNUP_PAUSED_MESSAGE } from "@/lib/emailSignup";
+import { preloginGate } from "@/lib/preloginRateLimit";
 import {
   RESEND_MAX_BODY_BYTES,
   checkResendRequest,
@@ -17,7 +18,8 @@ import {
  * its email. Unauthenticated; every branch lives in
  * src/lib/resendConfirmation.ts. This file is wiring, in this order: the
  * signup pause, before anything is read; the byte limit; the address format;
- * the admin gate; the answer; then the work, after the answer has gone.
+ * the admin gate; the per-network limit; the answer; then the work, after the
+ * answer has gone.
  */
 export async function POST(request: NextRequest) {
   // The same gate as the signup route, exactly "true", checked before the
@@ -52,6 +54,20 @@ export async function POST(request: NextRequest) {
   }
 
   const admin = createAdminClient();
+
+  // The per-network limit, after the format check so a mistyped address is
+  // not counted, and before the answer, so a refused request schedules no work.
+  const limited = await preloginGate({
+    rpc: (fn, args) => admin.rpc(fn, args),
+    bucket: "resend",
+    headers: request.headers,
+    mode: process.env.PRELOGIN_IP_LIMIT_MODE,
+    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  });
+  if (limited) {
+    return NextResponse.json(limited.body, { status: limited.status });
+  }
+
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://noor.financial";
   const email = check.email;
 

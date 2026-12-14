@@ -4,14 +4,16 @@ import './globals.css';
 import { LanguageProvider } from '@/contexts/LanguageContext';
 import { ClientLayout } from '@/components/layout/ClientLayout';
 
-// The two typefaces of the screen redesign. Each only defines a CSS variable on
-// <html>; nothing uses them until a screen opts in through the font-display or
-// font-ui utility, so the body's typeface is unchanged.
+// The two typefaces of the screen redesign. Each defines a CSS variable on
+// <html>. The UI face is the body's typeface (globals.css) and Tailwind's sans,
+// so a screen that sets no typeface of its own uses it; the display face is
+// used where a screen opts in through the font-display utility.
 //
 // Both files are upright Latin subsets of variable fonts, kept in the repository
 // so the build fetches nothing. Each is declared as one face over the weight
 // range its file carries; DESIGN.md says which weights screens use.
-// Preload stays off until a screen uses the face; turn it on in that change.
+// The UI face is preloaded, since most pages draw their text in it. The
+// display face is not: only some screens use it.
 //
 // Newsreader: newsreader-latin-opsz-normal.woff2 from
 // @fontsource-variable/newsreader 5.3.0, with the wght (200-800) and opsz (6-72)
@@ -31,7 +33,7 @@ const displayFont = localFont({
 const uiFont = localFont({
   src: [{ path: '../fonts/schibsted-grotesk-latin.woff2', weight: '400 900', style: 'normal' }],
   display: 'swap',
-  preload: false,
+  preload: true,
   variable: '--font-ui',
 });
 

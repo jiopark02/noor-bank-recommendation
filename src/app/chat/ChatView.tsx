@@ -12,6 +12,7 @@ import { BOTTOM_NAV_CLEARANCE } from "@/components/layout/BottomNav";
 import { parseAnswerBlocks } from "@/lib/chatAnswerBlocks";
 import {
   composerHeight,
+  draftAfterPaste,
   draftRemainingNotice,
   isAtConversationEnd,
   isDraftSendable,
@@ -26,9 +27,11 @@ import {
 } from "@/lib/chatMessageCollapse";
 import {
   FINE_POINTER_QUERY,
+  OPEN_DIALOG_SELECTOR,
   focusAfterSend,
   shouldFocusOnOpen,
-  shouldMoveTypingToBox,
+  shouldMoveTypingFromScreen,
+  shouldTakePasteIntoBox,
 } from "@/lib/chatTypeToFocus";
 import { renderInlineBold } from "@/lib/inlineBold";
 import { STARTER_PROMPT_LIMIT, type StarterPrompt } from "@/lib/chatStarterPrompts";
@@ -64,9 +67,9 @@ export const CHAT_MESSAGES_BOTTOM_PADDING = `calc(${
 }rem + ${BOTTOM_NAV_CLEARANCE})`;
 
 // The widest the header, the conversation and the dock grow, one value for
-// all three so their edges line up on a wide window. Below it they take the
-// window's width.
-export const CHAT_COLUMN_WIDTH = "max-w-3xl";
+// all three so their edges line up on a wide window, and the same width the
+// other screens stop at. Below it they take the window's width.
+export const CHAT_COLUMN_WIDTH = "max-w-2xl";
 
 // The user's bubble takes at most 85% of the column, and never more than
 // 32rem, so a long message keeps a readable line in a wide column. On a
@@ -82,7 +85,7 @@ export const CHAT_FOCUS_RING =
   "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-ink";
 
 // True on a mouse or trackpad. Read at the moment of each decision (focus on
-// open, Enter, focus after a send), so a device that changes pointer while
+// open, Enter, focus after a send, a key typed outside the box), so a device that changes pointer while
 // the screen is open is answered for the pointer it has now. False where the
 // query cannot be asked.
 function pointerIsFine(): boolean {
@@ -399,18 +402,48 @@ export function ChatComposer({
   }, [fitBox]);
 
   // On a mouse or trackpad the box takes focus when the screen opens, and a
-  // character typed while no other field has focus moves focus to the box
-  // first, so it lands there.
+  // character typed while no other field has focus and no dialog is open
+  // moves focus to the box first, so it lands there. Both read the pointer
+  // through pointerIsFine at the moment of the decision.
   useEffect(() => {
     if (shouldFocusOnOpen(pointerIsFine())) boxRef.current?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
       const focused = document.activeElement as HTMLElement | null;
-      if (!shouldMoveTypingToBox(e, focused)) return;
+      if (
+        !shouldMoveTypingFromScreen(e, focused, {
+          pointerIsFine: pointerIsFine(),
+          isDialogOpen: () => document.querySelector(OPEN_DIALOG_SELECTOR) !== null,
+        })
+      ) {
+        return;
+      }
       boxRef.current?.focus();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Text pasted while no other field has focus and no dialog is open goes
+  // after the draft and focus moves to the box. It is read from the paste
+  // event itself, so no permission is asked and the text goes nowhere else.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData("text/plain") ?? null;
+      const focused = document.activeElement as HTMLElement | null;
+      if (
+        !shouldTakePasteIntoBox({ text, defaultPrevented: e.defaultPrevented }, focused, {
+          isDialogOpen: () => document.querySelector(OPEN_DIALOG_SELECTOR) !== null,
+        })
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setDraft((current) => draftAfterPaste(current, text as string));
+      boxRef.current?.focus();
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
   }, []);
 
   const send = () => {

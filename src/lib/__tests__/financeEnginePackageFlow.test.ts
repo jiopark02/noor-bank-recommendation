@@ -3,9 +3,13 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { analyzeCashFlow, ENGINE_VERSION } from "@sungwon0162/cf-engine";
 import {
+  EngineContractBreach,
   bankWindow,
+  engineInputErrorCode,
+  engineProfileOf,
   readBankData,
   runCashFlowEngine,
+  runCashFlowEngineForChat,
   runCashFlowEngineWithInsights,
   summaryConnections,
   toDisplayAccount,
@@ -60,6 +64,10 @@ import {
  *   - keepCents, a safe-to-spend total, horizon.from or .days, or an aggregate
  *     input not passed on as the engine gave it, or a per-row input
  *     passed on                                                    -> "totals"
+ *   - a short history held back for too few pay cycles explained
+ *     with another sentence                                        -> "short history"
+ *   - a pay stream's transaction ids not passed on to the engine   -> "short history,
+ *                                                                      two paydays"
  *
  * With every bank's recurring read empty the engine now holds safe-to-spend
  * back itself, so this file cannot tell the app's own decision for that case
@@ -153,7 +161,10 @@ function stream(id: string, accountId: string, amount: number, over: Acct = {}):
   };
 }
 
-/** A year of history on one account: pay every two weeks, groceries every week. */
+/**
+ * Just under thirteen months of history on one account: pay every two weeks,
+ * groceries every week.
+ */
 function history(accountId: string, prefix: string): Acct[] {
   const out: Acct[] = [];
   const end = Date.UTC(2026, 10, 11);
@@ -165,6 +176,37 @@ function history(accountId: string, prefix: string): Acct[] {
     }
   }
   return out;
+}
+
+/** A calendar date `d` days before today. */
+function daysBefore(d: number): string {
+  return new Date(Date.UTC(2026, 10, 11) - d * 86400000).toISOString().slice(0, 10);
+}
+
+/**
+ * history() plus one grocery run 395 days back, so the history read covers
+ * thirteen months and still falls inside the read window.
+ */
+function thirteenMonths(accountId: string, prefix: string): Acct[] {
+  return [
+    ...history(accountId, prefix),
+    txn(`${prefix}-food-oldest`, accountId, 60, daysBefore(395), ["FOOD_AND_DRINK", "FOOD_AND_DRINK_GROCERIES"]),
+  ];
+}
+
+/**
+ * The biweekly pay stream naming two of history()'s paydays on "chk". The
+ * engine counts full pay cycles only on the paydays a pay stream names, and
+ * holds safe-to-spend back with fewer than two, whatever the length of the
+ * history; a test that needs a computed figure uses this stream.
+ */
+function payrollNamingPaydays(): Acct {
+  return stream("payroll", "chk", -1500, {
+    frequency: "BIWEEKLY",
+    predicted_next_date: "2026-11-20",
+    transaction_ids: ["a-pay-14", "a-pay-28"],
+    personal_finance_category: { primary: "INCOME", detailed: "INCOME_WAGES" },
+  });
 }
 
 function fakePlaid(scripts: Record<string, Script>): PlaidReadCalls {
@@ -260,10 +302,20 @@ describe("adapter -> engine package -> summary", () => {
       ],
     },
   ];
+  // oneBank with thirteen months of history and a pay stream naming its
+  // paydays: the engine computes safe-to-spend from it.
+  const computedBank = (): Script[] => [
+    {
+      accounts: [account("chk"), card("card", 300, null)],
+      transactions: thirteenMonths("chk", "a"),
+      outflow: [stream("netflix", "chk", 15.49)],
+      inflow: [payrollNamingPaydays()],
+    },
+  ];
 
   it("the summary holds only the screen fields, and the screens accept it", async () => {
-    const read = await readWith(oneBank());
-    const summary = runCashFlowEngine(read, DATES);
+    const read = await readWith(computedBank());
+    const summary = runCashFlowEngine(read, DATES, {});
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Record<string, unknown>;
     // The engine does send more than the field lists name; none of that is
     // passed on. Some listed fields are passed on though no screen reads them yet.
@@ -296,9 +348,9 @@ describe("adapter -> engine package -> summary", () => {
   // that is computed and shown.
   it("a computed figure that is shown writes no held-back log line", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    const read = await readWith(oneBank());
+    const read = await readWith(computedBank());
     info.mockClear();
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.safeToSpend.status).toBe("computed");
     expect(summary.coverage.safeToSpendShowable).toBe(true);
     const lines = info.mock.calls.map((c) => c.map(String).join(" "));
@@ -315,7 +367,7 @@ describe("adapter -> engine package -> summary", () => {
     const plain = await readWith(oneBank());
     const plainAnswer = analyzeCashFlow(toPackageInput(plain, DATES), {}) as unknown as Record<string, any>;
     expect(plainAnswer.monthlyFinances).toMatchObject({ status: "unavailable", reason: "no_income" });
-    expect(runCashFlowEngineWithInsights(plain, DATES).insights!.monthlyFlow.average).toEqual({
+    expect(runCashFlowEngineWithInsights(plain, DATES, {}).insights!.monthlyFlow.average).toEqual({
       value: null,
       missing: "not_applicable",
     });
@@ -344,7 +396,7 @@ describe("adapter -> engine package -> summary", () => {
       ],
     }));
     const read = await readWith(salaried);
-    const { insights } = runCashFlowEngineWithInsights(read, DATES);
+    const { insights } = runCashFlowEngineWithInsights(read, DATES, {});
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as Record<string, any>;
     expect(insights).not.toBeNull();
     expect(unlistedPaths(SUMMARY_INSIGHTS_FIELDS, insights, "insights")).toEqual([]);
@@ -419,8 +471,8 @@ describe("adapter -> engine package -> summary", () => {
   // input of the real engine's answer does not reach the summary as the
   // engine gave it, or assumptions or a per-row input does.
   it("the summary carries the engine's own totals and aggregate inputs, and no per-row input", async () => {
-    const read = await readWith(oneBank());
-    const summary = runCashFlowEngine(read, DATES);
+    const read = await readWith(computedBank());
+    const summary = runCashFlowEngine(read, DATES, {});
     const engineSafe = (
       analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as { safeToSpend: Record<string, any> }
     ).safeToSpend;
@@ -440,6 +492,31 @@ describe("adapter -> engine package -> summary", () => {
     });
     expect(summary.safeToSpend).not.toHaveProperty("assumptions");
     expect(Object.keys(summary.safeToSpend.inputs!).sort()).toEqual(["cushionFloor", "discretionary", "essential"]);
+
+    // The relations the dashboard's breakdown draws, held on the real
+    // engine's answer: the figure is the cash less the approved moves less
+    // what is kept back, exactly.
+    const safe = summary.safeToSpend;
+    const t = safe.totals!;
+    expect(safe.status).toBe("computed");
+    expect(t.spendableCashCents - t.pendingMovesCents - safe.keepCents!).toBe(safe.amountCents);
+    // The parts of what is kept back add up to keepCents within 2 cents: the
+    // buffer, essential and discretionary totals are each rounded to the cent
+    // on their own (at most half a cent off each), while keepCents rounds the
+    // sum of those three up once (less than a cent off), so the two can differ
+    // by under two and a half cents, that is by 2 cents at most.
+    const parts =
+      t.upcomingRecurringCents +
+      t.reservedCreditCents +
+      t.essentialCents +
+      t.discretionaryCents +
+      t.bufferCents +
+      t.lastYearReserveCents +
+      t.plannedExpensesCents +
+      t.nextCycleDeficitCents +
+      t.detectedTransfersCents +
+      t.cushionFloorCents;
+    expect(Math.abs(parts - safe.keepCents!)).toBeLessThanOrEqual(2);
   });
 
   // "installed". Red if: node_modules holds another version than package.json
@@ -455,8 +532,8 @@ describe("adapter -> engine package -> summary", () => {
   // "cushion". Red if: the amount the screens name comes from a field that
   // does not follow the cushion the figure was computed with.
   it("the cushion the screens read is the one the figure was computed with", async () => {
-    const read = await readWith(oneBank());
-    const summary = runCashFlowEngine(read, DATES);
+    const read = await readWith(computedBank());
+    const summary = runCashFlowEngine(read, DATES, {});
     type Safe = {
       status: string;
       amountCents: number;
@@ -469,7 +546,7 @@ describe("adapter -> engine package -> summary", () => {
     const engineSafe = safeOf({});
     expect(summary.safeToSpend.status).toBe("computed");
     expect(engineSafe.status).toBe("computed");
-    // The app passes no cushion of its own, so the engine's default is kept.
+    // An empty profile names no cushion, so the engine's default is kept.
     expect(summary.safeToSpend.totals?.cushionFloorCents).toBe(75000);
     expect(summary.safeToSpend.totals?.cushionFloorCents).toBe(engineSafe.inputs.cushionFloor.cents);
     expect(summary.safeToSpend.amountCents).toBe(engineSafe.amountCents);
@@ -481,6 +558,89 @@ describe("adapter -> engine package -> summary", () => {
     expect(otherTotals.cushionFloorCents).toBe(30000);
     expect(other.policy.cushionFloorDefaultCents).toBe(75000);
     expect(other.amountCents - engineSafe.amountCents).toBe(45000);
+  });
+
+  // "profile". Red if: the profile a caller passes does not reach the engine
+  // (the adapter runs it on an empty one instead).
+  it("a floor passed in the profile is the floor the figure is computed with", async () => {
+    const read = await readWith(computedBank());
+    const byDefault = runCashFlowEngine(read, DATES, {});
+    const chosen = runCashFlowEngine(read, DATES, {
+      cushionFloorCents: { value: 30000, source: "user", asOf: null },
+    });
+    expect(byDefault.safeToSpend.inputs?.cushionFloor).toEqual({
+      cents: 75000,
+      source: "default",
+      asOf: null,
+    });
+    expect(chosen.safeToSpend.status).toBe("computed");
+    expect(chosen.safeToSpend.totals?.cushionFloorCents).toBe(30000);
+    expect(chosen.safeToSpend.inputs?.cushionFloor).toEqual({
+      cents: 30000,
+      source: "user",
+      asOf: null,
+    });
+    expect((chosen.safeToSpend.amountCents as number) - (byDefault.safeToSpend.amountCents as number)).toBe(
+      45000
+    );
+    // The insights and the chat's run take the same profile.
+    expect(
+      runCashFlowEngineWithInsights(read, DATES, {
+        cushionFloorCents: { value: 30000, source: "user", asOf: null },
+      }).summary.safeToSpend.amountCents
+    ).toBe(chosen.safeToSpend.amountCents);
+    expect(
+      runCashFlowEngineForChat(read, DATES, {
+        cushionFloorCents: { value: 30000, source: "user", asOf: null },
+      }).summary.safeToSpend.amountCents
+    ).toBe(chosen.safeToSpend.amountCents);
+  });
+
+  // "stored floor". Red if: the date a stored floor was set on is handed to
+  // the engine later than today (the engine refuses it), or the stored value
+  // is not the one handed over.
+  it("a stored floor set at a moment after today's date is accepted by the engine", async () => {
+    const read = await readWith(computedBank());
+    const profile = engineProfileOf(
+      { kind: "user", cushionFloorCents: 30000, updatedAt: "2026-11-12T03:00:00.123456+00:00" },
+      DATES
+    );
+    expect(profile).toEqual({ cushionFloorCents: { value: 30000, source: "user", asOf: TODAY } });
+    const summary = runCashFlowEngine(read, DATES, profile);
+    expect(summary.safeToSpend.inputs?.cushionFloor).toEqual({
+      cents: 30000,
+      source: "user",
+      asOf: TODAY,
+    });
+  });
+
+  // "refused profile". Red if: the two messages the engine refuses a floor
+  // with are logged as "unknown" instead of their own fixed codes.
+  it("a floor the engine refuses becomes a fixed code", async () => {
+    const read = await readWith(computedBank());
+    const refused = (profile: Record<string, unknown>): unknown => {
+      try {
+        runCashFlowEngine(read, DATES, profile as never);
+      } catch (error: unknown) {
+        return error;
+      }
+      return null;
+    };
+    const negative = refused({ cushionFloorCents: { value: -1, source: "user", asOf: null } });
+    expect(negative).toBeInstanceOf(EngineContractBreach);
+    expect((negative as EngineContractBreach).code).toBe("cushionFloorCents_value");
+    const future = refused({ cushionFloorCents: { value: 30000, source: "user", asOf: "2026-11-12" } });
+    expect(future).toBeInstanceOf(EngineContractBreach);
+    expect((future as EngineContractBreach).code).toBe("cushionFloorCents_asOf");
+    // A key present with no value is refused too, which is why an unset floor
+    // is given as no key at all.
+    const unset = refused({ cushionFloorCents: undefined });
+    expect(unset).toBeInstanceOf(EngineContractBreach);
+    expect((unset as EngineContractBreach).code).toBe("type_cushionFloorCents");
+
+    expect(engineInputErrorCode("cushionFloorCents value")).toBe("cushionFloorCents_value");
+    expect(engineInputErrorCode("cushionFloorCents asOf")).toBe("cushionFloorCents_asOf");
+    expect(engineInputErrorCode("cushionFloorCents value 12")).toBe("unknown");
   });
 });
 
@@ -516,14 +676,14 @@ describe("the next step the engine picked", () => {
     const read = await readWith([
       {
         accounts: [account("chk"), card("card", 300, null)],
-        transactions: history("chk", "a"),
+        transactions: thirteenMonths("chk", "a"),
         outflow: [stream("netflix", "chk", 15.49)],
-        inflow: [payroll()],
+        inflow: [payrollNamingPaydays()],
       },
     ]);
     const answer = said(read);
     expect(answer.advice.pick).toBe("review_recurring:hh");
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.nextAction).toEqual({
       reason: "best",
       pick: { kind: "review_recurring", amountCents: 1549 },
@@ -543,39 +703,39 @@ describe("the next step the engine picked", () => {
     const answer = said(read);
     expect(answer.safeToSpend.status).toBe("unavailable");
     expect(answer.advice.pick).toBe("fix_connection:hh");
-    expect(runCashFlowEngine(read, DATES).nextAction).toEqual({
+    expect(runCashFlowEngine(read, DATES, {}).nextAction).toEqual({
       reason: "data_incomplete",
       pick: { kind: "fix_connection", amountCents: null },
     });
   });
 
-  // "the pick". Red if: the next step is read from the first candidate. The
-  // first one here is held back by the engine as too small to mention.
-  it("the next step is the candidate the engine picked, not the first one it lists", async () => {
+  // "the pick". Red if: the next step is read from the first candidate the
+  // engine lists, or from any candidate but the one it picked. The engine
+  // lists a held-back candidate first here, so the two differ; which
+  // candidates it lists, and in what order, is the engine's own.
+  it("the next step is the candidate the engine picked, when its first candidate is held back", async () => {
     const read = await readWith([
       {
-        accounts: [account("chk")],
-        transactions: history("chk", "a"),
+        accounts: [account("chk", {}, { current: 1050, available: 1000 })],
+        transactions: thirteenMonths("chk", "a"),
         outflow: [stream("netflix", "chk", 5)],
-        inflow: [payroll()],
+        inflow: [payrollNamingPaydays()],
       },
     ]);
     const answer = said(read);
-    expect(
-      answer.advice.candidates.map((c) => ({
-        kind: c.kind,
-        amountCents: c.amountCents,
-        suppressed: c.suppressed,
-      }))
-    ).toEqual([
-      { kind: "review_recurring", amountCents: 500, suppressed: "below_minimum" },
-      { kind: "safe_spend", amountCents: answer.safeToSpend.amountCents, suppressed: null },
-    ]);
-    expect(answer.advice.pick).toBe("safe_spend:hh");
-    expect(answer.safeToSpend.amountCents).toBeGreaterThan(0);
-    expect(runCashFlowEngine(read, DATES).nextAction).toEqual({
-      reason: "best",
-      pick: { kind: "safe_spend", amountCents: answer.safeToSpend.amountCents },
+    const first = answer.advice.candidates[0];
+    const picked = answer.advice.candidates.filter((c) => c.id === answer.advice.pick);
+    expect(picked).toHaveLength(1);
+    // (1) The engine's first candidate is held back.
+    expect(first.suppressed).not.toBeNull();
+    // (2) What it picked is not its first candidate.
+    expect(picked[0].id).not.toBe(first.id);
+    // (3) The pick carries an amount above zero.
+    expect(picked[0].amountCents).toBeGreaterThan(0);
+    // (4) The next step is the picked candidate's kind and amount.
+    expect(runCashFlowEngine(read, DATES, {}).nextAction).toEqual({
+      reason: answer.advice.reason,
+      pick: { kind: picked[0].kind, amountCents: picked[0].amountCents },
     });
   });
 });
@@ -621,7 +781,7 @@ describe("a recurring charge whose expected date has passed", () => {
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as {
       recurring: { items: Array<{ streamId: string; paymentSincePredicted: string | null }> };
     };
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.recurring.items.map((i) => i.streamId)).toEqual(["gym"]);
     expect(answer.recurring.items[0].paymentSincePredicted).toBe("pending");
     expect(summary.recurring.items[0].paymentSincePredicted).toBe("pending");
@@ -634,7 +794,7 @@ describe("a recurring charge whose expected date has passed", () => {
     const answer = analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as {
       recurring: { items: Array<{ paymentSincePredicted: string | null }> };
     };
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     const said = answer.recurring.items[0].paymentSincePredicted;
     expect(["counted", "unconfirmed"]).toContain(said);
     expect(summary.recurring.items[0].paymentSincePredicted).toBe(said);
@@ -665,7 +825,7 @@ describe("account copies: the adapter's first copy and the engine's choice toget
     // The engine keeps the copy whose balance was measured last.
     expect(collapsed).toEqual(["card-old"]);
 
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.creditUtilization.accounts.map((a) => a.accountId)).toEqual(["card-new"]);
     expect(creditUsedCents(summary)).toBe(50000);
   });
@@ -706,7 +866,7 @@ describe("every bank's recurring read empty", () => {
     expect(answer.recurring.totalMonthlyCents).toBeNull();
     expect(answer.coverage.safeToSpendShowable).toBe(false);
 
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.recurring).toEqual({ totalMonthlyCents: null, items: [] });
     expect(summary.coverage.safeToSpendShowable).toBe(false);
     // The screens explain it as recurring charges being unknown, and still
@@ -730,16 +890,20 @@ describe("every bank's recurring read empty", () => {
     expect(answer.cashBalance.status).toBe("available");
     expect(answer.cashBalance.value?.cents).toBe(95000);
 
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.cashBalanceCents).toBeNull();
     expect(spendableCashTile(summary)).toEqual({ kind: "unknown" });
   });
 
   it("a computed figure carries no separate cash total", async () => {
-    const read = await readWith([
-      { ...emptyScripts()[0], outflow: [stream("netflix", "chk", 15.49)] },
-    ]);
-    const summary = runCashFlowEngine(read, DATES);
+    const read = await readWith(
+      emptyScripts({
+        transactions: thirteenMonths("chk", "a"),
+        outflow: [stream("netflix", "chk", 15.49)],
+        inflow: [payrollNamingPaydays()],
+      })
+    );
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.safeToSpend.status).toBe("computed");
     expect(summary.cashBalanceCents).toBeNull();
   });
@@ -797,7 +961,7 @@ describe("a connection of the read was not read", () => {
     expect(answer.cashBalance.status).toBe("available");
     expect(answer.cashBalance.value?.cents).toBe(95000);
 
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.cashBalanceCents).toBeNull();
     expect(spendableCashTile(summary)).toEqual({ kind: "unknown" });
   });
@@ -808,7 +972,7 @@ describe("a connection of the read was not read", () => {
   // the first bank were the only one.
   it("the engine's reason alone does not send the cash total", async () => {
     const whole = await readWith([emptyBank()]);
-    const sent = runCashFlowEngine(whole, DATES);
+    const sent = runCashFlowEngine(whole, DATES, {});
     expect(sent.safeToSpend.reason).toBe("recurring_empty_unknown");
     expect(sent.cashBalanceCents).toBe(95000);
 
@@ -824,7 +988,7 @@ describe("a connection of the read was not read", () => {
     expect(answer.safeToSpend.reason).toBe("recurring_empty_unknown");
     expect(answer.cashBalance.value?.cents).toBe(95000);
 
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     expect(summary.safeToSpend.reason).toBe("recurring_empty_unknown");
     expect(summary.cashBalanceCents).toBeNull();
     expect(spendableCashTile(summary)).toEqual({ kind: "unknown" });
@@ -837,16 +1001,17 @@ describe("a connection of the read was not read", () => {
         ...whole,
         connections: [...whole.connections, { itemId: "item-1", institutionName: "Second Bank", status }],
       };
-      expect(runCashFlowEngine(read, DATES).cashBalanceCents).toBeNull();
+      expect(runCashFlowEngine(read, DATES, {}).cashBalanceCents).toBeNull();
     }
   });
 });
 
 /*
- * Two reasons the installed engine holds safe-to-spend back on: no next
- * payday can be found for a pay stream it is given, and the pay history does
- * not hold two full pay cycles. Each runs adapter -> engine -> summary ->
- * response -> dashboard.
+ * The reasons the installed engine holds safe-to-spend back on for the pay
+ * cycle: no next payday can be found for a pay stream it is given, and the
+ * pay stream names fewer than two paydays to count full pay cycles on, over
+ * a long history or a short one (under thirteen months). Each runs adapter
+ * -> engine -> summary -> response -> dashboard.
  *
  * Red if: the engine does not give the reason for that input, the summary
  * refuses it, the held-back log line names another reason or is not written,
@@ -886,7 +1051,7 @@ describe("safe-to-spend held back for the pay cycle", () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const read = await readWith([script]);
     info.mockClear();
-    const summary = runCashFlowEngine(read, DATES);
+    const summary = runCashFlowEngine(read, DATES, {});
     const hiddenLines = info.mock.calls
       .map((c) => c.map(String).join(" "))
       .filter((l) => l.startsWith("[finance-engine] safe_to_spend=hidden"));
@@ -907,6 +1072,9 @@ describe("safe-to-spend held back for the pay cycle", () => {
   }
 
   it("a pay stream with no next payday: no_income_cycle, logged, and the payday sentence", async () => {
+    // Under thirteen months of history, and the stream names no payday: with
+    // no next payday the engine gives this reason, not the pay-cycle one the
+    // same history gets when the next payday is known (below).
     const { summary, hiddenLines, status } = await throughTheScreens({
       accounts: [account("chk")],
       transactions: payHistory(390),
@@ -921,8 +1089,8 @@ describe("safe-to-spend held back for the pay cycle", () => {
   });
 
   it("a pay stream that names fewer than two paydays: insufficient_buffer_windows, logged, and the pay-cycle sentence", async () => {
-    // The engine counts full pay cycles only over at least 395 days of
-    // history, and only on the paydays a regular pay stream names.
+    // Thirteen months of history or more. The engine counts full pay cycles
+    // only on the paydays a regular pay stream names.
     const script = (paydays: string[]): Script => ({
       accounts: [account("chk")],
       transactions: payHistory(406),
@@ -941,5 +1109,56 @@ describe("safe-to-spend held back for the pay cycle", () => {
     const two = await throughTheScreens(script([`pay-${PAY_EVERY}`, `pay-${2 * PAY_EVERY}`]));
     expect(two.summary.safeToSpend.status).toBe("computed");
     expect(two.hiddenLines).toEqual([]);
+  });
+
+  // "short history". Red if: a short history held back for too few pay
+  // cycles is explained with another sentence, or the installed engine
+  // computes a figure from it or gives it another reason.
+  it("a short history whose pay stream names no payday: insufficient_buffer_windows, logged, and the pay-cycle sentence", async () => {
+    // Under thirteen months of history, a next payday known, no payday named.
+    const { summary, hiddenLines, status } = await throughTheScreens({
+      accounts: [account("chk")],
+      transactions: payHistory(390),
+      outflow: [stream("netflix", "chk", 15.49)],
+      inflow: [salary()],
+    });
+    expect(summary.safeToSpend.status).toBe("unavailable");
+    expect(summary.safeToSpend.reason).toBe("insufficient_buffer_windows");
+    expect(summary.safeToSpend.horizon).toBeNull();
+    expect(hiddenLines).toEqual(["[finance-engine] safe_to_spend=hidden reason=insufficient_buffer_windows"]);
+    expect(status).toEqual({ kind: "held_back", line: HIDDEN_SAFE_TO_SPEND_ANSWER.pay_cycles_short });
+  });
+
+  // "short history, two paydays". Red if: the pay stream's transaction ids
+  // do not reach the engine, so a short history whose pay stream names two
+  // paydays is held back instead of computed.
+  it("a short history whose pay stream names two paydays: computed, passed on as the engine gave it, and shown", async () => {
+    // Under thirteen months of history (history() covers 390 days), a next
+    // payday known, two paydays named.
+    const script: Script = {
+      accounts: [account("chk"), card("card", 300, null)],
+      transactions: history("chk", "a"),
+      outflow: [stream("netflix", "chk", 15.49)],
+      inflow: [payrollNamingPaydays()],
+    };
+    const read = await readWith([script]);
+    const engineSafe = (
+      analyzeCashFlow(toPackageInput(read, DATES), {}) as unknown as {
+        safeToSpend: { status: string; amountCents: number | null };
+      }
+    ).safeToSpend;
+    expect(engineSafe.status).toBe("computed");
+
+    const { summary, hiddenLines, status } = await throughTheScreens(script);
+    expect(summary.safeToSpend.status).toBe(engineSafe.status);
+    expect(summary.safeToSpend.amountCents).toBe(engineSafe.amountCents);
+    expect(summary.coverage.safeToSpendShowable).toBe(true);
+    expect(hiddenLines).toEqual([]);
+    // The figure for this input is below zero, so the dashboard shows the
+    // shortfall as an amount.
+    const cents = summary.safeToSpend.amountCents as number;
+    expect(cents).toBeLessThan(0);
+    expect(status.kind).toBe("short");
+    expect((status as { line: string }).line).toContain(`$${(-cents / 100).toFixed(2)}`);
   });
 });

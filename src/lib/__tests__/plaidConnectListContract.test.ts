@@ -19,7 +19,7 @@ import {
  * holder, so a field the route stops sending, renames or stops selecting
  * turns this file red instead of quietly never matching.
  *
- * Faked: the id helper (a verified user) and the Supabase client. The fake
+ * Faked: token verification (a verified user) and the Supabase client. The fake
  * table answers with the columns the route's select names and no others, so
  * dropping a column from the select is seen too. The database itself is not
  * part of this: that the table has these columns is a live check.
@@ -41,6 +41,7 @@ const state = {
 
 vi.mock("@/lib/apiAuth", () => ({
   getAuthenticatedUserIdFromRequest: async () => "user-1",
+  resolveRequestAuth: async () => ({ ok: true, user: { id: "user-1" } }),
 }));
 
 vi.mock("@/lib/supabase", () => ({

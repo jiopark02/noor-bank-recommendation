@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
+import { withAcceptedConsent } from "./consentStub";
 
 /**
  * POST /api/auth/clear-password-marker, executed. The real route and the real
@@ -39,6 +40,7 @@ vi.mock("@/lib/supabase", () => ({
         return { data: { user: { id: USER_ID } }, error: null };
       },
     },
+    from: withAcceptedConsent(),
   }),
   createAdminClient: () => ({
     auth: {

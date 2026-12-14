@@ -75,7 +75,7 @@ export const EXPORT_SECTIONS: readonly ExportSection[] = [
   {
     key: "users",
     table: "users",
-    columns: "id, email, first_name, last_name, raw_user_meta_data, created_at, updated_at, status",
+    columns: "id, email, first_name, last_name, raw_user_meta_data, created_at, updated_at, status, residence_state",
     filterColumn: "id",
     orderColumn: "id",
     orderKeyType: "uuid",
@@ -230,6 +230,17 @@ export const EXPORT_SECTIONS: readonly ExportSection[] = [
     key: "account_reauth_codes",
     table: "account_reauth_codes",
     columns: "purpose, expires_at, attempts, verified_at, window_start, window_count",
+    filterColumn: "user_id",
+    orderColumn: "user_id",
+    orderKeyType: "uuid",
+  },
+  // The safety floor the user chose, in cents, and when it was last set. One
+  // row per user, keyed by user_id, which the output leaves out; a user who
+  // chose none has no row.
+  {
+    key: "user_engine_settings",
+    table: "user_engine_settings",
+    columns: "cushion_floor_cents, updated_at",
     filterColumn: "user_id",
     orderColumn: "user_id",
     orderKeyType: "uuid",

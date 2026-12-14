@@ -25,6 +25,10 @@ let insertError: { code: string } | null = null;
 
 vi.mock("@/lib/supabase", () => ({
   createAdminClient: () => ({
+    rpc: async (fn: string) =>
+      fn === "prelogin_request_claim"
+        ? { data: true, error: null }
+        : { data: null, error: { code: "42883" } },
     from: (table: string) => ({
       insert: async (row: unknown) => {
         inserts.push({ table, row });
@@ -74,6 +78,7 @@ beforeEach(() => {
   fetchCalls = [];
   vi.resetModules();
   vi.stubEnv("RESEND_API_KEY", "re_test_fake_key");
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sentinel-service-role-key-for-tests");
   vi.stubGlobal(
     "fetch",
     vi.fn((url: unknown, init?: RequestInit) => {
