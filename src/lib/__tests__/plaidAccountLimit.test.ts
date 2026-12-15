@@ -24,9 +24,9 @@ import { linkAccountLimitRefusal, resolveAccountLimitMode } from "../plaidExchan
  *   re-link or the webhook checking the account limit             -> P1
  */
 
-const LINK_MESSAGE = "You can link up to 8 bank accounts. Remove a bank to add another.";
+const LINK_MESSAGE = "You can link up to 8 accounts. Remove a bank to add another.";
 const UNKNOWN_MESSAGE =
-  "We couldn't confirm how many bank accounts you have linked. If a bank needs attention, re-link or remove it, then try again.";
+  "We couldn't confirm how many accounts you have linked. If a bank needs attention, re-link or remove it, then try again.";
 
 describe("linkAccountLimitRefusal", () => {
   it("L1 refuses at the limit and above it, and not one below", () => {

@@ -34,7 +34,7 @@ export function isAtConnectionLimit(connectionCount: number): boolean {
 export const LINKED_ACCOUNT_LIMIT: typeof ACCOUNT_LIMIT = 8;
 
 /** The sentence the server answers a user at the account limit with. */
-export const ACCOUNT_LIMIT_NOTICE = `You can link up to ${LINKED_ACCOUNT_LIMIT} bank accounts. Remove a bank to add another.`;
+export const ACCOUNT_LIMIT_NOTICE = `You can link up to ${LINKED_ACCOUNT_LIMIT} accounts. Remove a bank to add another.`;
 
 /**
  * The accounts over every listed connection whatever its status, which is what

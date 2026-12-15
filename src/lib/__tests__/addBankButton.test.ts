@@ -111,7 +111,7 @@ describe("AddBankButton", () => {
 
 // The account limit. The number and the sentences are written out, so a change
 // of either turns these red.
-const ACCOUNT_SENTENCE = "You can link up to 8 bank accounts. Remove a bank to add another.";
+const ACCOUNT_SENTENCE = "You can link up to 8 accounts. Remove a bank to add another.";
 
 describe("the browser's account limit", () => {
   it("is the server's limit and sentence", () => {

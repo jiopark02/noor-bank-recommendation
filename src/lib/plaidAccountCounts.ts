@@ -28,7 +28,7 @@ import type { AccountCountWrite } from "./plaidApiUtils";
  */
 
 /**
- * The most bank accounts one person may link, summed over the account counts
+ * The most accounts one person may link, summed over the account counts
  * recorded on the plaid_connections rows they stored themselves. The one
  * value of this limit: whatever compares against it imports it from here, or
  * from plaidExchange, which exports it again.
@@ -76,11 +76,17 @@ export function storedAccountCount(value: unknown): number | null {
 }
 
 /**
- * How many accounts one Item's /accounts/get answer holds, counted by the rule
- * the summary's read ends up with, so the count stored at the exchange and the
- * one reconciled later agree: each account id once (the read keeps one copy of
- * an id), and an account without a usable id makes the whole answer uncountable
- * (the read fails that connection). Throws when it cannot count.
+ * How many accounts one Item's /accounts/get answer holds: each account id
+ * once, and an account without a usable id makes the whole answer uncountable.
+ * The summary's read treats ids the same way (it keeps one copy of an id, and
+ * fails a connection with an account that has none). Throws when it cannot
+ * count.
+ *
+ * The two rules differ in one place: the summary's read also fails a
+ * connection with an account that has no balances object, while only
+ * account_id is looked at here. Such an Item is counted and stored at the
+ * exchange, but the summary never reads it as "ok", so its count is not
+ * rewritten and the number stored at the exchange stays.
  */
 export function countDistinctAccounts(accounts: unknown): number {
   if (!Array.isArray(accounts)) {

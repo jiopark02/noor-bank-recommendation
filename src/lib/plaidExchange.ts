@@ -157,14 +157,14 @@ export { ACCOUNT_LIMIT };
 export const ACCOUNT_LIMIT_CODE = "ACCOUNT_LIMIT_REACHED";
 export const ACCOUNT_COUNT_UNKNOWN_CODE = "ACCOUNT_COUNT_UNKNOWN";
 /** Said before a bank login, and before the exchange: the user is at the limit. */
-const ACCOUNT_LIMIT_MESSAGE = `You can link up to ${ACCOUNT_LIMIT} bank accounts. Remove a bank to add another.`;
+const ACCOUNT_LIMIT_MESSAGE = `You can link up to ${ACCOUNT_LIMIT} accounts. Remove a bank to add another.`;
 /**
  * Said after the exchange: this bank's accounts do not fit. Worded to hold
  * whether or not the bank's login lets the user choose accounts.
  */
 const ACCOUNT_OVERFLOW_MESSAGE = `This bank would put you over the limit of ${ACCOUNT_LIMIT} linked accounts. If your bank lets you choose which accounts to share, try again with fewer. Otherwise, remove a bank first.`;
 const ACCOUNT_COUNT_UNKNOWN_MESSAGE =
-  "We couldn't confirm how many bank accounts you have linked. If a bank needs attention, re-link or remove it, then try again.";
+  "We couldn't confirm how many accounts you have linked. If a bank needs attention, re-link or remove it, then try again.";
 
 export { resolveAccountLimitMode };
 export type { AccountLimitMode };

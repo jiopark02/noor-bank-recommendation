@@ -67,8 +67,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(refusal.body, { status: refusal.status });
     }
 
-    // The account limit, the same way; ACCOUNT_LIMIT_MODE set to exactly "off"
-    // skips it.
+    // The account limit. A failed read lets Link open here too, but a count
+    // that is not known (a bank with none recorded) refuses with 503, as the
+    // exchange would. ACCOUNT_LIMIT_MODE set to exactly "off" skips it.
     if (resolveAccountLimitMode(process.env.ACCOUNT_LIMIT_MODE) !== "off") {
       const accountRefusal = linkAccountLimitRefusal(await readPlaidAccountUsage(userId));
       if (accountRefusal) {

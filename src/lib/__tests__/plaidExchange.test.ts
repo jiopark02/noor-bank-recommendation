@@ -1253,11 +1253,11 @@ describe("a limit answer is decided by this Item's row, as a unique violation is
 
 // The account limit. The number and the sentences are written out, so a change
 // of either turns these red.
-const AT_LIMIT_SENTENCE = "You can link up to 8 bank accounts. Remove a bank to add another.";
+const AT_LIMIT_SENTENCE = "You can link up to 8 accounts. Remove a bank to add another.";
 const OVERFLOW_SENTENCE =
   "This bank would put you over the limit of 8 linked accounts. If your bank lets you choose which accounts to share, try again with fewer. Otherwise, remove a bank first.";
 const UNKNOWN_SENTENCE =
-  "We couldn't confirm how many bank accounts you have linked. If a bank needs attention, re-link or remove it, then try again.";
+  "We couldn't confirm how many accounts you have linked. If a bank needs attention, re-link or remove it, then try again.";
 
 function usage(accounts: number | null) {
   return async () => ({ ok: true as const, accounts });
