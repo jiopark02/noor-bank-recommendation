@@ -1,3 +1,4 @@
+import { ACCOUNT_LIMIT } from "./plaidAccountCounts";
 import type { ConnectionLookup, PlaidConnectionStore } from "./plaidApiUtils";
 import { getPlaidErrorCode, getPlaidErrorType } from "./plaidErrorRedaction";
 import {
@@ -128,6 +129,8 @@ import {
  * hands it to the database function as its argument.
  */
 export const CONNECTION_LIMIT = 5;
+
+export { ACCOUNT_LIMIT };
 
 export const CONNECTION_LIMIT_CODE = "CONNECTION_LIMIT_REACHED";
 const CONNECTION_LIMIT_MESSAGE = `You can connect up to ${CONNECTION_LIMIT} banks. Remove one to add another.`;

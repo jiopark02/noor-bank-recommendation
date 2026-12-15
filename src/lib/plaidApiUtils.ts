@@ -362,6 +362,12 @@ interface PlaidConnectionView {
   item_id: string;
   institution_name: string | null;
   status: string | null;
+  /**
+   * The account count recorded for the row's Item. Optional and untrusted:
+   * absent where the column does not exist, NULL when the count is not known,
+   * so a reader checks its shape before using it (plaidAccountCounts.ts).
+   */
+  account_count?: unknown;
 }
 
 /**
@@ -686,6 +692,63 @@ export function storeResultFromRpc(data: unknown, error: unknown): PlaidConnecti
     return { ok: false, kind: "limit", dbErrorCode: null };
   }
   return { ok: false, kind: "db", dbErrorCode: UNEXPECTED_STORE_ANSWER };
+}
+
+/**
+ * What one write of a connection's account count did. `updated`, `unchanged`
+ * and `not_found` are the database function's own answers; `error` is every
+ * other outcome, with the error's code or null.
+ */
+export type AccountCountWrite =
+  | { kind: "updated" | "unchanged" | "not_found" }
+  | { kind: "error"; code: string | null };
+
+/**
+ * The marker for an answer from plaid_connection_account_count_set that is
+ * none of its three words. Its shape cannot collide with a SQLSTATE.
+ */
+export const UNEXPECTED_COUNT_ANSWER = "UNEXPECTED_ANSWER";
+
+/**
+ * Pure, so every answer of the count function is decided by a test rather
+ * than read: only its three exact words are answers; an error, or any other
+ * data, is `error`.
+ */
+export function accountCountWriteFromRpc(data: unknown, error: unknown): AccountCountWrite {
+  if (error) {
+    return { kind: "error", code: postgrestErrorCode(error) };
+  }
+  if (data === "updated" || data === "unchanged" || data === "not_found") {
+    return { kind: data };
+  }
+  return { kind: "error", code: UNEXPECTED_COUNT_ANSWER };
+}
+
+/**
+ * Records the account count of one of the user's connections, through the
+ * database function plaid_connection_account_count_set, which takes the same
+ * per-user lock as the store and writes account_count only, on the row of
+ * this user and this item_id.
+ *
+ * `userId` must be the verified token's id. It never throws and logs nothing:
+ * every outcome comes back as a kind, and the caller writes the one line.
+ */
+export async function setPlaidConnectionAccountCount(
+  userId: string,
+  itemId: string,
+  accountCount: number
+): Promise<AccountCountWrite> {
+  try {
+    const supabase = createServerClient();
+    const { data, error } = await supabase.rpc("plaid_connection_account_count_set", {
+      p_user_id: userId,
+      p_item_id: itemId,
+      p_account_count: accountCount,
+    });
+    return accountCountWriteFromRpc(data, error);
+  } catch (error) {
+    return { kind: "error", code: postgrestErrorCode(error) };
+  }
 }
 
 /** Pure, so the 23505 decision is executed by a test rather than read. */
