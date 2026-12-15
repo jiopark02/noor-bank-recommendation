@@ -11,10 +11,15 @@ import {
   authenticateWithCause,
   countPlaidConnections,
   handlePlaidError,
+  readPlaidAccountUsage,
 } from "@/lib/plaidApiUtils";
 import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import { resolvePlaidWebhookUrl } from "@/lib/plaidWebhookConfig";
-import { linkLimitRefusal } from "@/lib/plaidExchange";
+import {
+  linkAccountLimitRefusal,
+  linkLimitRefusal,
+  resolveAccountLimitMode,
+} from "@/lib/plaidExchange";
 import { createAdminClient } from "@/lib/supabase";
 import {
   claimLinkTokenIssue,
@@ -62,10 +67,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(refusal.body, { status: refusal.status });
     }
 
+    // The account limit, the same way; ACCOUNT_LIMIT_MODE set to exactly "off"
+    // skips it.
+    if (resolveAccountLimitMode(process.env.ACCOUNT_LIMIT_MODE) !== "off") {
+      const accountRefusal = linkAccountLimitRefusal(await readPlaidAccountUsage(userId));
+      if (accountRefusal) {
+        return NextResponse.json(accountRefusal.body, { status: accountRefusal.status });
+      }
+    }
+
     // The per-user issue limit, decided by the database right before Plaid is
-    // asked; after the connection-limit check, so a refusal there uses no
-    // issue. Fails closed: a claim that cannot be made answers 503 and Plaid is
-    // not called. PLAID_LINK_TOKEN_LIMIT_MODE set to exactly "off" skips it.
+    // asked; after the two limit checks, so a refusal there uses no issue.
+    // Fails closed: a claim that cannot be made answers 503 and Plaid is not
+    // called. PLAID_LINK_TOKEN_LIMIT_MODE set to exactly "off" skips it.
     if (resolveLinkTokenLimitMode(process.env.PLAID_LINK_TOKEN_LIMIT_MODE) !== "off") {
       // createAdminClient() runs inside the claim, so a client that cannot be
       // built is a failed claim (503, cause=throw) rather than a 500.

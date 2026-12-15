@@ -60,6 +60,32 @@ export function storedAccountCount(value: unknown): number | null {
 }
 
 /**
+ * How many accounts one Item's /accounts/get answer holds, counted by the rule
+ * the summary's read ends up with, so the count stored at the exchange and the
+ * one reconciled later agree: each account id once (the read keeps one copy of
+ * an id), and an account without a usable id makes the whole answer uncountable
+ * (the read fails that connection). Throws when it cannot count.
+ */
+export function countDistinctAccounts(accounts: unknown): number {
+  if (!Array.isArray(accounts)) {
+    throw new Error("accounts answer is not a list");
+  }
+  const ids = new Set<string>();
+  for (let i = 0; i < accounts.length; i++) {
+    const account: unknown = accounts[i];
+    const id =
+      typeof account === "object" && account !== null
+        ? (account as Record<string, unknown>).account_id
+        : undefined;
+    if (typeof id !== "string" || id.trim() === "") {
+      throw new Error("account without a usable id");
+    }
+    ids.add(id);
+  }
+  return ids.size;
+}
+
+/**
  * Pure: the connections whose count, as this read found it, differs from the
  * stored one. A connection not read in full, or with no stored row, is left
  * out.

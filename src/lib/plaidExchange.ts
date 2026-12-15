@@ -1,5 +1,9 @@
 import { ACCOUNT_LIMIT } from "./plaidAccountCounts";
-import type { ConnectionLookup, PlaidConnectionStore } from "./plaidApiUtils";
+import type {
+  ConnectionLookup,
+  PlaidAccountUsage,
+  PlaidConnectionStore,
+} from "./plaidApiUtils";
 import { getPlaidErrorCode, getPlaidErrorType } from "./plaidErrorRedaction";
 import {
   classifyItemRemoveRejection,
@@ -25,15 +29,29 @@ import {
  *
  * THE ORDER, FROM RECOVERABLE TO IRREVERSIBLE
  *   1. Connection limit      — read fails closed; nothing has been minted yet
+ *  1b. Account limit         — the accounts recorded for the user's banks; a
+ *                              failed read and an unknown count both refuse;
+ *                              nothing has been minted yet
  *   2. Duplicate (client id) — read fails open; step 6 backs it up
  *   3. Exchange              — mints the Item
  *   4. Ownership             — does this user already have a row for the Item?
  *   5. itemGet               — Plaid's own institution id and name; an Item
  *                              Plaid reports no institution id for is refused
  *   6. Duplicate (server id) — read fails closed
+ *  6b. Account count         — how many accounts the new Item shares; when it
+ *                              cannot be read, the Item is refused
  *   7. Store                 — encrypt + store through the database function,
- *                              which holds the connection limit under a
- *                              per-user lock
+ *                              which holds both limits under a per-user lock
+ *
+ * THE ACCOUNT LIMIT AND ITS SWITCH
+ * A person may link ACCOUNT_LIMIT accounts over all their banks. Step 1b
+ * refuses a user already at it; whether the new bank's accounts fit is decided
+ * by the store function alone, under its lock, from the count of step 6b. With
+ * ACCOUNT_LIMIT_MODE set to exactly `off` (resolveAccountLimitMode), nothing
+ * is refused or revoked because of accounts: step 1b is skipped, a count that
+ * cannot be read is stored as unknown, and the store function is told not to
+ * enforce. The count is still read and stored, and the connection limit is
+ * unaffected.
  *
  * WHY THE LIMIT IS CHECKED TWICE
  * Step 1 is a cheap refusal before anything is minted, but it cannot hold the
@@ -63,7 +81,7 @@ import {
  * one the server rejected with a SQLSTATE (isDefiniteDbRejection). The one case
  * that can have committed anyway is a store failure without such a code — a
  * transport error, a throw, a PostgREST code of its own, an answer of the
- * store function that is neither of its two words, or one of the
+ * store function that is none of its words, or one of the
  * SQLSTATEs isDefiniteDbRejection leaves ambiguous (08, 40003, 57P, 58, XX).
  * For that case only, the row is read again (one retry): a row means the bank
  * is connected and the answer is 200 with the row's values; no row means
@@ -132,6 +150,34 @@ export const CONNECTION_LIMIT = 5;
 
 export { ACCOUNT_LIMIT };
 
+export const ACCOUNT_LIMIT_CODE = "ACCOUNT_LIMIT_REACHED";
+export const ACCOUNT_COUNT_UNKNOWN_CODE = "ACCOUNT_COUNT_UNKNOWN";
+/** Said before a bank login, and before the exchange: the user is at the limit. */
+const ACCOUNT_LIMIT_MESSAGE = `You can link up to ${ACCOUNT_LIMIT} bank accounts. Remove a bank to add another.`;
+/**
+ * Said after the exchange: this bank's accounts do not fit. Worded to hold
+ * whether or not the bank's login lets the user choose accounts.
+ */
+const ACCOUNT_OVERFLOW_MESSAGE = `This bank would put you over the limit of ${ACCOUNT_LIMIT} linked accounts. If your bank lets you choose which accounts to share, try again with fewer. Otherwise, remove a bank first.`;
+const ACCOUNT_COUNT_UNKNOWN_MESSAGE =
+  "We couldn't confirm how many bank accounts you have linked. If a bank needs attention, re-link or remove it, then try again.";
+
+export type AccountLimitMode = "enforce" | "off";
+
+/**
+ * Maps ACCOUNT_LIMIT_MODE to a mode, with the polarity of the other limit
+ * switches: only the exact string "off" stops enforcing, with no trimming and
+ * no case folding. Unset, empty and "enforce" enforce silently; any other value
+ * enforces and logs one line, without the value.
+ */
+export function resolveAccountLimitMode(raw: string | undefined): AccountLimitMode {
+  if (raw === "off") return "off";
+  if (raw !== undefined && raw !== "" && raw !== "enforce") {
+    console.error("[plaid-account-cap] unrecognized ACCOUNT_LIMIT_MODE; enforcing");
+  }
+  return "enforce";
+}
+
 export const CONNECTION_LIMIT_CODE = "CONNECTION_LIMIT_REACHED";
 const CONNECTION_LIMIT_MESSAGE = `You can connect up to ${CONNECTION_LIMIT} banks. Remove one to add another.`;
 
@@ -159,6 +205,31 @@ export function linkLimitRefusal(
   };
 }
 
+/**
+ * The account limit, checked by create-link-token before Link opens; not
+ * called when the limit is off.
+ *
+ * A failed read lets Link open, as linkLimitRefusal does. An unknown count
+ * refuses: it is not a passing fault but a state the exchange is certain to
+ * refuse, so it is said before the user logs in to their bank.
+ */
+export function linkAccountLimitRefusal(
+  usage: PlaidAccountUsage
+): { status: 422 | 503; body: { error: string; code: string } } | null {
+  if (!usage.ok) return null;
+  if (usage.accounts === null) {
+    return {
+      status: 503,
+      body: { error: ACCOUNT_COUNT_UNKNOWN_MESSAGE, code: ACCOUNT_COUNT_UNKNOWN_CODE },
+    };
+  }
+  if (usage.accounts < ACCOUNT_LIMIT) return null;
+  return {
+    status: 422,
+    body: { error: ACCOUNT_LIMIT_MESSAGE, code: ACCOUNT_LIMIT_CODE },
+  };
+}
+
 export type ExchangeInput = {
   publicToken: string;
   /** From the client's Link metadata. Used only for the pre-exchange check. */
@@ -176,6 +247,12 @@ export type StoredConnectionView = {
 export type ExchangeDeps = {
   /** null means the count could not be read. */
   countConnections: (userId: string) => Promise<number | null>;
+  /** ACCOUNT_LIMIT_MODE as read. Anything but "off" enforces. */
+  accountLimitMode: AccountLimitMode;
+  /** The accounts recorded for the user's banks. A throw is a failed read. */
+  readAccountUsage: (userId: string) => Promise<PlaidAccountUsage>;
+  /** How many accounts the Item shares; rejects when it cannot be told. */
+  countItemAccounts: (accessToken: string) => Promise<number>;
   /**
    * `{ ok: false }` when the read failed; `connection: null` when there is no
    * such active row. A throw is treated as a failed read too.
@@ -198,8 +275,9 @@ export type ExchangeDeps = {
     itemId: string
   ) => Promise<ConnectionLookup<StoredConnectionView>>;
   /**
-   * Encrypts and stores under the per-user limit. Reports every failure by
-   * kind, the limit as kind `limit`; never throws.
+   * Encrypts and stores under the per-user limits. Reports every failure by
+   * kind, the limits as kinds `limit`, `account_limit` and `account_unknown`;
+   * never throws.
    */
   store: (
     userId: string,
@@ -207,7 +285,10 @@ export type ExchangeDeps = {
     itemId: string,
     institutionName: string,
     /** Plaid's own id. Never null: an Item without one is not stored. */
-    institutionId: string
+    institutionId: string,
+    /** null only when it could not be read and the limit is off. */
+    accountCount: number | null,
+    enforceAccountLimit: boolean
   ) => Promise<PlaidConnectionStore>;
   /** Revokes the Item. Resolves with Plaid's request_id or null. */
   itemRemove: (accessToken: string) => Promise<string | null>;
@@ -443,6 +524,30 @@ export async function exchangeForUser(
     return failure(422, CONNECTION_LIMIT_CODE, CONNECTION_LIMIT_MESSAGE);
   }
 
+  // 1b. Account limit, before anything is minted. A failed read and an
+  // unknown count refuse, as above: either read as 0 would wave it through.
+  const enforceAccountLimit = deps.accountLimitMode !== "off";
+  if (enforceAccountLimit) {
+    let usage: PlaidAccountUsage;
+    try {
+      usage = await deps.readAccountUsage(userId);
+    } catch {
+      usage = { ok: false };
+    }
+    if (!usage.ok) {
+      emit(deps, `${userPrefix} refused=account_read`, "error");
+      return failure(503, "CONNECTION_CHECK_FAILED", RETRY_MESSAGE);
+    }
+    if (usage.accounts === null) {
+      emit(deps, `${userPrefix} refused=account_unknown`, "warn");
+      return failure(503, ACCOUNT_COUNT_UNKNOWN_CODE, ACCOUNT_COUNT_UNKNOWN_MESSAGE);
+    }
+    if (usage.accounts >= ACCOUNT_LIMIT) {
+      emit(deps, `${userPrefix} refused=account_limit accounts=${usage.accounts}`, "info");
+      return failure(422, ACCOUNT_LIMIT_CODE, ACCOUNT_LIMIT_MESSAGE);
+    }
+  }
+
   // 2. Duplicate check on the client's institution id. Fails open: step 6
   // repeats it with Plaid's own value and fails closed.
   const clientInstitutionId = nonEmpty(input.institutionId);
@@ -574,6 +679,26 @@ export async function exchangeForUser(
     );
   }
 
+  // 6b. How many accounts the new Item shares. After the duplicate checks, so
+  // a duplicate costs no call.
+  let accountCount: number | null;
+  try {
+    const counted = await deps.countItemAccounts(accessToken);
+    accountCount = Number.isInteger(counted) && counted >= 0 ? counted : null;
+  } catch {
+    accountCount = null;
+  }
+  if (accountCount === null) {
+    if (enforceAccountLimit) {
+      return refuse(
+        "account_count_read",
+        failure(503, "CONNECTION_CHECK_FAILED", RETRY_MESSAGE),
+        "error"
+      );
+    }
+    emit(deps, `${prefix} account_count=unread`, "warn");
+  }
+
   // 7. Store.
   let stored: PlaidConnectionStore;
   try {
@@ -582,7 +707,9 @@ export async function exchangeForUser(
       accessToken,
       itemId,
       institutionName,
-      serverInstitutionId
+      serverInstitutionId,
+      accountCount,
+      enforceAccountLimit
     );
   } catch {
     stored = { ok: false, kind: "db", dbErrorCode: null };
@@ -640,6 +767,27 @@ export async function exchangeForUser(
         "store_limit",
         failure(422, CONNECTION_LIMIT_CODE, CONNECTION_LIMIT_MESSAGE),
         "info"
+      )
+    );
+  }
+
+  // The two account answers are decided like `limit`, for the same reason: the
+  // function decides before it inserts, so a row for this Item is read first.
+  if (stored.kind === "account_limit") {
+    return decideByOwnRow("account_limit", "store_account_limit", () =>
+      refuse(
+        `store_account_limit accounts_new=${accountCount}`,
+        failure(422, ACCOUNT_LIMIT_CODE, ACCOUNT_OVERFLOW_MESSAGE),
+        "info"
+      )
+    );
+  }
+  if (stored.kind === "account_unknown") {
+    return decideByOwnRow("account_unknown", "store_account_unknown", () =>
+      refuse(
+        "store_account_unknown",
+        failure(503, ACCOUNT_COUNT_UNKNOWN_CODE, ACCOUNT_COUNT_UNKNOWN_MESSAGE),
+        "warn"
       )
     );
   }

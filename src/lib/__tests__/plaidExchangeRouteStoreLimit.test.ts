@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readFileSync } from "fs";
 import path from "path";
 import type { NextRequest } from "next/server";
-import { CONNECTION_LIMIT } from "../plaidExchange";
+import { ACCOUNT_LIMIT, CONNECTION_LIMIT } from "../plaidExchange";
 
 /**
  * POST /api/plaid/exchange-token passes the connection limit to the store.
@@ -44,6 +44,7 @@ vi.mock("@/lib/supabase", () => ({
 vi.mock("@/lib/plaidApiUtils", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plaidApiUtils")>()),
   countPlaidConnections: async () => 0,
+  readPlaidAccountUsage: async () => ({ ok: true, accounts: 1 }),
   getActivePlaidConnectionByInstitution: async () => ({ ok: true, connection: null }),
   getPlaidConnectionByItemId: async () => ({ ok: true, connection: null }),
   storePlaidConnection: async (...args: unknown[]) => {
@@ -66,6 +67,9 @@ vi.mock("@/lib/plaid", async (importOriginal) => ({
     },
     async itemGet() {
       return { data: { item: { institution_id: "ins_1", institution_name: "Server Bank" } } };
+    },
+    async accountsGet() {
+      return { data: { accounts: [{ account_id: "a1" }, { account_id: "a2" }] } };
     },
   },
 }));
@@ -100,6 +104,9 @@ describe("exchange-token: the limit passed to the store", () => {
       "Server Bank",
       "ins_1",
       CONNECTION_LIMIT,
+      2,
+      ACCOUNT_LIMIT,
+      true,
     ]);
   });
 
@@ -111,7 +118,9 @@ describe("exchange-token: the limit passed to the store", () => {
     const start = source.indexOf("storePlaidConnection(\n");
     expect(start).toBeGreaterThan(-1);
     const call = source.slice(start, source.indexOf(")", start));
-    expect(call).toMatch(/institutionId,\s+CONNECTION_LIMIT\s*$/);
+    expect(call).toMatch(
+      /institutionId,\s+CONNECTION_LIMIT,\s+accountCount,\s+ACCOUNT_LIMIT,\s+enforce\s*$/
+    );
     expect(call).not.toMatch(/\d/);
   });
 });
