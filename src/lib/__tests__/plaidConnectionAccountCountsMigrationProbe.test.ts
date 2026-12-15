@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { createHash } from "crypto";
 import { readFileSync } from "fs";
 import path from "path";
 
@@ -34,6 +35,11 @@ import path from "path";
  *   the column made NOT NULL, given a default, or its check removed -> A8
  *   the DO block's column, privilege, definition or ACL check removed -> A9
  *   the header's order sentence or reversal removed                 -> A10
+ *   a body changed without its md5 in the DO block, or the reverse  -> A11
+ *   carriage returns no longer dropped before the md5               -> A11
+ *   the constraint compared by parts again                          -> A12
+ *   the strictness, defaults, set-returning or owner check removed  -> A12
+ *   grant option left out of the ACL entries                        -> A12
  */
 
 const MIGRATION = path.resolve(
@@ -246,5 +252,42 @@ describe("plaid connection account counts migration", () => {
     expect(header).toContain("alter table public.plaid_connections drop column if exists account_count;");
     expect(header).toContain("plaid_connection_store is left as it is");
     expect(sql).not.toMatch(/drop function/);
+  });
+
+  it("A11 the DO block expects the md5 of each body as this file writes it, carriage returns dropped", () => {
+    // What the server stores as prosrc: everything between the dollar quotes,
+    // comments included, so this reads the file with its comments.
+    const md5OfBody = (name: string) => {
+      const start = raw.indexOf(`create or replace function public.${name}(`);
+      const open = raw.indexOf("as $$", start) + "as $$".length;
+      const close = raw.indexOf("$$;", open);
+      expect(start).toBeGreaterThan(-1);
+      expect(close).toBeGreaterThan(open);
+      return createHash("md5").update(raw.slice(open, close), "utf8").digest("hex");
+    };
+    const block = doBlock();
+    expect(block).toMatch(
+      new RegExp(
+        `v_expected_body_md5 := case\\s+when v_fn = v_store then '${md5OfBody("plaid_connection_store_counted")}'\\s+else '${md5OfBody("plaid_connection_account_count_set")}'\\s+end;`
+      )
+    );
+    expect(block).toContain("md5(replace(p.prosrc, chr(13), ''))");
+    expect(block).toMatch(/if v_body_md5 is distinct from v_expected_body_md5 then\s+raise exception/);
+  });
+
+  it("A12 the DO block compares the whole constraint, the remaining function properties and grant options", () => {
+    const block = doBlock();
+    expect(block).toMatch(
+      /if v_constraint is distinct from\s+'CHECK \(\(\(account_count IS NULL\) OR \(account_count >= 0\)\)\)' then\s+raise exception/
+    );
+    const loop = block.slice(block.indexOf("foreach v_fn"), block.indexOf("end loop;"));
+    expect(loop).toMatch(/p\.proisstrict,\s+p\.pronargdefaults,\s+p\.proretset,/);
+    expect(loop).toMatch(/if v_strict then\s+raise exception/);
+    expect(loop).toMatch(/if v_defaults <> 0 then\s+raise exception/);
+    expect(loop).toMatch(/if v_retset then\s+raise exception/);
+    expect(loop).toMatch(
+      /if v_owner is distinct from\s+\(select r\.oid from pg_roles r where r\.rolname = current_user\) then\s+raise exception/
+    );
+    expect(loop).toContain("case when a.is_grantable then ' WITH GRANT OPTION' else '' end");
   });
 });

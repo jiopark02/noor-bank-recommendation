@@ -50,12 +50,18 @@
 -- with an empty search_path, so they run with the caller's privileges:
 -- service_role needs SELECT, INSERT and UPDATE of account_count on the table
 -- and USAGE on its id sequence, which this file does not grant and the DO
--- block requires. The DO block also checks the column's type and constraint,
--- the types of the columns the store function writes (user_id must be uuid),
--- each function's arguments, return type, language, volatility, security and
--- settings, that no other function of either name exists, and each
--- function's expanded ACL: EXECUTE held by its owner and service_role and by
--- no one else. It rolls the file back unless every property holds.
+-- block requires. The DO block also checks the column's type and the whole
+-- definition of its constraint, the types of the columns the store function
+-- writes (user_id must be uuid), each function's arguments, return type,
+-- language, volatility, security, settings, strictness, parameter defaults,
+-- owner (the role running this file) and body, that no other function of
+-- either name exists, and each function's expanded ACL: EXECUTE held by its
+-- owner and service_role and by no one else, without grant option for
+-- service_role. It rolls the file back unless every property holds.
+--
+-- A body is compared by the md5 of its text with carriage returns dropped, so
+-- a file run with CRLF line endings passes. A change to a body, a comment
+-- inside it included, changes the md5 the DO block expects.
 --
 -- plaid_connection_store is left as it is, so code that still calls it keeps
 -- working; such code writes rows with no account count.
@@ -240,6 +246,11 @@ declare
   v_proacl aclitem[];
   v_owner oid;
   v_acl text[];
+  v_strict boolean;
+  v_defaults smallint;
+  v_retset boolean;
+  v_body_md5 text;
+  v_expected_body_md5 text;
 begin
   -- 1. The columns the functions write, with the types they write them as.
   --    user_id must be uuid: the argument is uuid, and the comparisons have
@@ -282,8 +293,7 @@ begin
     raise exception 'public.plaid_connections.account_count: expected nullable';
   end if;
 
-  --    The constraint is compared by its two conditions rather than as one
-  --    text, since how the server parenthesizes the definition is its own.
+  --    The whole definition, as the server writes it back.
   select pg_get_constraintdef(k.oid)
     into v_constraint
     from pg_constraint k
@@ -291,10 +301,8 @@ begin
      and k.conname = 'plaid_connections_account_count_nonnegative'
      and k.contype = 'c'
      and k.convalidated;
-  if v_constraint is null
-     or v_constraint !~ 'account_count IS NULL'
-     or v_constraint !~ 'account_count >= 0'
-     or v_constraint ~* '\mAND\M' then
+  if v_constraint is distinct from
+     'CHECK (((account_count IS NULL) OR (account_count >= 0)))' then
     raise exception
       'public.plaid_connections: unexpected account_count constraint: %', v_constraint;
   end if;
@@ -358,9 +366,13 @@ begin
            p.prosecdef,
            p.proconfig,
            p.proacl,
-           p.proowner
+           p.proowner,
+           p.proisstrict,
+           p.pronargdefaults,
+           p.proretset,
+           md5(replace(p.prosrc, chr(13), ''))
       into v_args, v_result, v_lang, v_volatile, v_prosecdef, v_proconfig,
-           v_proacl, v_owner
+           v_proacl, v_owner, v_strict, v_defaults, v_retset, v_body_md5
       from pg_proc p
       join pg_language l on l.oid = p.prolang
      where p.oid = v_fn;
@@ -394,6 +406,27 @@ begin
         '%: expected exactly an empty search_path and lock_timeout=2s, found %',
         v_fn, v_proconfig;
     end if;
+    if v_strict then
+      raise exception '%: expected not STRICT', v_fn;
+    end if;
+    if v_defaults <> 0 then
+      raise exception '%: expected no parameter defaults, found %', v_fn, v_defaults;
+    end if;
+    if v_retset then
+      raise exception '%: expected one value, returns a set', v_fn;
+    end if;
+    if v_owner is distinct from
+       (select r.oid from pg_roles r where r.rolname = current_user) then
+      raise exception '%: expected to be owned by %, owned by %',
+        v_fn, current_user, pg_get_userbyid(v_owner);
+    end if;
+    v_expected_body_md5 := case
+      when v_fn = v_store then '943813495bc668dab8adc526a275b489'
+      else '526b8e9342a9b32a58cba28fa7ac7875'
+    end;
+    if v_body_md5 is distinct from v_expected_body_md5 then
+      raise exception '%: unexpected body, md5 %', v_fn, v_body_md5;
+    end if;
 
     if v_proacl is null then
       raise exception '%: the ACL is the default, which grants EXECUTE to PUBLIC', v_fn;
@@ -402,13 +435,14 @@ begin
       into v_acl
       from (
         select format(
-                 '%s %s',
+                 '%s %s%s',
                  case
                    when a.grantee = 0 then 'PUBLIC'
                    when a.grantee = v_owner then 'OWNER'
                    else pg_get_userbyid(a.grantee)::text
                  end,
-                 a.privilege_type
+                 a.privilege_type,
+                 case when a.is_grantable then ' WITH GRANT OPTION' else '' end
                ) as entry
           from aclexplode(v_proacl) a
       ) e;
