@@ -38,6 +38,22 @@ import type { AccountCountWrite } from "./plaidApiUtils";
  */
 export const ACCOUNT_LIMIT = 8;
 
+export type AccountLimitMode = "enforce" | "off";
+
+/**
+ * Maps ACCOUNT_LIMIT_MODE to a mode, with the polarity of the other limit
+ * switches: only the exact string "off" stops enforcing, with no trimming and
+ * no case folding. Unset, empty and "enforce" enforce silently; any other value
+ * enforces and logs one line, without the value.
+ */
+export function resolveAccountLimitMode(raw: string | undefined): AccountLimitMode {
+  if (raw === "off") return "off";
+  if (raw !== undefined && raw !== "" && raw !== "enforce") {
+    console.error("[plaid-account-cap] unrecognized ACCOUNT_LIMIT_MODE; enforcing");
+  }
+  return "enforce";
+}
+
 /** The subset of a stored connection row this module reads. */
 export type StoredCountRow = {
   item_id: unknown;

@@ -1,4 +1,8 @@
-import { ACCOUNT_LIMIT } from "./plaidAccountCounts";
+import {
+  ACCOUNT_LIMIT,
+  resolveAccountLimitMode,
+  type AccountLimitMode,
+} from "./plaidAccountCounts";
 import type {
   ConnectionLookup,
   PlaidAccountUsage,
@@ -162,21 +166,8 @@ const ACCOUNT_OVERFLOW_MESSAGE = `This bank would put you over the limit of ${AC
 const ACCOUNT_COUNT_UNKNOWN_MESSAGE =
   "We couldn't confirm how many bank accounts you have linked. If a bank needs attention, re-link or remove it, then try again.";
 
-export type AccountLimitMode = "enforce" | "off";
-
-/**
- * Maps ACCOUNT_LIMIT_MODE to a mode, with the polarity of the other limit
- * switches: only the exact string "off" stops enforcing, with no trimming and
- * no case folding. Unset, empty and "enforce" enforce silently; any other value
- * enforces and logs one line, without the value.
- */
-export function resolveAccountLimitMode(raw: string | undefined): AccountLimitMode {
-  if (raw === "off") return "off";
-  if (raw !== undefined && raw !== "" && raw !== "enforce") {
-    console.error("[plaid-account-cap] unrecognized ACCOUNT_LIMIT_MODE; enforcing");
-  }
-  return "enforce";
-}
+export { resolveAccountLimitMode };
+export type { AccountLimitMode };
 
 export const CONNECTION_LIMIT_CODE = "CONNECTION_LIMIT_REACHED";
 const CONNECTION_LIMIT_MESSAGE = `You can connect up to ${CONNECTION_LIMIT} banks. Remove one to add another.`;
