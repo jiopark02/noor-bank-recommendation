@@ -11,6 +11,7 @@ import {
   getPasswordStrengthLabel,
   ERROR_MESSAGES,
 } from "@/lib/validation";
+import { checkPasswordForServer, passwordLimitNotice } from "@/lib/passwordPolicy";
 import { supabase, removeSupabaseAuthCookies } from "@/lib/supabase-browser";
 import { runPasswordReset } from "@/lib/sessionFlow";
 import { clearPasswordMarker } from "@/lib/passwordMarkerClear";
@@ -82,6 +83,12 @@ export default function ForgotPasswordPage() {
 
   const passwordsMatch =
     newPassword === confirmPassword && confirmPassword.length > 0;
+
+  // The new password, judged by the rule the first-password screen and the
+  // server apply (character rules plus the byte ceiling); the browser sends
+  // it to Supabase Auth itself, so this is the only check before it leaves.
+  const passwordReady = checkPasswordForServer(newPassword).ok;
+  const passwordTooLongNotice = passwordLimitNotice(newPassword);
 
   const handleSendResetLink = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -166,7 +173,7 @@ export default function ForgotPasswordPage() {
     setIsLoading(true);
     setError("");
 
-    if (!passwordValidation.isValid) {
+    if (!passwordReady) {
       setError("Password does not meet requirements");
       setIsLoading(false);
       return;
@@ -539,6 +546,12 @@ export default function ForgotPasswordPage() {
                       </button>
                     </div>
 
+                    {passwordTooLongNotice && (
+                      <p className="text-xs text-red-500" aria-live="polite">
+                        {passwordTooLongNotice}
+                      </p>
+                    )}
+
                     {newPassword && (
                       <div className="space-y-2">
                         <div className="flex items-center gap-2">
@@ -701,7 +714,7 @@ export default function ForgotPasswordPage() {
                     type="submit"
                     disabled={
                       isLoading ||
-                      !passwordValidation.isValid ||
+                      !passwordReady ||
                       !passwordsMatch ||
                       !recoveryReady
                     }
