@@ -211,6 +211,11 @@ describe("T32 the memory crons record a run that ends before its work", () => {
       const res = await memoryCron(job);
       expect(res.status).toBe(200);
       expect(state.inserts).toEqual([]);
+      // No write was attempted either: a refused one would log this line.
+      const errorLines = vi.mocked(console.error).mock.calls.map((a) => a.join(" "));
+      expect(
+        errorLines.filter((l) => l.startsWith("[cron-runs]") && l.includes("step=record"))
+      ).toEqual([]);
     });
 
     it(`${job}: a request without the cron secret records nothing`, async () => {
