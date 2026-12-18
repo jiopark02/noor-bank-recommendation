@@ -37,3 +37,16 @@ export function checkPasswordForServer(value: unknown): ServerPasswordCheck {
   }
   return { ok: true, password: value };
 }
+
+/** What a password screen shows while the password is over the byte ceiling. */
+export const PASSWORD_TOO_LONG_NOTICE = `Use at most ${PASSWORD_MAX_BYTES} bytes. Some characters, like emoji, count as more than one.`;
+
+/**
+ * PASSWORD_TOO_LONG_NOTICE when checkPasswordForServer refuses the value as
+ * too long, otherwise null. A screen that shows it judges the ceiling through
+ * the same function the server applies, so no screen keeps a limit of its own.
+ */
+export function passwordLimitNotice(value: string): string | null {
+  const check = checkPasswordForServer(value);
+  return !check.ok && check.reason === "too_long" ? PASSWORD_TOO_LONG_NOTICE : null;
+}
