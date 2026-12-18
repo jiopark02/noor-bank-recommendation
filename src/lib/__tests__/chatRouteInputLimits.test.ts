@@ -156,10 +156,13 @@ afterEach(() => {
   vi.resetModules();
 });
 
-/** Every refusal log line, as the full argument list passed to console.warn. */
+/**
+ * Every refusal log line, as the full argument list passed to console.info:
+ * a refused input is an ordinary answer, so its line is an info line.
+ */
 function refusalLogs(): unknown[][] {
   return vi
-    .mocked(console.warn)
+    .mocked(console.info)
     .mock.calls.filter(
       (args) => typeof args[0] === "string" && args[0].startsWith("[chat-input] refused")
     );

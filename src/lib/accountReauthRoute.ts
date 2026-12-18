@@ -14,6 +14,7 @@ import {
   type ReauthResult,
   type ReauthRpc,
 } from "@/lib/accountReauth";
+import { logByOutcome, ordinaryLine, outcomesWithoutReason } from "@/lib/outcomeLogLevel";
 
 /**
  * Wiring for the reauthentication routes and the gate in the account delete
@@ -31,9 +32,53 @@ export function reauthResponse(result: ReauthResult): NextResponse {
   return response;
 }
 
-function log(line: string): void {
-  console.warn(line);
+/**
+ * The outcomes that are ordinary answers: a code sent or verified, the gate
+ * asking for verification, and refusals about the request itself (a limit, a
+ * wrong or spent code, a bad body, no sign-in, an address that cannot get a
+ * code). Their lines go to console.info; every other line stays a warning.
+ */
+export const REAUTH_ORDINARY_OUTCOMES = [
+  "sent",
+  "verified",
+  "required",
+  "held",
+  "refused",
+  "locked",
+  "code_invalid",
+  "bad_request",
+  "too_large",
+  "unauthorized",
+  "no_email",
+  "email_unconfirmed",
+] as const;
+
+/**
+ * The causes of an `unauthorized` line that are about the request: no usable
+ * token, or one the auth server refused. Every other cause on that line (a
+ * missing setting, a server client that could not be built, an auth server
+ * that gave no usable answer, an acceptance that could not be read) is ours,
+ * and the line stays a warning; so does a cause added later until it is
+ * listed here.
+ */
+export const REAUTH_REQUEST_SIDE_CAUSES = [
+  "no_header",
+  "not_bearer",
+  "empty_token",
+  "token_rejected",
+] as const;
+
+const isOrdinaryReauthLine = ordinaryLine({
+  ...outcomesWithoutReason(REAUTH_ORDINARY_OUTCOMES),
+  unauthorized: { cause: REAUTH_REQUEST_SIDE_CAUSES },
+});
+
+/** The reauthentication routes' logger. */
+export function reauthLog(line: string): void {
+  logByOutcome(line, isOrdinaryReauthLine, (l) => console.warn(l));
 }
+
+const log = reauthLog;
 
 function liveRpc(): ReauthRpc {
   const client = createAdminClient();

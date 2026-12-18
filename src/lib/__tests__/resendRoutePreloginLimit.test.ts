@@ -84,6 +84,7 @@ async function runAfter(): Promise<void> {
 
 let warn: ReturnType<typeof vi.spyOn>;
 let error: ReturnType<typeof vi.spyOn>;
+let info: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   fake.reset();
@@ -94,11 +95,13 @@ beforeEach(() => {
   vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", SERVICE_KEY);
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   error = vi.spyOn(console, "error").mockImplementation(() => {});
+  info = vi.spyOn(console, "info").mockImplementation(() => {});
 });
 
 afterEach(() => {
   warn.mockRestore();
   error.mockRestore();
+  info.mockRestore();
   delete process.env.SIGNUP_DISABLED;
   vi.unstubAllEnvs();
 });
@@ -162,7 +165,9 @@ describe("the resend route under the per-network limit", () => {
   it("RL6 the refusal log line holds the bucket and the outcome only", async () => {
     fake.force({ data: false, error: null });
     await post("ann@example.com");
-    const lines = warn.mock.calls.map((args: unknown[]) => args.map(String).join(" "));
+    // A held claim is the limit working: an info line, and no warning.
+    const lines = info.mock.calls.map((args: unknown[]) => args.map(String).join(" "));
     expect(lines).toEqual(["[prelogin-limit] bucket=resend outcome=held"]);
+    expect(warn).not.toHaveBeenCalled();
   });
 });

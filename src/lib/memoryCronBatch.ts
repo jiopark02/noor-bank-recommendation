@@ -133,6 +133,12 @@ export interface MemoryCronBatchDeps<S extends CronBatchSession> {
     givenUpAtIso: string
   ) => Promise<CronStateWrite>;
   log?: Log;
+  /**
+   * The ordinary lines: sessions deferred by the run's time budget, and a
+   * state write that matched no row because another run changed the session
+   * first. Defaults to console.info; every other line goes to `log`.
+   */
+  info?: Log;
 }
 
 export interface MemoryCronBatchStats {
@@ -171,6 +177,8 @@ export async function runMemoryCronBatch<S extends CronBatchSession>(
 ): Promise<MemoryCronBatchStats> {
   const log: Log =
     deps.log ?? ((message, ...args) => console.error(message, ...args));
+  const info: Log =
+    deps.info ?? ((message, ...args) => console.info(message, ...args));
   const stats: MemoryCronBatchStats = {
     processed: 0,
     failed: 0,
@@ -196,7 +204,7 @@ export async function runMemoryCronBatch<S extends CronBatchSession>(
     }
     if (!deps.hasBudget(deps.now() - deps.runStartedAtMs)) {
       stats.deferred = batch.length - i;
-      log(
+      info(
         "[cron-retry] deadline route=%s deferred=%d",
         deps.route,
         stats.deferred
@@ -216,7 +224,7 @@ export async function runMemoryCronBatch<S extends CronBatchSession>(
     }
 
     const failure = classifyCronFailure(tracker);
-    const written = await recordFailure(deps, log, stats, session, tracker, failure);
+    const written = await recordFailure(deps, log, info, stats, session, tracker, failure);
     if (!failure.counted && failure.stopsRun) stats.stopped = true;
     // A state write that fails after the model was called is a database
     // failure after the call; it stops the run like a store failure does.
@@ -230,6 +238,7 @@ export async function runMemoryCronBatch<S extends CronBatchSession>(
 async function recordFailure<S extends CronBatchSession>(
   deps: MemoryCronBatchDeps<S>,
   log: Log,
+  info: Log,
   stats: MemoryCronBatchStats,
   session: S,
   tracker: StageTracker,
@@ -255,12 +264,12 @@ async function recordFailure<S extends CronBatchSession>(
             before + 1
           );
         } else {
-          logSkipped(deps, log, session);
+          logSkipped(deps, info, session);
         }
         return true;
       }
       const result = await deps.writeCountedFailure(session, before, nextIso);
-      logRetry(deps, log, session, tracker, true, before + 1, result);
+      logRetry(deps, log, info, session, tracker, true, before + 1, result);
       return true;
     }
 
@@ -271,6 +280,7 @@ async function recordFailure<S extends CronBatchSession>(
     logRetry(
       deps,
       log,
+      info,
       session,
       tracker,
       false,
@@ -293,6 +303,7 @@ async function recordFailure<S extends CronBatchSession>(
 function logRetry<S extends CronBatchSession>(
   deps: MemoryCronBatchDeps<S>,
   log: Log,
+  info: Log,
   session: S,
   tracker: StageTracker,
   counted: boolean,
@@ -300,7 +311,7 @@ function logRetry<S extends CronBatchSession>(
   result: CronStateWrite
 ): void {
   if (result.updated === 0) {
-    logSkipped(deps, log, session);
+    logSkipped(deps, info, session);
     return;
   }
   log(

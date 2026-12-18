@@ -167,14 +167,14 @@ export function budgetExistingFacts<T extends CronFactLine>(
 /**
  * The first CRON_MAX_NEW_FACTS_PER_SESSION items, in the order given. When
  * some are left out, logs how many — and nothing else: no fact text, no user
- * or session id.
+ * or session id. The cap working as designed is an info line.
  */
 export function capNewFacts<T>(
   items: T[],
-  warn: CronLog = (...args) => console.warn(...args)
+  log: CronLog = (...args) => console.info(...args)
 ): T[] {
   if (items.length <= CRON_MAX_NEW_FACTS_PER_SESSION) return items;
-  warn(
+  log(
     "[cron-facts-cap] dropped=%d",
     items.length - CRON_MAX_NEW_FACTS_PER_SESSION
   );

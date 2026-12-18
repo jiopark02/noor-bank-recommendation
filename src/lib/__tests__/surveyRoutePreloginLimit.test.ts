@@ -101,10 +101,15 @@ async function post(
 }
 
 let warn: ReturnType<typeof vi.spyOn>;
+let info: ReturnType<typeof vi.spyOn>;
 const otherSpies: Array<ReturnType<typeof vi.spyOn>> = [];
 
 function warnLines(): string[] {
   return warn.mock.calls.map((args: unknown[]) => args.map(String).join(" "));
+}
+
+function infoLines(): string[] {
+  return info.mock.calls.map((args: unknown[]) => args.map(String).join(" "));
 }
 
 beforeEach(() => {
@@ -115,7 +120,9 @@ beforeEach(() => {
   delete process.env.SIGNUP_DISABLED;
   vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", SERVICE_KEY);
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  for (const method of ["error", "info", "log"] as const) {
+  info = vi.spyOn(console, "info").mockImplementation(() => {});
+  otherSpies.push(info);
+  for (const method of ["error", "log"] as const) {
     otherSpies.push(vi.spyOn(console, method).mockImplementation(() => {}));
   }
 });
@@ -219,11 +226,11 @@ describe("the signup step under the per-network limit", () => {
     await post("ann@example.com");
     fake.force({ data: null, error: { code: "42883", message: "sentinel-rpc-text" } });
     await post("ann@example.com");
-    expect(warnLines()).toEqual([
-      "[prelogin-limit] bucket=signup outcome=held",
-      "[prelogin-limit] bucket=signup outcome=error code=42883",
-    ]);
-    const text = warnLines().join("\n");
+    // A held claim is the limit working (info); a claim that could not be
+    // made is a fault (warning).
+    expect(infoLines()).toEqual(["[prelogin-limit] bucket=signup outcome=held"]);
+    expect(warnLines()).toEqual(["[prelogin-limit] bucket=signup outcome=error code=42883"]);
+    const text = [...infoLines(), ...warnLines()].join("\n");
     for (const part of ["ann", "@", NETWORK, fake.calls[0].p_key_hash, "sentinel-rpc-text"]) {
       expect(text, part).not.toContain(part);
     }
@@ -232,6 +239,7 @@ describe("the signup step under the per-network limit", () => {
   it("SL7 a passing claim logs nothing", async () => {
     await post("ann@example.com");
     expect(warnLines()).toEqual([]);
+    expect(infoLines().filter((line) => line.startsWith("[prelogin-limit]"))).toEqual([]);
   });
 
   it("SL8 no network header: every such request shares one count", async () => {

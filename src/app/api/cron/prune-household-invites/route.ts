@@ -3,6 +3,9 @@ import { createAdminClient, isSupabaseAdminConfigured } from "@/lib/supabase";
 import { makeHouseholdStore } from "@/lib/householdStore";
 import { pruneHouseholdInvites } from "@/lib/householdInvite";
 import { prunePreloginRequests } from "@/lib/preloginRateLimit";
+import { logByOutcome, ordinaryLine, outcomesWithoutReason } from "@/lib/outcomeLogLevel";
+
+const isOrdinaryPruneLine = ordinaryLine(outcomesWithoutReason(["ok"]));
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -52,9 +55,9 @@ export async function GET(request: NextRequest) {
   }
 
   const admin = createAdminClient();
-  const result = await pruneHouseholdInvites(
-    makeHouseholdStore(admin),
-    (line) => console.warn(line)
+  // A prune that ran is an info line; a failed one stays a warning.
+  const result = await pruneHouseholdInvites(makeHouseholdStore(admin), (line) =>
+    logByOutcome(line, isOrdinaryPruneLine, (l) => console.warn(l))
   );
 
   // A second, independent job: rows of the per-network request limit whose
@@ -63,11 +66,11 @@ export async function GET(request: NextRequest) {
   // window itself, so a failed run keeps rows longer and changes no answer,
   // and this route's answer stays the invite prune's.
   const prelogin = await prunePreloginRequests((fn, args) => admin.rpc(fn, args));
-  console.warn(
-    prelogin.ok
-      ? `[prelogin-prune] outcome=ok deleted=${prelogin.deleted}`
-      : `[prelogin-prune] outcome=failed code=${prelogin.cause}`
-  );
+  if (prelogin.ok) {
+    console.info(`[prelogin-prune] outcome=ok deleted=${prelogin.deleted}`);
+  } else {
+    console.warn(`[prelogin-prune] outcome=failed code=${prelogin.cause}`);
+  }
 
   return NextResponse.json(result.body, { status: result.status });
 }

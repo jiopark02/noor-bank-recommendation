@@ -264,7 +264,7 @@ describe("reauth routes", () => {
     expect(state.emails).toEqual([]);
   });
 
-  it("T8 each refusal writes one warning line naming the route and the outcome, and no address", async () => {
+  it("T8 each refusal about the request writes one info line naming the route and the outcome, and no address", async () => {
     const AUTH_CAUSES = [
       "supabase_unconfigured",
       "no_header",
@@ -274,16 +274,17 @@ describe("reauth routes", () => {
       "token_rejected",
       "auth_unreachable",
     ];
-    const warn = spies[1];
-    const warnings = (): string[] => warn.mock.calls.map((args: unknown[]) => String(args[0]));
+    // An ordinary refusal is an info line (spies are error, warn, info, log).
+    const info = spies[2];
+    const infoLines = (): string[] => info.mock.calls.map((args: unknown[]) => String(args[0]));
     const others = (): number =>
-      spies.filter((spy) => spy !== warn).reduce((n, spy) => n + spy.mock.calls.length, 0);
+      spies.filter((spy) => spy !== info).reduce((n, spy) => n + spy.mock.calls.length, 0);
 
     for (const path of ["start", "verify"] as const) {
-      warn.mockClear();
+      info.mockClear();
       const unauthorized = await post(path, { purpose: "delete_account", code: "123456" }, "");
       expect(unauthorized.status, path).toBe(401);
-      const lines = warnings();
+      const lines = infoLines();
       expect(lines, path).toHaveLength(1);
       const match = new RegExp(`^\\[account-reauth\\] route=${path} outcome=unauthorized cause=([a-z_]+)$`).exec(
         lines[0]
@@ -291,22 +292,22 @@ describe("reauth routes", () => {
       expect(match, lines[0]).not.toBeNull();
       expect(AUTH_CAUSES).toContain(match![1]);
 
-      warn.mockClear();
+      info.mockClear();
       const tooLarge = await post(path, { purpose: "delete_account", padding: "x".repeat(2000) });
       expect(tooLarge.status, path).toBe(413);
-      expect(warnings(), path).toEqual([`[account-reauth] route=${path} outcome=too_large`]);
+      expect(infoLines(), path).toEqual([`[account-reauth] route=${path} outcome=too_large`]);
     }
 
-    warn.mockClear();
+    info.mockClear();
     const invalid = await post("verify", { purpose: "delete_account", code: "12a456" });
     expect(invalid.status).toBe(400);
-    expect(warnings()).toEqual(["[account-reauth] route=verify outcome=code_invalid"]);
+    expect(infoLines()).toEqual(["[account-reauth] route=verify outcome=code_invalid"]);
 
-    warn.mockClear();
+    info.mockClear();
     state.emailConfirmedAt = null;
     const unconfirmed = await post("start", { purpose: "delete_account" });
     expect(unconfirmed.status).toBe(409);
-    expect(warnings()).toEqual(["[account-reauth] route=start outcome=email_unconfirmed"]);
+    expect(infoLines()).toEqual(["[account-reauth] route=start outcome=email_unconfirmed"]);
 
     expect(others()).toBe(0);
     expect(consoleText()).not.toContain(USER_EMAIL);

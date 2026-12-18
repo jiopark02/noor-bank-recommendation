@@ -1279,7 +1279,7 @@ function rejectSensitiveFact(text: string): void {
   const counts = findSensitiveMatches(text);
   const total = counts.ssn + counts.card;
   if (total > 0) {
-    console.warn("[memory-filter] kind=fact masked=%d", total);
+    console.info("[memory-filter] kind=fact masked=%d", total);
     throw new SensitiveFactRejectedError();
   }
   if (detectCrisisSignal(text) !== null) {
@@ -1639,7 +1639,7 @@ export async function createSummary(
   const rawBackup =
     input.rawBackup === undefined ? null : mask(input.rawBackup);
   if (masked > 0) {
-    console.warn("[memory-filter] kind=summary masked=%d", masked);
+    console.info("[memory-filter] kind=summary masked=%d", masked);
   }
 
   const supabase = getAdmin();
@@ -1949,7 +1949,7 @@ export async function saveSharedSummary(
   const summaryText = mask(input.summary.trim());
   const topics = (input.topics ?? []).map(mask);
   if (masked > 0) {
-    console.warn("[memory-filter] kind=shared_summary masked=%d", masked);
+    console.info("[memory-filter] kind=shared_summary masked=%d", masked);
   }
 
   const call = async (): Promise<unknown> => {

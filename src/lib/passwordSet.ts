@@ -1,4 +1,5 @@
 import { checkPasswordForServer } from "./passwordPolicy";
+import { logByOutcome, ordinaryLine, outcomesWithoutReason } from "./outcomeLogLevel";
 
 /**
  * POST /api/auth/set-password — the first password of an account created by
@@ -80,6 +81,36 @@ export type PasswordSetResult = {
   status: number;
   body: Record<string, unknown>;
 };
+
+/**
+ * The outcomes that are ordinary answers: the password was set, or refused
+ * for a reason about the request (a password the policy or the auth server
+ * does not accept, an account whose first password is already set). The
+ * auth server's refusal of a weak password carries its code, the only code
+ * such a line may carry and still be ordinary.
+ */
+export const PASSWORD_SET_ORDINARY_OUTCOMES = [
+  "set",
+  "invalid_not_string",
+  "invalid_too_long",
+  "invalid_policy",
+  "weak_password",
+  "no_mark",
+] as const;
+
+const isOrdinaryPasswordSetLine = ordinaryLine({
+  ...outcomesWithoutReason(PASSWORD_SET_ORDINARY_OUTCOMES),
+  weak_password: { code: ["weak_password"] },
+});
+
+/**
+ * The route's logger: an ordinary outcome's line to console.info, every other
+ * line (a failed or thrown read or write, a missing service-role key, an
+ * unreachable auth server) to console.warn.
+ */
+export function passwordSetLog(line: string): void {
+  logByOutcome(line, isOrdinaryPasswordSetLine, (l) => console.warn(l));
+}
 
 function codeOf(error: unknown): string {
   if (typeof error === "object" && error !== null) {

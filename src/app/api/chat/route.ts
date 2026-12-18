@@ -1188,7 +1188,7 @@ export async function POST(request: NextRequest) {
       readRequestJsonWithByteLimit(request, CHAT_MAX_BODY_BYTES)
     );
     if (bodyRead.kind === "too_large") {
-      console.warn("[chat-input] refused reason=%s", "payload_too_large");
+      console.info("[chat-input] refused reason=%s", "payload_too_large");
       return NextResponse.json(
         {
           error:
@@ -1201,7 +1201,7 @@ export async function POST(request: NextRequest) {
     const bodyObj = asPlainObject(bodyRead.value);
     const parsedMessages = parseChatMessages(bodyObj.messages);
     if (!parsedMessages) {
-      console.warn("[chat-input] refused reason=%s", "malformed_body");
+      console.info("[chat-input] refused reason=%s", "malformed_body");
       return NextResponse.json(
         { error: "Messages are required" },
         { status: 400 }
@@ -1213,7 +1213,7 @@ export async function POST(request: NextRequest) {
     crisis = detectCrisisSignal(getLastUserMessage(parsedMessages));
     const chatWindow = windowChatMessages(parsedMessages);
     if (!chatWindow.ok) {
-      console.warn("[chat-input] refused reason=%s", chatWindow.reason);
+      console.info("[chat-input] refused reason=%s", chatWindow.reason);
       // One code for all three reasons; the message says which one it was.
       const windowRefusalMessages: Record<typeof chatWindow.reason, string> = {
         last_user_message_too_long: `Your message is too long. Please keep it to at most ${CHAT_MAX_LAST_USER_MESSAGE_CHARS} characters.`,
@@ -1239,7 +1239,7 @@ export async function POST(request: NextRequest) {
     }
     // A body without a user message has nothing to send to the model.
     if (!chatWindow.messages.some((msg) => msg.role === "user")) {
-      console.warn("[chat-input] refused reason=%s", "no_user_message");
+      console.info("[chat-input] refused reason=%s", "no_user_message");
       return respond(
         { error: "Messages are required" },
         { status: 400 }
@@ -1248,7 +1248,7 @@ export async function POST(request: NextRequest) {
     const lastUserMessageText = getLastUserMessage(chatWindow.messages);
     // A blank message would reserve usage and call the model for nothing.
     if (lastUserMessageText.trim() === "") {
-      console.warn("[chat-input] refused reason=%s", "empty_message");
+      console.info("[chat-input] refused reason=%s", "empty_message");
       return respond(
         {
           error: "Please type a message before sending.",

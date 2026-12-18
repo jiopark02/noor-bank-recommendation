@@ -114,6 +114,7 @@ const MOMENT = "2026-11-22T09:15:30.123456+00:00";
 
 const savedSwitch = process.env.AI_SHARED_SUMMARY_STATE;
 let warn: ReturnType<typeof vi.spyOn>;
+let info: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   calls.length = 0;
@@ -121,10 +122,12 @@ beforeEach(() => {
   rpcCalls.length = 0;
   rpcAnswers = [];
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  info = vi.spyOn(console, "info").mockImplementation(() => {});
 });
 
 afterEach(() => {
   warn.mockRestore();
+  info.mockRestore();
   if (savedSwitch === undefined) delete process.env.AI_SHARED_SUMMARY_STATE;
   else process.env.AI_SHARED_SUMMARY_STATE = savedSwitch;
 });
@@ -255,7 +258,7 @@ describe("saveSharedSummary", () => {
     expect(stored).not.toContain("078-05-1120");
     expect(stored).toContain("[redacted]");
     expect(String(rpcCalls[0].args.p_summary).startsWith("They agreed")).toBe(true);
-    expect(warn.mock.calls).toContainEqual(["[memory-filter] kind=shared_summary masked=%d", 2]);
+    expect(info.mock.calls).toContainEqual(["[memory-filter] kind=shared_summary masked=%d", 2]);
   });
 
   it("V2 'exists' and 'source_gone' are returned, not thrown, after one call", async () => {

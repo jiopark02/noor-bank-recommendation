@@ -59,6 +59,7 @@ interface Harness {
   counted: unknown[][];
   giveUps: unknown[][];
   logs: unknown[][];
+  infos: unknown[][];
   errors: unknown[][];
   fetches: unknown[][];
   clock: { now: number };
@@ -75,6 +76,7 @@ function harness(
     counted: [],
     giveUps: [],
     logs: [],
+    infos: [],
     errors: [],
     fetches: [],
     clock: { now: T0 },
@@ -112,6 +114,9 @@ function harness(
     },
     log: (...args: unknown[]) => {
       h.logs.push(args);
+    },
+    info: (...args: unknown[]) => {
+      h.infos.push(args);
     },
     ...overrides,
   };
@@ -228,7 +233,7 @@ describe("runMemoryCronBatch: candidates", () => {
       stoppedSkipped: 0,
       stopped: false,
     });
-    expect([...h.backoffs, ...h.counted, ...h.giveUps, ...h.logs]).toEqual([]);
+    expect([...h.backoffs, ...h.counted, ...h.giveUps, ...h.logs, ...h.infos]).toEqual([]);
   });
 });
 
@@ -286,7 +291,13 @@ describe("runMemoryCronBatch: counted failures and giving up", () => {
     });
     const stats = await runMemoryCronBatch(h.deps);
     expect(stats.givenUp).toBe(0);
-    expect(h.logs).toContainEqual([
+    // Another run changed the session first: an ordinary line, on info.
+    expect(h.infos).toContainEqual([
+      "[cron-retry] skipped route=%s session=%s",
+      "cron_summarize",
+      "s1",
+    ]);
+    expect(h.logs).not.toContainEqual([
       "[cron-retry] skipped route=%s session=%s",
       "cron_summarize",
       "s1",
@@ -400,6 +411,9 @@ describe("runMemoryCronBatch: run deadline", () => {
     expect(elapsed).toEqual([0, 10000, 20000]);
     expect(h.processed).toEqual(["s1", "s2"]);
     expect(stats.deferred).toBe(2);
+    // Deferring by the time budget is ordinary: its line is on info, not log.
+    expect(h.infos).toEqual([["[cron-retry] deadline route=%s deferred=%d", "cron_summarize", 2]]);
+    expect(h.logs).toEqual([]);
   });
 });
 
@@ -427,6 +441,21 @@ describe("runMemoryCronBatch: logs", () => {
     await runMemoryCronBatch(h.deps);
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
+  });
+
+  it("writes the ordinary lines to console.info when no info is given", async () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const h = harness([session(1), session(2)], {}, {
+      info: undefined,
+      log: undefined,
+      hasBudget: () => false,
+    });
+    await runMemoryCronBatch(h.deps);
+    expect(infoSpy).toHaveBeenCalledWith("[cron-retry] deadline route=%s deferred=%d", "cron_summarize", 2);
+    expect(errorSpy).not.toHaveBeenCalled();
+    infoSpy.mockRestore();
+    errorSpy.mockRestore();
   });
 });
 

@@ -7,6 +7,7 @@ import {
   signOutOtherSessions,
   type SessionsResult,
 } from "@/lib/accountSessions";
+import { accountSessionsLog } from "@/lib/accountSessionsLog";
 
 export const dynamic = "force-dynamic";
 
@@ -16,9 +17,7 @@ function respond(result: SessionsResult): NextResponse {
   return response;
 }
 
-function log(line: string): void {
-  console.warn(line);
-}
+const log = accountSessionsLog;
 
 const UNAVAILABLE: SessionsResult = {
   status: 503,

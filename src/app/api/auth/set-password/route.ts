@@ -5,6 +5,7 @@ import { readRequestJsonWithByteLimit } from "@/lib/boundedRequestJson";
 import {
   PASSWORD_SET_CODES,
   PASSWORD_SET_MESSAGES,
+  passwordSetLog,
   setInitialPassword,
   type PasswordSetResult,
 } from "@/lib/passwordSet";
@@ -21,9 +22,7 @@ function respond(result: PasswordSetResult): NextResponse {
   return response;
 }
 
-function log(line: string): void {
-  console.warn(line);
-}
+const log = passwordSetLog;
 
 const UNAVAILABLE: PasswordSetResult = {
   status: 503,
