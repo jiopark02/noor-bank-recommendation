@@ -209,7 +209,7 @@ describe("sinks", () => {
       reauthLog,
       "[account-reauth] route=start",
       REAUTH_ORDINARY_OUTCOMES.filter((o) => o !== "unauthorized"),
-      ["unavailable", "auth_unavailable", "send_failed", "no_session"]
+      ["locked", "unavailable", "auth_unavailable", "send_failed", "no_session"]
     );
   });
 
@@ -314,6 +314,14 @@ describe("the reauthentication gate's unauthorized line", () => {
 describe("the household prune cron", () => {
   async function call(options: FakeOptions): Promise<number> {
     state.fake = makeFakeClient(options);
+    // The retention delete at the end of the run succeeds with nothing to
+    // delete, so it writes no line.
+    const from = state.fake.client.from;
+    state.fake.client.from = (table: string) => {
+      const builder = from(table);
+      builder.delete = () => ({ lt: async () => ({ error: null, count: 0 }) });
+      return builder;
+    };
     const { GET } = await import("../../app/api/cron/prune-household-invites/route");
     const res = await GET(
       new Request("https://noor.test/api/cron/prune-household-invites", {

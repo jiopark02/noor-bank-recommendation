@@ -2529,8 +2529,9 @@ export async function recordCronRun(input: CronRunInput): Promise<void> {
 
 /**
  * cron_runs retention: deletes rows older than the given number of days.
- * Called best-effort at the end of the extract-facts cron (a failure does not
- * affect the cron's own work).
+ * Called best-effort by cron routes after their own work and record (a failure
+ * does not affect either). Runs at the same time are safe: each deletes only
+ * rows past the cutoff, and a row already deleted is skipped.
  * Throws on failure; the caller isolates it with try/catch.
  * Returns the number of rows deleted.
  */

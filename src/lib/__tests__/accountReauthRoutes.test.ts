@@ -19,6 +19,8 @@ import type { NextRequest } from "next/server";
  *   start going on without a session                               -> T7
  *   a refusal (401, 413, an invalid code, either 409) with no line,
  *   a line at another level, or the address in a line             -> T8
+ *   a locked code's line at info, or a wrong code, the issue limit
+ *   or a malformed code raised to a warning                       -> T9
  */
 
 const SESSION = "5e1d0c9b-8a7f-4e6d-9c5b-4a3f2e1d0c9b";
@@ -48,6 +50,7 @@ const state = {
   rpcCalls: [] as Array<{ fn: string; args: Record<string, unknown> }>,
   rows: new Map<string, Row>(),
   emails: [] as Array<{ to: string; subject: string; html: string; text?: string }>,
+  issueAnswer: "issued" as "issued" | "held",
 };
 
 /** The SQL functions' answers, reduced to what these routes depend on. */
@@ -55,6 +58,7 @@ async function fakeRpc(fn: string, args: Record<string, unknown>) {
   state.rpcCalls.push({ fn, args });
   const user = String(args.p_user_id);
   if (fn === "account_reauth_issue") {
+    if (state.issueAnswer === "held") return { data: "held", error: null };
     state.rows.set(user, {
       purpose: String(args.p_purpose),
       hash: String(args.p_code_hash),
@@ -141,6 +145,7 @@ beforeEach(() => {
   state.rpcCalls = [];
   state.rows = new Map();
   state.emails = [];
+  state.issueAnswer = "issued";
   delete process.env.ACCOUNT_REAUTH_MODE;
   process.env.SUPABASE_SERVICE_ROLE_KEY = SECRET;
   spies.length = 0;
@@ -311,6 +316,49 @@ describe("reauth routes", () => {
 
     expect(others()).toBe(0);
     expect(consoleText()).not.toContain(USER_EMAIL);
+  });
+
+  it("T9 a locked code is a warning; a wrong code, the issue limit and a malformed code are info", async () => {
+    const [warn, info] = [spies[1], spies[2]];
+    const lines = (spy: (typeof spies)[number]): string[] =>
+      spy.mock.calls.map((args: unknown[]) => String(args[0]));
+    const levelsOf = async (path: "start" | "verify", body: unknown) => {
+      warn.mockClear();
+      info.mockClear();
+      const res = await post(path, body);
+      return { status: res.status, warn: lines(warn), info: lines(info) };
+    };
+
+    await post("start", { purpose: "delete_account" });
+    const wrong = emailedCode() === "000000" ? "000001" : "000000";
+    const guess = { purpose: "delete_account", code: wrong };
+
+    expect(await levelsOf("verify", guess)).toEqual({
+      status: 403,
+      warn: [],
+      info: ["[account-reauth] route=verify outcome=refused"],
+    });
+    // Keep guessing until the code locks.
+    let last = await levelsOf("verify", guess);
+    for (let i = 0; i < 20 && last.status === 403; i++) last = await levelsOf("verify", guess);
+    expect(last).toEqual({
+      status: 429,
+      warn: ["[account-reauth] route=verify outcome=locked"],
+      info: [],
+    });
+
+    expect(await levelsOf("verify", { purpose: "delete_account", code: "12a456" })).toEqual({
+      status: 400,
+      warn: [],
+      info: ["[account-reauth] route=verify outcome=code_invalid"],
+    });
+
+    state.issueAnswer = "held";
+    expect(await levelsOf("start", { purpose: "delete_account" })).toEqual({
+      status: 429,
+      warn: [],
+      info: ["[account-reauth] route=start outcome=held"],
+    });
   });
 
   it("T4 no log line or answer carries the code, the key, the hash, the address or the bearer token", async () => {

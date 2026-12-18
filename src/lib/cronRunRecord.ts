@@ -20,6 +20,14 @@ import { errorCodeForLog } from "@/lib/errorCodeForLog";
  * recordCronRun is injected so the routes pass the one they already import.
  */
 
+/**
+ * How long a cron_runs row is kept. Older rows are deleted, best-effort, by
+ * every route that calls deleteOldCronRuns. The prune cron is one of them and
+ * runs on its schedule whatever the AI memory switch and the model key say, so
+ * the retention does not depend on either.
+ */
+export const CRON_RUNS_RETENTION_DAYS = 180;
+
 export type UnstartedCronRun =
   | { kind: "skipped"; reason: string }
   | { kind: "failed"; reason: string };

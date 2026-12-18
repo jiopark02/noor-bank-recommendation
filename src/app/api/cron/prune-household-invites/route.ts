@@ -9,7 +9,8 @@ import {
   ordinaryLine,
   outcomesWithoutReason,
 } from "@/lib/outcomeLogLevel";
-import { recordCronRun } from "@/lib/aiMemory";
+import { deleteOldCronRuns, recordCronRun } from "@/lib/aiMemory";
+import { CRON_RUNS_RETENTION_DAYS } from "@/lib/cronRunRecord";
 import { errorCodeForLog } from "@/lib/errorCodeForLog";
 
 const isOrdinaryPruneLine = ordinaryLine(outcomesWithoutReason(["ok"]));
@@ -38,6 +39,11 @@ export const dynamic = "force-dynamic";
  * Every run that reaches the prunes writes one cron_runs row with both
  * outcomes. A run refused before them (no cron secret, no service-role key)
  * writes none: without the key there is nowhere to write.
+ *
+ * After the record, the run deletes cron_runs rows past their retention. This
+ * cron runs whatever the AI memory switch and the model key say, so old rows
+ * are deleted under every such setting. A failed delete is one log line and
+ * changes neither the record nor the answer.
  */
 export async function GET(request: NextRequest) {
   const cronSecret = process.env.CRON_SECRET;
@@ -114,6 +120,20 @@ export async function GET(request: NextRequest) {
     console.error(
       "[cron-runs] job=prune-household-invites step=record code=%s",
       errorCodeForLog(recordError)
+    );
+  }
+
+  // cron_runs retention (isolated and best-effort; a later run deletes what
+  // this one could not). It comes after the record and is not counted in it.
+  try {
+    const deleted = await deleteOldCronRuns(CRON_RUNS_RETENTION_DAYS);
+    if (deleted > 0) {
+      console.info(`[cron-runs] job=prune-household-invites step=cleanup deleted=${deleted}`);
+    }
+  } catch (cleanupError) {
+    console.warn(
+      "[cron-runs] job=prune-household-invites step=cleanup code=%s",
+      errorCodeForLog(cleanupError)
     );
   }
 

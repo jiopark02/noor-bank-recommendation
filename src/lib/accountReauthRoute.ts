@@ -34,9 +34,11 @@ export function reauthResponse(result: ReauthResult): NextResponse {
 
 /**
  * The outcomes that are ordinary answers: a code sent or verified, the gate
- * asking for verification, and refusals about the request itself (a limit, a
- * wrong or spent code, a bad body, no sign-in, an address that cannot get a
- * code). Their lines go to console.info; every other line stays a warning.
+ * asking for verification, and refusals about the request itself (the issue
+ * limit, a wrong or spent code, a bad body, no sign-in, an address that cannot
+ * get a code). Their lines go to console.info; every other line stays a
+ * warning. A code locked after repeated wrong attempts is not listed: it can
+ * be a sign of guessing.
  */
 export const REAUTH_ORDINARY_OUTCOMES = [
   "sent",
@@ -44,7 +46,6 @@ export const REAUTH_ORDINARY_OUTCOMES = [
   "required",
   "held",
   "refused",
-  "locked",
   "code_invalid",
   "bad_request",
   "too_large",

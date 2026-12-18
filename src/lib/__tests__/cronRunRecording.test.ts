@@ -19,6 +19,8 @@ import type { NextRequest } from "next/server";
  *   a record written for a request without the cron secret             -> T31, T32
  *   a write attempted without the service-role key                      -> T32
  *   the job name or the new status left out of the migration's checks   -> T33c
+ *   the retention delete removed from the prune route                   -> T34
+ *   the prune route's delete left unguarded, so a failure escapes       -> T35
  */
 
 const SECRET = "sentinel-cron-secret-runs-4e";
@@ -30,6 +32,8 @@ const state = {
   rpc: {} as Record<string, Answer>,
   inserts: [] as Array<{ table: string; row: Record<string, unknown> }>,
   insertError: null as unknown,
+  deletes: [] as Array<{ table: string; column: string; before: string }>,
+  deleteError: null as unknown,
 };
 
 function fakeClient() {
@@ -41,6 +45,12 @@ function fakeClient() {
         state.inserts.push({ table, row });
         return { error: state.insertError };
       },
+      delete: () => ({
+        lt: async (column: string, before: string) => {
+          state.deletes.push({ table, column, before });
+          return { error: state.deleteError, count: 0 };
+        },
+      }),
     }),
   };
 }
@@ -67,6 +77,8 @@ beforeEach(() => {
   state.rpc = {};
   state.inserts = [];
   state.insertError = null;
+  state.deletes = [];
+  state.deleteError = null;
   for (const method of ["error", "warn", "info", "log"] as const) {
     vi.spyOn(console, method).mockImplementation(() => {});
   }
@@ -223,6 +235,65 @@ describe("T32 the memory crons record a run that ends before its work", () => {
       expect(runs()).toEqual([]);
     });
   }
+});
+
+const PRUNE_OK = {
+  household_invites_prune_expired: { data: 2, error: null },
+  prelogin_request_prune: { data: 0, error: null },
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+describe("T34 the retention delete does not depend on the memory crons' settings", () => {
+  it("with the memory switch off and no model key, the prune cron deletes rows older than the retention", async () => {
+    await memoryCron("summarize");
+    await memoryCron("extract-facts");
+    expect(runs().map((r) => r.status)).toEqual(["skipped", "skipped"]);
+    expect(state.deletes).toEqual([]);
+
+    state.rpc = PRUNE_OK;
+    const from = Date.now();
+    expect(await prune()).toBe(200);
+    const to = Date.now();
+    expect(state.deletes).toHaveLength(1);
+    expect(state.deletes[0]).toMatchObject({ table: "cron_runs", column: "created_at" });
+    const cutoff = Date.parse(state.deletes[0].before);
+    expect(cutoff).toBeGreaterThanOrEqual(from - 180 * DAY_MS);
+    expect(cutoff).toBeLessThanOrEqual(to - 180 * DAY_MS);
+  });
+
+  it("a failed invite prune and a failed record write do not stop the delete", async () => {
+    state.rpc = {
+      household_invites_prune_expired: { data: null, error: { code: "P0001" } },
+      prelogin_request_prune: { data: 0, error: null },
+    };
+    state.insertError = { code: "23514", message: "sentinel-check" };
+    expect(await prune()).toBe(500);
+    expect(state.deletes).toHaveLength(1);
+  });
+
+  it("a request without the cron secret deletes nothing", async () => {
+    expect(await prune(null)).toBe(401);
+    expect(state.deletes).toEqual([]);
+  });
+});
+
+describe("T35 a failed retention delete", () => {
+  it("changes neither the answer nor the run's record, and logs the code only", async () => {
+    state.rpc = PRUNE_OK;
+    state.deleteError = { code: "53300", message: "sentinel-delete-text" };
+    expect(await prune()).toBe(200);
+    expect(state.deletes).toHaveLength(1);
+    expect(runs()).toHaveLength(1);
+    expect(runs()[0]).toMatchObject({
+      status: "success",
+      items_processed: 2,
+      items_failed: 0,
+      error: null,
+    });
+    const warnings = vi.mocked(console.warn).mock.calls.map((a) => a.join(" "));
+    expect(warnings).toEqual(["[cron-runs] job=prune-household-invites step=cleanup code=%s 53300"]);
+  });
 });
 
 describe("T33c the migration checks the state first, widens both checks, and closes the table to client roles", () => {

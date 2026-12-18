@@ -22,7 +22,10 @@ import {
 } from "@/lib/aiMemory";
 import { asPlainObject } from "@/lib/requestJson";
 import { isSupabaseAdminConfigured } from "@/lib/supabase";
-import { recordUnstartedCronRun } from "@/lib/cronRunRecord";
+import {
+  CRON_RUNS_RETENTION_DAYS,
+  recordUnstartedCronRun,
+} from "@/lib/cronRunRecord";
 import { errorCodeForLog } from "@/lib/errorCodeForLog";
 import {
   validateExtraction,
@@ -81,8 +84,6 @@ const EXTRACTION_MAX_TOKENS = 3072;
 const EXTRACT_BATCH_LIMIT = 8;
 // Most existing active facts read and passed to the model for reference.
 const EXISTING_FACTS_LIMIT = 200;
-// cron_runs retention in days; best-effort cleanup at the end of this cron.
-const CRON_RUNS_RETENTION_DAYS = 180;
 
 /**
  * Calls OpenRouter chat completions and returns the raw string response.
