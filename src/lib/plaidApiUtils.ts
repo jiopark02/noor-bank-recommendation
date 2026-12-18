@@ -8,6 +8,7 @@ import {
   encryptPlaidAccessToken,
   isPlaidTokenCryptoError,
 } from "./plaidTokenCrypto";
+import { storedAccountCount } from "./plaidAccountCounts";
 // Type-only: erased at build time, so plaidRevocation's runtime import of this
 // module does not become a cycle.
 import type { RevocableConnection } from "./plaidRevocation";
@@ -362,6 +363,12 @@ interface PlaidConnectionView {
   item_id: string;
   institution_name: string | null;
   status: string | null;
+  /**
+   * The account count recorded for the row's Item. Optional and untrusted:
+   * absent where the column does not exist, NULL when the count is not known,
+   * so a reader checks its shape before using it (plaidAccountCounts.ts).
+   */
+  account_count?: unknown;
 }
 
 /**
@@ -577,18 +584,24 @@ export async function getRevocableConnectionByItemId(
  * storing it, so every row this function writes can take part in duplicate
  * detection.
  *
- * The row is written by the database function plaid_connection_store, never
- * by a direct insert. The function takes a per-user lock, counts the user's
- * rows whatever their status, and inserts only while the count is below
+ * The row is written by the database function plaid_connection_store_counted,
+ * never by a direct insert. The function takes a per-user lock, counts the
+ * user's rows whatever their status, and inserts only while the count is below
  * `maxConnections`; at or above it, it writes nothing and answers
- * `limit_reached`, reported here as kind `limit`. That is what holds the
- * connection limit when two exchanges of the same user run at once. The
- * limit is the caller's argument; this function holds no value of its own.
+ * `limit_reached`, reported here as kind `limit`. With
+ * `enforceAccountLimit`, it also writes nothing when a row of the user has no
+ * account count (`account_count_unknown`, kind `account_unknown`) or when the
+ * user's recorded accounts plus `accountCount` would exceed `maxAccounts`
+ * (`account_limit_reached`, kind `account_limit`). That is what holds both
+ * limits when two exchanges of the same user run at once. The limits and the
+ * switch are the caller's arguments; this function holds no value of its own.
+ * `accountCount` is null only for a count that could not be read while the
+ * account limit is not enforced.
  *
  * The function answers a text and never the row: nothing reads the stored
  * row back, and a returned row would carry the ciphertext. An answer that is
- * neither `stored` nor `limit_reached` is a `db` failure with no SQLSTATE,
- * which the caller treats as a store that may have committed.
+ * none of the four words is a `db` failure with no SQLSTATE, which the caller
+ * treats as a store that may have committed.
  *
  * Logs the error CODE only. A PostgREST error's `details` can echo the failing
  * row ("Failing row contains (...)" on a CHECK violation), and that row holds
@@ -600,7 +613,10 @@ export async function storePlaidConnection(
   itemId: string,
   institutionName: string,
   institutionId: string,
-  maxConnections: number
+  maxConnections: number,
+  accountCount: number | null,
+  maxAccounts: number,
+  enforceAccountLimit: boolean
 ): Promise<PlaidConnectionStore> {
   let encryptedAccessToken: string;
   try {
@@ -615,17 +631,23 @@ export async function storePlaidConnection(
 
   try {
     const supabase = createServerClient();
-    const { data, error } = await supabase.rpc("plaid_connection_store", {
+    const { data, error } = await supabase.rpc("plaid_connection_store_counted", {
       p_user_id: userId,
       p_access_token: encryptedAccessToken,
       p_item_id: itemId,
       p_institution_name: institutionName,
       p_institution_id: institutionId,
       p_max_connections: maxConnections,
+      p_account_count: accountCount,
+      p_max_accounts: maxAccounts,
+      p_enforce_account_limit: enforceAccountLimit,
     });
 
     const result = storeResultFromRpc(data, error);
-    if (!result.ok && result.kind !== "limit") {
+    if (
+      !result.ok &&
+      (result.kind === "db" || result.kind === "unique_violation")
+    ) {
       console.error(
         "Error storing Plaid connection: code",
         result.dbErrorCode ?? "none"
@@ -643,7 +665,9 @@ export async function storePlaidConnection(
  * What one store of a plaid_connections row did.
  *
  * `limit` means the database function counted the user's rows at or above the
- * limit under its lock and wrote nothing; it carries no code.
+ * limit under its lock and wrote nothing; it carries no code. `account_limit`
+ * and `account_unknown` are its two answers about linked accounts: nothing was
+ * written either, and they carry no code.
  *
  * `unique_violation` is PostgreSQL's SQLSTATE 23505, and the code does not
  * say which constraint was violated. It can be the row for this
@@ -657,13 +681,19 @@ export type PlaidConnectionStore =
   | { ok: true }
   | {
       ok: false;
-      kind: "crypto" | "unique_violation" | "db" | "limit";
+      kind:
+        | "crypto"
+        | "unique_violation"
+        | "db"
+        | "limit"
+        | "account_limit"
+        | "account_unknown";
       dbErrorCode: string | null;
     };
 
 /**
- * The marker for an answer from plaid_connection_store that is neither of its
- * two words. Its shape cannot collide with a SQLSTATE, so the caller reads it
+ * The marker for an answer from plaid_connection_store_counted that is none of
+ * its words. Its shape cannot collide with a SQLSTATE, so the caller reads it
  * as a store that may have committed and reads the row again.
  */
 export const UNEXPECTED_STORE_ANSWER = "UNEXPECTED_ANSWER";
@@ -671,9 +701,10 @@ export const UNEXPECTED_STORE_ANSWER = "UNEXPECTED_ANSWER";
 /**
  * Pure, so every answer of the store function is decided by a test rather
  * than read. An error is decided as before (storeResultFromInsert); with no
- * error, only the exact text `stored` is success and only the exact text
- * `limit_reached` is the limit. Anything else (null, a number, another text,
- * an object) is an ambiguous `db` failure, never success.
+ * error, only the exact text `stored` is success, and only the exact texts
+ * `limit_reached`, `account_limit_reached` and `account_count_unknown` are the
+ * refusals. Anything else (null, a number, another text, an object) is an
+ * ambiguous `db` failure, never success.
  */
 export function storeResultFromRpc(data: unknown, error: unknown): PlaidConnectionStore {
   if (error) {
@@ -685,7 +716,136 @@ export function storeResultFromRpc(data: unknown, error: unknown): PlaidConnecti
   if (data === "limit_reached") {
     return { ok: false, kind: "limit", dbErrorCode: null };
   }
+  if (data === "account_limit_reached") {
+    return { ok: false, kind: "account_limit", dbErrorCode: null };
+  }
+  if (data === "account_count_unknown") {
+    return { ok: false, kind: "account_unknown", dbErrorCode: null };
+  }
   return { ok: false, kind: "db", dbErrorCode: UNEXPECTED_STORE_ANSWER };
+}
+
+/**
+ * The accounts a person has linked, as recorded: `accounts` null means a row
+ * has no usable count, so the sum is not known. `{ ok: false }` is a read that
+ * failed.
+ */
+export type PlaidAccountUsage =
+  | { ok: false }
+  | { ok: true; accounts: number | null };
+
+/**
+ * Pure: a payload that is not a list is a failed read; one row without a
+ * non-negative integer count makes the sum unknown, never smaller; no rows is
+ * zero.
+ */
+export function accountUsageFromRows(result: {
+  data: unknown;
+  error: unknown;
+}): PlaidAccountUsage {
+  if (result.error || !Array.isArray(result.data)) {
+    return { ok: false };
+  }
+  let total = 0;
+  for (let i = 0; i < result.data.length; i++) {
+    const row = result.data[i] as { account_count?: unknown } | null;
+    const count = storedAccountCount(row?.account_count);
+    if (count === null) {
+      return { ok: true, accounts: null };
+    }
+    total += count;
+  }
+  return { ok: true, accounts: total };
+}
+
+/**
+ * The sum of the account counts over every row this user stored, whatever its
+ * status, as the store function sums them. It never throws; the log line
+ * carries the error's code only.
+ *
+ * `.eq("user_id", userId)` is the access-control boundary: createServerClient
+ * bypasses RLS. The userId must come from a verified token.
+ */
+export async function readPlaidAccountUsage(
+  userId: string
+): Promise<PlaidAccountUsage> {
+  try {
+    const supabase = createServerClient();
+    const { data, error } = await supabase
+      .from("plaid_connections")
+      .select("account_count")
+      .eq("user_id", userId);
+    if (error) {
+      console.error(
+        "Error reading Plaid account counts: code",
+        postgrestErrorCode(error) ?? "none"
+      );
+    }
+    return accountUsageFromRows({ data, error });
+  } catch (error) {
+    console.error(
+      "Error reading Plaid account counts: threw, code",
+      postgrestErrorCode(error) ?? "none"
+    );
+    return { ok: false };
+  }
+}
+
+/**
+ * What one write of a connection's account count did. `updated`, `unchanged`
+ * and `not_found` are the database function's own answers; `error` is every
+ * other outcome, with the error's code or null.
+ */
+export type AccountCountWrite =
+  | { kind: "updated" | "unchanged" | "not_found" }
+  | { kind: "error"; code: string | null };
+
+/**
+ * The marker for an answer from plaid_connection_account_count_set that is
+ * none of its three words. Its shape cannot collide with a SQLSTATE.
+ */
+export const UNEXPECTED_COUNT_ANSWER = "UNEXPECTED_ANSWER";
+
+/**
+ * Pure, so every answer of the count function is decided by a test rather
+ * than read: only its three exact words are answers; an error, or any other
+ * data, is `error`.
+ */
+export function accountCountWriteFromRpc(data: unknown, error: unknown): AccountCountWrite {
+  if (error) {
+    return { kind: "error", code: postgrestErrorCode(error) };
+  }
+  if (data === "updated" || data === "unchanged" || data === "not_found") {
+    return { kind: data };
+  }
+  return { kind: "error", code: UNEXPECTED_COUNT_ANSWER };
+}
+
+/**
+ * Records the account count of one of the user's connections, through the
+ * database function plaid_connection_account_count_set, which takes the same
+ * per-user lock as the store and writes account_count only, on the row of
+ * this user and this item_id.
+ *
+ * `userId` must be the verified token's id. It never throws and logs nothing:
+ * every outcome comes back as a kind, and the caller writes the one line.
+ */
+export async function setPlaidConnectionAccountCount(
+  userId: string,
+  itemId: string,
+  accountCount: number
+): Promise<AccountCountWrite> {
+  try {
+    const supabase = createServerClient();
+    const { data, error } = await supabase.rpc("plaid_connection_account_count_set", {
+      p_user_id: userId,
+      p_item_id: itemId,
+      p_account_count: accountCount,
+    });
+    return accountCountWriteFromRpc(data, error);
+  } catch (error) {
+    return { kind: "error", code: postgrestErrorCode(error) };
+  }
 }
 
 /** Pure, so the 23505 decision is executed by a test rather than read. */

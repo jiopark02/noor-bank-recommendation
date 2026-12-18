@@ -77,15 +77,28 @@ async function store(maxConnections: number): Promise<PlaidConnectionStore> {
 describe("storePlaidConnection calls the store function", () => {
   it("C1 passes every value, the limit included, as the function's arguments", async () => {
     state.rpc.mockResolvedValue({ data: "stored", error: null });
-    await store(CONNECTION_LIMIT);
+    await storePlaidConnection(
+      USER,
+      PLAINTEXT,
+      "item-1",
+      "Server Bank",
+      "ins_1",
+      CONNECTION_LIMIT,
+      2,
+      8,
+      true
+    );
     expect(state.rpc).toHaveBeenCalledTimes(1);
-    expect(state.rpc).toHaveBeenCalledWith("plaid_connection_store", {
+    expect(state.rpc).toHaveBeenCalledWith("plaid_connection_store_counted", {
       p_user_id: USER,
       p_access_token: `cipher(${USER})`,
       p_item_id: "item-1",
       p_institution_name: "Server Bank",
       p_institution_id: "ins_1",
       p_max_connections: CONNECTION_LIMIT,
+      p_account_count: 2,
+      p_max_accounts: 8,
+      p_enforce_account_limit: true,
     });
     expect(JSON.stringify(state.rpc.mock.calls)).not.toContain(PLAINTEXT);
   });
@@ -172,6 +185,9 @@ describe("an unknown answer goes down the exchange's ambiguous path", () => {
       .mockResolvedValue({ ok: true, connection: rowAfter });
     return {
       countConnections: async () => 0,
+      accountLimitMode: "enforce" as const,
+      readAccountUsage: async () => ({ ok: true as const, accounts: 1 }),
+      countItemAccounts: async () => 2,
       findActiveByInstitution: async () => ({ ok: true, connection: null }),
       exchange: async () => ({ accessToken: PLAINTEXT, itemId: "item-1" }),
       itemGet: async () => ({ institutionId: "ins_1", institutionName: "Server Bank" }),

@@ -10,16 +10,20 @@ import {
   countPlaidConnections,
   getActivePlaidConnectionByInstitution,
   getPlaidConnectionByItemId,
+  readPlaidAccountUsage,
   storePlaidConnection,
   handlePlaidError,
 } from "@/lib/plaidApiUtils";
+import { countDistinctAccounts } from "@/lib/plaidAccountCounts";
 import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import { isPlaidTokenCryptoConfigured } from "@/lib/plaidTokenCrypto";
 import { liveRevocationDeps } from "@/lib/plaidRevocation";
 import {
+  ACCOUNT_LIMIT,
   CONNECTION_LIMIT,
   exchangeForUser,
   INSTITUTION_NAME_MAX,
+  resolveAccountLimitMode,
 } from "@/lib/plaidExchange";
 
 // Literal, because the platform reads it statically. Must equal
@@ -49,8 +53,9 @@ function capInstitutionId(value: string | undefined): string | undefined {
 /**
  * Exchange a Link public token and store the new connection.
  *
- * Every decision — the connection limit, both duplicate checks, and revoking a
- * freshly minted Item when it cannot be stored — lives in plaidExchange.ts and
+ * Every decision — the connection and account limits, both duplicate checks,
+ * and revoking a freshly minted Item when it cannot be stored — lives in
+ * plaidExchange.ts and
  * is executed by its tests. This route verifies the token, reads the body, and
  * builds the real dependencies; nothing here decides anything.
  */
@@ -99,6 +104,12 @@ export async function POST(request: NextRequest) {
       },
       {
         countConnections: (id) => countPlaidConnections(id),
+        accountLimitMode: resolveAccountLimitMode(process.env.ACCOUNT_LIMIT_MODE),
+        readAccountUsage: (id) => readPlaidAccountUsage(id),
+        countItemAccounts: async (token) => {
+          const response = await plaidClient.accountsGet({ access_token: token });
+          return countDistinctAccounts(response.data.accounts);
+        },
         findActiveByInstitution: (id, institutionId, excludeItemId) =>
           getActivePlaidConnectionByInstitution(id, institutionId, excludeItemId),
         exchange: async (token) => {
@@ -124,16 +135,19 @@ export async function POST(request: NextRequest) {
           };
         },
         findOwnItem: (id, itemId) => getPlaidConnectionByItemId(id, itemId),
-        // The limit the store holds under its lock is the same constant the
+        // The limits the store holds under its lock are the same constants the
         // exchange checks before minting.
-        store: (id, token, itemId, institutionName, institutionId) =>
+        store: (id, token, itemId, institutionName, institutionId, accountCount, enforce) =>
           storePlaidConnection(
             id,
             token,
             itemId,
             institutionName,
             institutionId,
-            CONNECTION_LIMIT
+            CONNECTION_LIMIT,
+            accountCount,
+            ACCOUNT_LIMIT,
+            enforce
           ),
         itemRemove: liveRevocationDeps().itemRemove,
         plaidEnvironment: PLAID_ENVIRONMENT,

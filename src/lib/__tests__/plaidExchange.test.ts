@@ -50,6 +50,8 @@ function plaidRejection(code: string, type = "ITEM_ERROR", status = 400): unknow
 }
 
 type Spied = ExchangeDeps & {
+  readAccountUsage: ReturnType<typeof vi.fn>;
+  countItemAccounts: ReturnType<typeof vi.fn>;
   countConnections: ReturnType<typeof vi.fn>;
   findActiveByInstitution: ReturnType<typeof vi.fn>;
   exchange: ReturnType<typeof vi.fn>;
@@ -72,6 +74,9 @@ function passingDeps(): Spied {
   const lines: string[] = [];
   return {
     countConnections: vi.fn(async () => 1),
+    accountLimitMode: "enforce" as const,
+    readAccountUsage: vi.fn(async () => ({ ok: true as const, accounts: 1 })),
+    countItemAccounts: vi.fn(async () => 2),
     findActiveByInstitution: vi.fn(async () => NO_ACTIVE),
     exchange: vi.fn(async () => ({ accessToken: ACCESS_SENTINEL, itemId: NEW_ITEM })),
     itemGet: vi.fn(async () => ({
@@ -465,7 +470,9 @@ describe("stored values come from Plaid where Plaid has them", () => {
       ACCESS_SENTINEL,
       NEW_ITEM,
       "Server Bank",
-      "ins_server"
+      "ins_server",
+      2,
+      true
     );
     expect(out.body.institutionName).toBe("Server Bank");
     expect(out.body.institutionId).toBe("ins_server");
@@ -1241,5 +1248,197 @@ describe("a limit answer is decided by this Item's row, as a unique violation is
       )
     ).toBe(true);
     expect(limited.lines.some((l) => l.includes("compensate="))).toBe(false);
+  });
+});
+
+// The account limit. The number and the sentences are written out, so a change
+// of either turns these red.
+const AT_LIMIT_SENTENCE = "You can link up to 8 accounts. Remove a bank to add another.";
+const OVERFLOW_SENTENCE =
+  "This bank would put you over the limit of 8 linked accounts. If your bank lets you choose which accounts to share, try again with fewer. Otherwise, remove a bank first.";
+const UNKNOWN_SENTENCE =
+  "We couldn't confirm how many accounts you have linked. If a bank needs attention, re-link or remove it, then try again.";
+
+function usage(accounts: number | null) {
+  return async () => ({ ok: true as const, accounts });
+}
+
+describe("account limit, before the exchange", () => {
+  it("refuses at the limit and above it, without exchanging", async () => {
+    // MUTATION: `usage.accounts >= ACCOUNT_LIMIT` -> `>`.
+    for (const accounts of [8, 9]) {
+      const deps = passingDeps();
+      deps.readAccountUsage.mockImplementation(usage(accounts));
+      const out = response(await exchangeForUser(USER, INPUT, deps));
+      expect(out.status).toBe(422);
+      expect(out.body).toEqual({ error: AT_LIMIT_SENTENCE, code: "ACCOUNT_LIMIT_REACHED" });
+      expect(deps.exchange).not.toHaveBeenCalled();
+      expect(deps.itemRemove).not.toHaveBeenCalled();
+    }
+  });
+
+  it("proceeds one below the limit", async () => {
+    // MUTATION: comparing against ACCOUNT_LIMIT - 1.
+    const deps = passingDeps();
+    deps.readAccountUsage.mockImplementation(usage(7));
+    expect(response(await exchangeForUser(USER, INPUT, deps)).status).toBe(200);
+    expect(deps.exchange).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses when the usage cannot be read, without exchanging", async () => {
+    // MUTATION: reading a failed read as 0 accounts.
+    for (const read of [
+      async () => ({ ok: false as const }),
+      async () => {
+        throw new Error("db down");
+      },
+    ]) {
+      const deps = passingDeps();
+      deps.readAccountUsage.mockImplementation(read);
+      const out = response(await exchangeForUser(USER, INPUT, deps));
+      expect(out.status).toBe(503);
+      expect(out.body.code).toBe("CONNECTION_CHECK_FAILED");
+      expect(deps.exchange).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses an unknown count, without exchanging", async () => {
+    // MUTATION: `usage.accounts ?? 0`.
+    const deps = passingDeps();
+    deps.readAccountUsage.mockImplementation(usage(null));
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(503);
+    expect(out.body).toEqual({ error: UNKNOWN_SENTENCE, code: "ACCOUNT_COUNT_UNKNOWN" });
+    expect(deps.exchange).not.toHaveBeenCalled();
+  });
+});
+
+describe("account limit, the new bank's count", () => {
+  it("revokes when the count cannot be read, and stores nothing", async () => {
+    // MUTATION: a count of 0 in the catch, or the integer check removed.
+    for (const count of [
+      async () => {
+        throw new Error("accounts down");
+      },
+      async () => -1,
+      async () => 1.5,
+      async () => Number.NaN,
+    ]) {
+      const deps = passingDeps();
+      deps.countItemAccounts.mockImplementation(count);
+      const out = response(await exchangeForUser(USER, INPUT, deps));
+      expect(out.status).toBe(503);
+      expect(out.body.code).toBe("CONNECTION_CHECK_FAILED");
+      expect(deps.itemRemove).toHaveBeenCalledTimes(1);
+      expect(deps.store).not.toHaveBeenCalled();
+    }
+  });
+
+  it("stores the count the issued token answered with", async () => {
+    // MUTATION: passing a constant, or counting before the exchange.
+    const deps = passingDeps();
+    deps.countItemAccounts.mockResolvedValue(4);
+    await exchangeForUser(USER, INPUT, deps);
+    expect(deps.countItemAccounts).toHaveBeenCalledWith(ACCESS_SENTINEL);
+    expect(deps.store.mock.calls[0].slice(5)).toEqual([4, true]);
+  });
+
+  it("is not asked for a duplicate", async () => {
+    // MUTATION: moving the count above the duplicate check.
+    const deps = passingDeps();
+    deps.findActiveByInstitution
+      .mockResolvedValueOnce(NO_ACTIVE)
+      .mockResolvedValueOnce(activeFound({ institution_name: "Old Bank" }));
+    expect(response(await exchangeForUser(USER, INPUT, deps)).status).toBe(409);
+    expect(deps.countItemAccounts).not.toHaveBeenCalled();
+  });
+});
+
+describe("account limit, the store's answers", () => {
+  const overflow = { ok: false, kind: "account_limit", dbErrorCode: null };
+  const unknown = { ok: false, kind: "account_unknown", dbErrorCode: null };
+
+  it("an overflow with no row for the Item revokes it and says so", async () => {
+    // MUTATION: returning the failure without `refuse`.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue(overflow);
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(422);
+    expect(out.body).toEqual({ error: OVERFLOW_SENTENCE, code: "ACCOUNT_LIMIT_REACHED" });
+    expect(deps.itemRemove).toHaveBeenCalledTimes(1);
+    expect(deps.lines.some((l) => l.includes("refused=store_account_limit accounts_new=2"))).toBe(true);
+  });
+
+  it("an unknown answer with no row for the Item revokes it and answers 503", async () => {
+    // MUTATION: letting this kind fall through to the generic `db` branch.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue(unknown);
+    const out = response(await exchangeForUser(USER, INPUT, deps));
+    expect(out.status).toBe(503);
+    expect(out.body).toEqual({ error: UNKNOWN_SENTENCE, code: "ACCOUNT_COUNT_UNKNOWN" });
+    expect(deps.itemRemove).toHaveBeenCalledTimes(1);
+  });
+
+  it("with a row for the Item, either answer is success and nothing is revoked", async () => {
+    // MUTATION: skipping the own-row read.
+    for (const answer of [overflow, unknown]) {
+      const deps = passingDeps();
+      deps.store.mockResolvedValue(answer);
+      deps.findOwnItem
+        .mockResolvedValueOnce({ ok: true, connection: null })
+        .mockResolvedValue({ ok: true, connection: { institution_name: "Server Bank" } });
+      expect(response(await exchangeForUser(USER, INPUT, deps)).status).toBe(200);
+      expect(deps.itemRemove).not.toHaveBeenCalled();
+    }
+  });
+
+  it("with the row unreadable twice, nothing is revoked and the answer is 500", async () => {
+    // MUTATION: reading a failed read as no row.
+    const deps = passingDeps();
+    deps.store.mockResolvedValue(overflow);
+    deps.findOwnItem
+      .mockResolvedValueOnce({ ok: true, connection: null })
+      .mockResolvedValue({ ok: false });
+    expect(response(await exchangeForUser(USER, INPUT, deps)).status).toBe(500);
+    expect(deps.itemRemove).not.toHaveBeenCalled();
+    expect(
+      deps.lines.some((l) =>
+        l.includes("refused=store_account_limit revoke=skipped reason=recheck_read_failed")
+      )
+    ).toBe(true);
+  });
+});
+
+describe("account limit switched off", () => {
+  it("neither reads the usage nor refuses on it, and tells the store not to enforce", async () => {
+    // MUTATION: reading the usage, or passing true to the store, while off.
+    const deps = passingDeps();
+    deps.accountLimitMode = "off";
+    deps.readAccountUsage.mockImplementation(usage(null));
+    expect(response(await exchangeForUser(USER, INPUT, deps)).status).toBe(200);
+    expect(deps.readAccountUsage).not.toHaveBeenCalled();
+    expect(deps.store.mock.calls[0].slice(5)).toEqual([2, false]);
+  });
+
+  it("stores a bank whose count cannot be read, with no count, and does not revoke it", async () => {
+    // MUTATION: refusing on the unread count while off.
+    const deps = passingDeps();
+    deps.accountLimitMode = "off";
+    deps.countItemAccounts.mockRejectedValue(new Error("accounts down"));
+    expect(response(await exchangeForUser(USER, INPUT, deps)).status).toBe(200);
+    expect(deps.store.mock.calls[0].slice(5)).toEqual([null, false]);
+    expect(deps.itemRemove).not.toHaveBeenCalled();
+    expect(deps.lines.some((l) => l.includes("account_count=unread"))).toBe(true);
+  });
+
+  it("leaves the connection limit as it was", async () => {
+    // MUTATION: the switch also skipping the connection limit.
+    const deps = passingDeps();
+    deps.accountLimitMode = "off";
+    deps.countConnections.mockResolvedValue(CONNECTION_LIMIT);
+    expect(response(await exchangeForUser(USER, INPUT, deps)).body.code).toBe(
+      "CONNECTION_LIMIT_REACHED"
+    );
+    expect(deps.exchange).not.toHaveBeenCalled();
   });
 });
