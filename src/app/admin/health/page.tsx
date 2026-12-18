@@ -6,13 +6,14 @@
 // File: src/app/admin/health/page.tsx (new file)
 //
 // READ-ONLY cron monitoring dashboard. Shows recent cron_runs so an admin can
-// see whether the summarize / extract-facts crons are running and healthy.
+// see whether each cron job is running and healthy.
 //
 // Security model (defense lives in the API, not here):
-//   - Data comes from GET /api/admin/cron-runs, which is gated by requireAdmin.
-//   - A non-admin (or logged-out) caller gets 403 / 401 from that API, so this
-//     page simply shows an "access denied / sign in" message. The page being
-//     reachable is fine; the API is the real boundary.
+//   - The page middleware serves /admin pages only to a signed-in user with a
+//     role in admin_users; anyone else gets a 404 (or /login when signed out).
+//   - Data comes from GET /api/admin/cron-runs, which is gated by requireAdmin
+//     and answers only the operator role; any other caller gets 403, and this
+//     page shows an "access denied" message. The API is the real boundary.
 //   - This page performs NO writes. Fixes happen in Supabase / code.
 //
 // "Cron-down" inference: if a job's most recent run is older than a threshold,
@@ -29,7 +30,7 @@ import { asPlainObject, readErrorMessage } from "@/lib/requestJson";
 interface CronRun {
   id: string;
   job_name: string;
-  status: "success" | "partial" | "failed";
+  status: "success" | "partial" | "failed" | "skipped";
   started_at: string;
   finished_at: string;
   duration_ms: number | null;
@@ -41,9 +42,10 @@ interface CronRun {
 }
 
 // Jobs we expect to be running, and how stale a last-run may be before we warn.
-// summarize runs hourly at :00, extract-facts hourly at :30. We allow a wide
-// margin (3h) so a single missed/late run does not cause false alarms.
-const EXPECTED_JOBS = ["summarize", "extract-facts"] as const;
+// Every cron in vercel.json runs hourly. We allow a wide margin (3h) so a
+// single missed/late run does not cause false alarms. A skipped run (the job
+// ran and did no work on purpose) still counts as a recent run.
+const EXPECTED_JOBS = ["summarize", "extract-facts", "prune-household-invites"] as const;
 const STALE_THRESHOLD_MS = 3 * 60 * 60 * 1000; // 3 hours
 
 type AccessState = "loading" | "ok" | "forbidden" | "signin" | "error";
@@ -56,6 +58,8 @@ function statusColor(status: CronRun["status"]): string {
       return "bg-yellow-100 text-yellow-800";
     case "failed":
       return "bg-red-100 text-red-800";
+    case "skipped":
+      return "bg-gray-100 text-gray-700";
     default:
       return "bg-gray-100 text-gray-800";
   }

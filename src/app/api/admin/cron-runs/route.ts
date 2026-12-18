@@ -9,7 +9,8 @@
 //
 // Security:
 //   - requireAdmin(request) must pass; null → 403. No fallback to any
-//     client-supplied identity.
+//     client-supplied identity. Only the operator role reads cron runs; any
+//     other role → 403.
 //   - cron_runs is read with the service role (createAdminClient) because the
 //     table is RLS-locked to service role only.
 //   - Read-only: this route never writes or deletes. Fixes are done in
@@ -32,6 +33,10 @@ export async function GET(request: NextRequest) {
   // --- Access control: the real defense line. ---
   const admin = await requireAdmin(request);
   if (!admin) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  // Cron run details (error codes, counts per run) are for the operator only.
+  if (admin.role !== "operator") {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
   // Lightweight access log (also keeps `admin` referenced).

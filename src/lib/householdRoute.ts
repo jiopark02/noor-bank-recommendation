@@ -14,6 +14,42 @@ import {
 import { makeHouseholdStore } from "@/lib/householdStore";
 import { HOUSEHOLD_CODES, HOUSEHOLD_MESSAGES } from "@/lib/householdCopy";
 import { consentRefusal } from "@/lib/requestAuthRefusal";
+import { logByOutcome, ordinaryLine, outcomesWithoutReason } from "@/lib/outcomeLogLevel";
+
+/**
+ * The outcomes of the household routes that are ordinary answers: the change
+ * was made, or the request was refused for a reason about the request or the
+ * household's state (a limit, a role, an invite that cannot be used, a change
+ * made by the other member in between). Their lines go to console.info when
+ * they carry no reason field; every other line, each failed read or call and
+ * each answer the database should not give included, stays on console.warn.
+ */
+export const HOUSEHOLD_ORDINARY_OUTCOMES = [
+  "shared",
+  "unshared",
+  "invalid_email",
+  "invalid_request",
+  "self",
+  "limit_reached",
+  "not_owner",
+  "household_full",
+  "email_unconfirmed",
+  "refused",
+  "must_leave_first",
+  "already_member",
+  "retry",
+  "solo",
+  "none",
+  "no_connection",
+  "too_large",
+] as const;
+
+const isOrdinaryHouseholdLine = ordinaryLine(outcomesWithoutReason(HOUSEHOLD_ORDINARY_OUTCOMES));
+
+/** The logger every household route is given. */
+export function householdLog(line: string): void {
+  logByOutcome(line, isOrdinaryHouseholdLine, (l) => console.warn(l));
+}
 
 /**
  * What every /api/household route does first, in this order:
@@ -97,7 +133,7 @@ export async function householdGate(
         emailConfirmed: Boolean(user.email_confirmed_at),
       },
       store: makeHouseholdStore(createAdminClient()),
-      log: (line) => console.warn(line),
+      log: householdLog,
     },
   };
 }

@@ -66,11 +66,12 @@ const USER = "00000000-0000-0000-0000-000000000001";
 const SESSION = "00000000-0000-0000-0000-000000000002";
 const OLD_FACT = "00000000-0000-0000-0000-000000000003";
 
-let warn: ReturnType<typeof vi.spyOn>;
+// The filter's count line is an info line: masking is the filter working.
+let filterLog: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   calls.length = 0;
-  warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  filterLog = vi.spyOn(console, "info").mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -101,7 +102,7 @@ describe("saveUserFact", () => {
     }).catch((e: unknown) => e);
     expect(isSensitiveFactRejected(error)).toBe(true);
     expect((error as Error).message).not.toMatch(/\d{4}/);
-    expect(warn).toHaveBeenCalledWith("[memory-filter] kind=fact masked=%d", 1);
+    expect(filterLog).toHaveBeenCalledWith("[memory-filter] kind=fact masked=%d", 1);
     expect(calls).toEqual([]);
   });
 
@@ -114,7 +115,7 @@ describe("saveUserFact", () => {
     expect(
       (inserts("user_facts")[0] as { fact: string }).fact
     ).toBe("User pays $1,700 rent in cash.");
-    expect(warn).not.toHaveBeenCalled();
+    expect(filterLog).not.toHaveBeenCalled();
   });
 });
 
@@ -146,8 +147,8 @@ describe("crisis content in a fact", () => {
 
   function consoleSpies(): Array<ReturnType<typeof vi.spyOn>> {
     return [
-      warn,
-      vi.spyOn(console, "info").mockImplementation(() => {}),
+      filterLog,
+      vi.spyOn(console, "warn").mockImplementation(() => {}),
       vi.spyOn(console, "error").mockImplementation(() => {}),
       vi.spyOn(console, "log").mockImplementation(() => {}),
     ];
@@ -179,8 +180,8 @@ describe("crisis content in a fact", () => {
         fact: "User's SSN is 123-45-6789 and they want to kill themselves.",
       })
     ).rejects.toBeInstanceOf(SensitiveFactRejectedError);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith("[memory-filter] kind=fact masked=%d", 1);
+    expect(filterLog).toHaveBeenCalledTimes(1);
+    expect(filterLog).toHaveBeenCalledWith("[memory-filter] kind=fact masked=%d", 1);
     for (const spy of spies.slice(1)) expect(spy).not.toHaveBeenCalled();
     expect(calls).toEqual([]);
   });
@@ -212,8 +213,8 @@ describe("createSummary", () => {
     );
     expect(row.topics).toEqual(["budgeting", "card [redacted]"]);
     expect(row.raw_backup).toBe("User: my ssn is [redacted]");
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(
+    expect(filterLog).toHaveBeenCalledTimes(1);
+    expect(filterLog).toHaveBeenCalledWith(
       "[memory-filter] kind=summary masked=%d",
       4
     );
@@ -234,7 +235,7 @@ describe("createSummary", () => {
     );
     expect(row.topics).toEqual(["rent"]);
     expect(row.raw_backup).toBeNull();
-    expect(warn).not.toHaveBeenCalled();
+    expect(filterLog).not.toHaveBeenCalled();
   });
 });
 

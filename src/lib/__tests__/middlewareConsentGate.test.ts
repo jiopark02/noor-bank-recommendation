@@ -44,6 +44,12 @@ vi.mock("@supabase/ssr", async (importOriginal) => {
           return { data: { user: { id: USER_ID } }, error: null };
         },
       },
+      // The /admin pages also read the caller's role; this user is an
+      // operator, so the acceptance alone decides here.
+      rpc: async (fn: string) => {
+        if (fn !== "admin_role_self") throw new Error(`unexpected rpc ${fn}`);
+        return { data: "operator", error: null };
+      },
       from: (table: string) => {
         if (table !== "user_consents") throw new Error(`unexpected table ${table}`);
         return {

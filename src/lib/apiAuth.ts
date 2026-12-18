@@ -6,6 +6,7 @@ import {
   type AuthFailureCause,
 } from "@/lib/authFailureCause";
 import { consentRowsReader, readConsent } from "@/lib/consentState";
+import { asAdminRole, type AdminRole } from "@/lib/adminRole";
 
 export type RequestAuthResult =
   | { ok: true; user: User }
@@ -165,11 +166,14 @@ export async function getAuthenticatedUserIdFromRequest(
  * All of the following must hold:
  *   - A valid Bearer access token (verified by Supabase Auth).
  *   - user.email present and user.email_confirmed_at set.
- *   - A matching row in admin_users for the user's id.
+ *   - A matching row in admin_users for the user's id, whose role is one the
+ *     application knows (adminRole.ts).
  *   - The current version of every legal document accepted
  *     (consentState.ts); a read that fails denies, as for every other route.
  *
- * @returns { userId, email } on success, otherwise null. Callers must treat
+ * A route that only an operator may use checks the returned role itself.
+ *
+ * @returns { userId, email, role } on success, otherwise null. Callers must treat
  *          null as "forbidden" (HTTP 403) and must NOT fall back to any
  *          client-provided identity.
  *
@@ -185,7 +189,7 @@ export async function getAuthenticatedUserIdFromRequest(
  */
 export async function requireAdmin(
   request: NextRequest
-): Promise<{ userId: string; email: string } | null> {
+): Promise<{ userId: string; email: string; role: AdminRole } | null> {
   if (!isSupabaseConfigured()) {
     return null;
   }
@@ -238,7 +242,7 @@ export async function requireAdmin(
 
     const { data: membership, error: membershipError } = await admin
       .from("admin_users")
-      .select("user_id")
+      .select("user_id, role")
       .eq("user_id", user.id)
       .maybeSingle();
 
@@ -252,7 +256,14 @@ export async function requireAdmin(
       return null;
     }
 
-    return { userId: user.id, email: user.email };
+    // A row whose role is not one the application knows grants nothing.
+    const role = asAdminRole((membership as { role?: unknown }).role);
+    if (!role) {
+      console.error("requireAdmin: admin_users row has no known role");
+      return null;
+    }
+
+    return { userId: user.id, email: user.email, role };
   } catch (err) {
     // Any unexpected error → fail closed.
     console.error("requireAdmin: unexpected error:", err);

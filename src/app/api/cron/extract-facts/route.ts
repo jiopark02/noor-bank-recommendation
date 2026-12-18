@@ -21,6 +21,11 @@ import {
   type NewUserFact,
 } from "@/lib/aiMemory";
 import { asPlainObject } from "@/lib/requestJson";
+import { isSupabaseAdminConfigured } from "@/lib/supabase";
+import {
+  CRON_RUNS_RETENTION_DAYS,
+  recordUnstartedCronRun,
+} from "@/lib/cronRunRecord";
 import { errorCodeForLog } from "@/lib/errorCodeForLog";
 import {
   validateExtraction,
@@ -79,8 +84,6 @@ const EXTRACTION_MAX_TOKENS = 3072;
 const EXTRACT_BATCH_LIMIT = 8;
 // Most existing active facts read and passed to the model for reference.
 const EXISTING_FACTS_LIMIT = 200;
-// cron_runs retention in days; best-effort cleanup at the end of this cron.
-const CRON_RUNS_RETENTION_DAYS = 180;
 
 /**
  * Calls OpenRouter chat completions and returns the raw string response.
@@ -582,7 +585,16 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  // Every run past the cron secret is recorded in cron_runs, the ones that
+  // end before the work included (cronRunRecord.ts).
+  const startedAt = new Date();
+  const recordDeps = { recordCronRun, adminConfigured: isSupabaseAdminConfigured };
+
   if (!isAiMemoryEnabled()) {
+    await recordUnstartedCronRun(recordDeps, "extract-facts", startedAt, {
+      kind: "skipped",
+      reason: "memory_disabled",
+    });
     return NextResponse.json({
       success: true,
       skipped: "AI memory disabled",
@@ -592,6 +604,10 @@ export async function GET(request: NextRequest) {
   const apiKey = resolveOpenRouterApiKey();
   if (!apiKey) {
     console.error("Extract cron: OPENROUTER_API_KEY not configured");
+    await recordUnstartedCronRun(recordDeps, "extract-facts", startedAt, {
+      kind: "failed",
+      reason: "model_key_missing",
+    });
     return NextResponse.json(
       { error: "Extraction model not configured" },
       { status: 503 }
@@ -600,7 +616,6 @@ export async function GET(request: NextRequest) {
 
   // A failed session's partly applied facts still count toward factsSaved and
   // the other fact counts, since some of its facts may already be stored.
-  const startedAt = new Date();
   let infraError: string | null = null;
   const stats = {
     processed: 0,

@@ -332,7 +332,7 @@ export async function preloginGate(
     options.serviceRoleKey
   );
   if (result.claim === "held") {
-    console.warn(`[prelogin-limit] bucket=${options.bucket} outcome=held`);
+    console.info(`[prelogin-limit] bucket=${options.bucket} outcome=held`);
   } else if (result.claim === "error") {
     console.warn(
       `[prelogin-limit] bucket=${options.bucket} outcome=error code=${result.cause}`
