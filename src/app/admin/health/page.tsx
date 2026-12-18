@@ -9,10 +9,11 @@
 // see whether each cron job is running and healthy.
 //
 // Security model (defense lives in the API, not here):
-//   - Data comes from GET /api/admin/cron-runs, which is gated by requireAdmin.
-//   - A non-admin (or logged-out) caller gets 403 / 401 from that API, so this
-//     page simply shows an "access denied / sign in" message. The page being
-//     reachable is fine; the API is the real boundary.
+//   - The page middleware serves /admin pages only to a signed-in user with a
+//     role in admin_users; anyone else gets a 404 (or /login when signed out).
+//   - Data comes from GET /api/admin/cron-runs, which is gated by requireAdmin
+//     and answers only the operator role; any other caller gets 403, and this
+//     page shows an "access denied" message. The API is the real boundary.
 //   - This page performs NO writes. Fixes happen in Supabase / code.
 //
 // "Cron-down" inference: if a job's most recent run is older than a threshold,

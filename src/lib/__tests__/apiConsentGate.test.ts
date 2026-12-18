@@ -97,7 +97,7 @@ vi.mock("@/lib/supabase", () => ({
             select: () => ({
               eq: () => ({
                 maybeSingle: async () => ({
-                  data: state.adminMember ? { user_id: USER.id } : null,
+                  data: state.adminMember ? { user_id: USER.id, role: "operator" } : null,
                   error: null,
                 }),
               }),
@@ -271,6 +271,7 @@ describe("requireAdmin", () => {
     expect(await requireAdmin(request("https://noor.test/api/admin/cron-runs", "GET"))).toEqual({
       userId: USER.id,
       email: USER.email,
+      role: "operator",
     });
   });
 });

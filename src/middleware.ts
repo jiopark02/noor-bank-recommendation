@@ -10,6 +10,7 @@ import {
   consentRowsReader,
   readConsent,
 } from "@/lib/consentState";
+import { ADMIN_ROLE_READ_TIMEOUT_MS, readOwnAdminRole } from "@/lib/adminRole";
 
 // The cookies `from` holds (a token the session refresh rotated, among them)
 // copied onto `to`, so a response other than the pass-through does not drop
@@ -34,6 +35,10 @@ function isProtectedPath(pathname: string): boolean {
   return PROTECTED_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
   );
+}
+
+function isAdminPath(pathname: string): boolean {
+  return pathname === "/admin" || pathname.startsWith("/admin/");
 }
 
 // When DEMO_DOMAIN is set, that hostname serves only the /demo experience
@@ -173,6 +178,38 @@ export async function middleware(request: NextRequest) {
         headers: { "Cache-Control": "no-store" },
       })
     );
+  }
+
+  // The /admin pages are served only to an administrator. The role is read
+  // with this client, under the user's own session, through admin_role_self(),
+  // which answers for the caller alone (adminRole.ts). A user with no role
+  // gets a 404, so the pages do not say they exist; a read that fails or times
+  // out is a 503, never a pass. The admin API routes check again with
+  // requireAdmin, which is the boundary for the data.
+  if (isAdminPath(pathname)) {
+    const role = await readOwnAdminRole(
+      (fn) => supabase.rpc(fn),
+      ADMIN_ROLE_READ_TIMEOUT_MS
+    );
+    if (role === "none") {
+      return withCookiesOf(
+        response,
+        new NextResponse("Not found", {
+          status: 404,
+          headers: { "Cache-Control": "no-store" },
+        })
+      );
+    }
+    if (role === "unavailable") {
+      console.error("[middleware] admin role read unavailable; refusing admin path");
+      return withCookiesOf(
+        response,
+        new NextResponse("Service temporarily unavailable", {
+          status: 503,
+          headers: { "Cache-Control": "no-store" },
+        })
+      );
+    }
   }
 
   return response;
