@@ -23,6 +23,8 @@ import {
   type DbChatMessage,
 } from "@/lib/aiMemory";
 import { asPlainObject } from "@/lib/requestJson";
+import { isSupabaseAdminConfigured } from "@/lib/supabase";
+import { recordUnstartedCronRun } from "@/lib/cronRunRecord";
 import { errorCodeForLog } from "@/lib/errorCodeForLog";
 import {
   buildCronLlmCallRow,
@@ -525,7 +527,16 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  // Every run past the cron secret is recorded in cron_runs, the ones that
+  // end before the work included (cronRunRecord.ts).
+  const startedAt = new Date();
+  const recordDeps = { recordCronRun, adminConfigured: isSupabaseAdminConfigured };
+
   if (!isAiMemoryEnabled()) {
+    await recordUnstartedCronRun(recordDeps, "summarize", startedAt, {
+      kind: "skipped",
+      reason: "memory_disabled",
+    });
     return NextResponse.json({
       success: true,
       skipped: "AI memory disabled",
@@ -535,13 +546,16 @@ export async function GET(request: NextRequest) {
   const apiKey = resolveOpenRouterApiKey();
   if (!apiKey) {
     console.error("Summarize cron: OPENROUTER_API_KEY not configured");
+    await recordUnstartedCronRun(recordDeps, "summarize", startedAt, {
+      kind: "failed",
+      reason: "model_key_missing",
+    });
     return NextResponse.json(
       { error: "Summarization model not configured" },
       { status: 503 }
     );
   }
 
-  const startedAt = new Date();
   let infraError: string | null = null;
   const stats = {
     closed: 0,

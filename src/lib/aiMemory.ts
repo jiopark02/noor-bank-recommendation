@@ -2441,8 +2441,8 @@ export async function writeCronGiveUp(
 // SECTION 5d: Cron run monitoring (cron_runs)
 // ---------------------------------------------------------------------------
 
-export type CronJobName = "summarize" | "extract-facts";
-export type CronRunStatus = "success" | "partial" | "failed";
+export type CronJobName = "summarize" | "extract-facts" | "prune-household-invites";
+export type CronRunStatus = "success" | "partial" | "failed" | "skipped";
 
 /**
  * What recordCronRun takes.
@@ -2451,21 +2451,25 @@ export type CronRunStatus = "success" | "partial" | "failed";
  * - forceFailed=true makes the status "failed" even when the item counts are
  *   0/0 (the cron could do no work because of an infrastructure failure, such
  *   as a failed batch read, which the counts alone would not show).
+ * - skipped=true makes the status "skipped": the run passed the cron secret
+ *   and did no work on purpose (a switch is off). forceFailed wins over it.
  * - stats is the result object the cron returns, stored as is (jsonb).
  */
 export interface CronRunInput {
   jobName: CronJobName;
   startedAt: Date;          // when the cron started (taken at the top of the route)
-  itemsProcessed: number;   // sessions that succeeded
-  itemsFailed: number;      // sessions that failed
+  itemsProcessed: number;   // items that succeeded (sessions for the memory crons, prunes for the prune cron)
+  itemsFailed: number;      // items that failed, counted the same way
   stats: Record<string, unknown>; // the whole result payload, stored as is
   error?: string | null;    // the infrastructure failure, as step and error code (optional)
   forceFailed?: boolean;    // true makes the status "failed" (infrastructure failures)
+  skipped?: boolean;        // true makes the status "skipped" (no work, on purpose)
 }
 
 /**
  * The cron run's status from itemsProcessed and itemsFailed.
  *  - forceFailed            -> failed (an infrastructure failure stopped the work)
+ *  - skipped                -> skipped (no work, on purpose)
  *  - no failures            -> success (including nothing to do)
  *  - processed>0, failed>0  -> partial
  *  - processed=0, failed>0  -> failed
@@ -2474,9 +2478,11 @@ export interface CronRunInput {
 function computeCronStatus(
   itemsProcessed: number,
   itemsFailed: number,
-  forceFailed: boolean
+  forceFailed: boolean,
+  skipped: boolean
 ): CronRunStatus {
   if (forceFailed) return "failed";
+  if (skipped) return "skipped";
   if (itemsFailed === 0) return "success";
   if (itemsProcessed > 0) return "partial";
   return "failed";
@@ -2497,7 +2503,8 @@ export async function recordCronRun(input: CronRunInput): Promise<void> {
   const status = computeCronStatus(
     input.itemsProcessed,
     input.itemsFailed,
-    input.forceFailed === true
+    input.forceFailed === true,
+    input.skipped === true
   );
 
   const { error } = await supabase.from("cron_runs").insert({

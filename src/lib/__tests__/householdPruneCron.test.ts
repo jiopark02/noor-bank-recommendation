@@ -136,7 +136,10 @@ describe("prune cron: who may run it", () => {
       ["household_invites_prune_expired", {}],
       ["prelogin_request_prune", { p_retention_seconds: 86_400 }],
     ]);
-    expect(state.fake.queries).toEqual([]);
+    // The prunes are rpc calls only; the one table the run touches is its
+    // own record in cron_runs (cronRunRecording.test.ts).
+    expect(state.fake.queries.filter((q) => q.table !== "cron_runs")).toEqual([]);
+    expect(state.fake.queries.map((q) => q.table)).toEqual(["cron_runs"]);
     expect(consoleText()).toContain("[household-prune] outcome=ok deleted=3");
   });
 });

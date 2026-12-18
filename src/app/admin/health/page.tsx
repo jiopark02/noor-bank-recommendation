@@ -6,7 +6,7 @@
 // File: src/app/admin/health/page.tsx (new file)
 //
 // READ-ONLY cron monitoring dashboard. Shows recent cron_runs so an admin can
-// see whether the summarize / extract-facts crons are running and healthy.
+// see whether each cron job is running and healthy.
 //
 // Security model (defense lives in the API, not here):
 //   - Data comes from GET /api/admin/cron-runs, which is gated by requireAdmin.
@@ -29,7 +29,7 @@ import { asPlainObject, readErrorMessage } from "@/lib/requestJson";
 interface CronRun {
   id: string;
   job_name: string;
-  status: "success" | "partial" | "failed";
+  status: "success" | "partial" | "failed" | "skipped";
   started_at: string;
   finished_at: string;
   duration_ms: number | null;
@@ -41,9 +41,10 @@ interface CronRun {
 }
 
 // Jobs we expect to be running, and how stale a last-run may be before we warn.
-// summarize runs hourly at :00, extract-facts hourly at :30. We allow a wide
-// margin (3h) so a single missed/late run does not cause false alarms.
-const EXPECTED_JOBS = ["summarize", "extract-facts"] as const;
+// Every cron in vercel.json runs hourly. We allow a wide margin (3h) so a
+// single missed/late run does not cause false alarms. A skipped run (the job
+// ran and did no work on purpose) still counts as a recent run.
+const EXPECTED_JOBS = ["summarize", "extract-facts", "prune-household-invites"] as const;
 const STALE_THRESHOLD_MS = 3 * 60 * 60 * 1000; // 3 hours
 
 type AccessState = "loading" | "ok" | "forbidden" | "signin" | "error";
@@ -56,6 +57,8 @@ function statusColor(status: CronRun["status"]): string {
       return "bg-yellow-100 text-yellow-800";
     case "failed":
       return "bg-red-100 text-red-800";
+    case "skipped":
+      return "bg-gray-100 text-gray-700";
     default:
       return "bg-gray-100 text-gray-800";
   }
