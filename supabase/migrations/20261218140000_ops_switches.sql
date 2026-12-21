@@ -277,7 +277,7 @@ begin
   end loop;
 
   -- 3. Columns, by name, type and nullability, in order.
-  select string_agg(format('%s %s %s', a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull),
+  select string_agg(format('%s %s %s', a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull::text),
                     ',' order by a.attnum)
     into v_found
     from pg_attribute a
@@ -294,7 +294,7 @@ begin
     raise exception 'public.ops_switches.stopped: unexpected default: %', coalesce(v_default, 'none');
   end if;
 
-  select string_agg(format('%s %s %s', a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull),
+  select string_agg(format('%s %s %s', a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull::text),
                     ',' order by a.attnum)
     into v_found
     from pg_attribute a
