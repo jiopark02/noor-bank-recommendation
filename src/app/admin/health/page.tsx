@@ -5,16 +5,18 @@
 // ============================================================================
 // File: src/app/admin/health/page.tsx (new file)
 //
-// READ-ONLY cron monitoring dashboard. Shows recent cron_runs so an admin can
-// see whether each cron job is running and healthy.
+// Monitoring dashboard. Shows the operating switches (with the reason of each
+// press) and, for the operator role, recent cron_runs so an admin can see
+// whether each cron job is running and healthy.
 //
 // Security model (defense lives in the API, not here):
 //   - The page middleware serves /admin pages only to a signed-in user with a
 //     role in admin_users; anyone else gets a 404 (or /login when signed out).
-//   - Data comes from GET /api/admin/cron-runs, which is gated by requireAdmin
-//     and answers only the operator role; any other caller gets 403, and this
-//     page shows an "access denied" message. The API is the real boundary.
-//   - This page performs NO writes. Fixes happen in Supabase / code.
+//   - Switches come from GET /api/admin/switches and a press goes to POST on
+//     the same route; both are gated by requireAdmin. Cron runs come from GET
+//     /api/admin/cron-runs, which answers only the operator role; this page
+//     does not ask for them with any other role. The API is the real boundary.
+//   - The only write this page makes is a switch press, with its reason.
 //
 // "Cron-down" inference: if a job's most recent run is older than a threshold,
 // we flag it — a silent failure (cron not firing) won't create rows, so an old
@@ -22,7 +24,9 @@
 // ============================================================================
 
 import { useEffect, useState } from "react";
-import { buildBearerOnlyHeaders } from "@/lib/supabaseAuthHeaders";
+import { buildBearerOnlyHeaders, buildJsonAuthorizedHeaders } from "@/lib/supabaseAuthHeaders";
+import type { OpsSwitchKey } from "@/lib/opsSwitches";
+import SwitchPanel, { type SwitchPanelData } from "./SwitchPanel";
 import { getSupabaseBearerHeaders } from "@/lib/supabase-browser";
 import { asPlainObject, readErrorMessage } from "@/lib/requestJson";
 
@@ -82,6 +86,47 @@ export default function AdminHealthPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [runs, setRuns] = useState<CronRun[]>([]);
 
+  const [panel, setPanel] = useState<SwitchPanelData | null>(null);
+  const [role, setRole] = useState<"operator" | "executive" | null>(null);
+
+  // The switches and the caller's role come from one call. Null when the call
+  // is refused or fails; the reason lands in `access`.
+  async function loadSwitches(
+    authHeaders: Record<string, string>
+  ): Promise<{ panel: SwitchPanelData; role: "operator" | "executive" } | AccessState> {
+    const res = await fetch("/api/admin/switches", {
+      headers: buildBearerOnlyHeaders(authHeaders),
+    });
+    if (res.status === 401) return "signin";
+    if (res.status === 403) return "forbidden";
+    if (!res.ok) return "error";
+    const data = asPlainObject(await res.json());
+    const loadedRole = data.role === "operator" || data.role === "executive" ? data.role : null;
+    if (!loadedRole || !Array.isArray(data.switches) || !Array.isArray(data.events)) return "error";
+    return {
+      panel: { switches: data.switches, events: data.events } as SwitchPanelData,
+      role: loadedRole,
+    };
+  }
+
+  async function pressSwitch(key: OpsSwitchKey, stopped: boolean, reason: string): Promise<boolean> {
+    try {
+      const authHeaders = await getSupabaseBearerHeaders();
+      if (!authHeaders.Authorization) return false;
+      const res = await fetch("/api/admin/switches", {
+        method: "POST",
+        headers: buildJsonAuthorizedHeaders(authHeaders),
+        body: JSON.stringify({ key, stopped, reason }),
+      });
+      if (!res.ok) return false;
+      const reloaded = await loadSwitches(authHeaders);
+      if (typeof reloaded !== "string") setPanel(reloaded.panel);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   useEffect(() => {
     let isMounted = true;
 
@@ -91,6 +136,24 @@ export default function AdminHealthPage() {
         // No token at all → ask the user to sign in.
         if (!authHeaders.Authorization) {
           if (isMounted) setAccess("signin");
+          return;
+        }
+
+        const loaded = await loadSwitches(authHeaders);
+        if (typeof loaded === "string") {
+          if (isMounted) {
+            if (loaded === "error") setErrorMessage("Failed to load switches");
+            setAccess(loaded);
+          }
+          return;
+        }
+        if (isMounted) {
+          setPanel(loaded.panel);
+          setRole(loaded.role);
+        }
+        // Cron run details are for the operator role only.
+        if (loaded.role !== "operator") {
+          if (isMounted) setAccess("ok");
           return;
         }
 
@@ -151,7 +214,7 @@ export default function AdminHealthPage() {
       <div className="mb-6">
         <h1 className="text-xl font-semibold text-gray-900">System Health</h1>
         <p className="mt-1 text-sm text-gray-500">
-          Cron monitoring — read-only. Fixes are made in Supabase or code.
+          Operating switches and cron monitoring. Other fixes are made in Supabase or code.
         </p>
       </div>
 
@@ -179,6 +242,9 @@ export default function AdminHealthPage() {
 
       {access === "ok" && (
         <div className="space-y-8">
+          {panel && <SwitchPanel data={panel} press={pressSwitch} />}
+          {role === "operator" && (
+          <>
           {/* Per-job health summary (cron-down inference). */}
           <section>
             <h2 className="mb-3 text-sm font-semibold text-gray-700">
@@ -284,6 +350,8 @@ export default function AdminHealthPage() {
               </div>
             )}
           </section>
+          </>
+          )}
         </div>
       )}
     </main>

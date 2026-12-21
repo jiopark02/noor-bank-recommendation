@@ -165,6 +165,10 @@ const ROUTES: Record<string, Row> = {
     kind: "known-violation",
     reason: "requireAdmin: every failure, ours included, answers 403",
   },
+  "app/api/admin/switches/route.ts": {
+    kind: "known-violation",
+    reason: "requireAdmin: every failure, ours included, answers 403",
+  },
   "app/api/plaid/webhook/route.ts": {
     kind: "exception",
     reason: "called by Plaid, not a user; its gate is the Plaid-Verification check",
