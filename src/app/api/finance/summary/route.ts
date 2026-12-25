@@ -19,6 +19,7 @@ import {
   READ_WINDOW_DAYS,
   bankWindow,
   displayTransactions,
+  engineNowIso,
   engineProfileOf,
   liveAdapterDeps,
   loggedErrorName,
@@ -124,7 +125,8 @@ export async function POST(request: NextRequest) {
     }
 
     // Read the clock and decide "today" once: the read window, the cash-flow
-    // period and every date the engine works out come from this one date.
+    // period and every date the engine works out come from this one date. Only
+    // the engine's `now` is taken later, after the banks are read (engineNowIso).
     const now = new Date();
     const userToday = resolveToday(auth.body.timeZone, now);
     const { today } = userToday;
@@ -168,7 +170,7 @@ export async function POST(request: NextRequest) {
           read,
           {
             ...userToday,
-            nowIso: now.toISOString(),
+            nowIso: engineNowIso(now),
             readWindow,
             period,
           },

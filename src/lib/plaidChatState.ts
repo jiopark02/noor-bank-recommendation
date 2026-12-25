@@ -43,6 +43,7 @@ import {
   EngineSettingUnusable,
   READ_WINDOW_DAYS,
   bankWindow,
+  engineNowIso,
   engineProfileOf,
   everyConnectionRead,
   liveAdapterDeps,
@@ -435,7 +436,8 @@ export function ownAggregatesOf(
  * @param opts.timeoutMs  The limit of the read and the engine run together
  *   (OWN_AGGREGATES_READ_TIMEOUT_MS by default). When it passes first the
  *   Plaid calls are cancelled and the outcome is "timeout".
- * @param opts.now  The clock, read once by the caller.
+ * @param opts.now  The clock, read once by the caller. The engine is given
+ *   this clock moved on by the time the read took (engineNowIso).
  * @param opts.userToday  The request's calendar date at `now`, decided once
  *   by the caller (the chat route, from the browser's time zone, falling back
  *   to the UTC date) and given to every bank read of the request. It decides
@@ -462,6 +464,7 @@ export async function getOwnAggregatesForChat(
       controller.signal,
       opts.now,
       opts.userToday,
+      startedAtMs,
       startedAtMs + timeoutMs
     ).then(undefined, (error: unknown) =>
       // Nothing below is meant to throw; whatever does is an outcome too.
@@ -486,6 +489,7 @@ async function readAndComputeOwnAggregates(
   signal: AbortSignal,
   now: Date,
   userToday: UserToday,
+  startedAtMs: number,
   limitAtMs: number
 ): Promise<OwnAggregatesRead> {
   if (!isPlaidConfigured() || !isPlaidTokenCryptoConfigured()) {
@@ -586,7 +590,7 @@ async function readAndComputeOwnAggregates(
       read,
       {
         ...userToday,
-        nowIso: now.toISOString(),
+        nowIso: engineNowIso(now, startedAtMs),
         readWindow,
         period,
       },

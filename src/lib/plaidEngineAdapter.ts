@@ -1729,11 +1729,27 @@ export function displayTransactions(read: BankRead, window: BankWindow): Display
 }
 
 /**
+ * The instant to give the engine as its `now`, called once the banks have been
+ * read. The engine takes a bank's last update later than `now` as one of
+ * unknown age and holds figures back, so a `now` from before the read would
+ * lose them whenever a bank updated during it.
+ *
+ * `clock` is the request's clock and `clockReadAtMs` when it was read, by this
+ * server's own time; the answer is `clock` moved on by the time passed since.
+ * It decides no date: `today` stays the one the request took from `clock`,
+ * also when midnight passed during the read.
+ */
+export function engineNowIso(clock: Date, clockReadAtMs: number = clock.getTime()): string {
+  return new Date(clock.getTime() + (Date.now() - clockReadAtMs)).toISOString();
+}
+
+/**
  * The request-wide dates an engine input is built from, all from one `today`,
  * and the zone it was taken in (TodayBasis), which the instants of the input
  * are written in.
  */
 export type EngineInputDates = {
+  /** Taken after the bank read (engineNowIso); its date can be later than `today`. */
   nowIso: string;
   today: string;
   /** The window the transactions were read over. */
