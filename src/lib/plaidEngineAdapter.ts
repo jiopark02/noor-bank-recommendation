@@ -34,6 +34,10 @@
 //   - A read for the engine takes the balances after the transactions they
 //     go with, and is kept only when the bank did not update during it
 //     (readConnection). Data of two updates never reaches the engine together.
+//   - /transactions/sync is asked for one word, whether the bank has sent all
+//     of its past transactions (readHistoryComplete). The transactions in its
+//     answer are never read, and no answer or failure of it changes a
+//     connection's status, balances or transactions.
 //   - A recurring stream keeps the currency code Plaid sent with its amounts.
 //     Only a stream that names none at all takes its account's currency, from
 //     the accounts read on the same connection (see mapStream).
@@ -51,6 +55,7 @@
 import { createHash } from "crypto";
 import {
   PersonalFinanceCategoryVersion,
+  TransactionsUpdateStatus,
   type AccountBase,
   type AccountsGetRequest,
   type AccountsGetResponse,
@@ -63,6 +68,8 @@ import {
   type TransactionsGetResponse,
   type TransactionsRecurringGetRequest,
   type TransactionsRecurringGetResponse,
+  type TransactionsSyncRequest,
+  type TransactionsSyncResponse,
 } from "plaid";
 import { plaidClient } from "@/lib/plaid";
 import {
@@ -139,7 +146,9 @@ const CALLS_BESIDE_PAGES = 4;
 /**
  * The longest one connection's reads may take, by their calls' waits: one read
  * at the page limit. Reading again never goes past it (anotherReadFits). The
- * screens' own limit is set above it (screenFetchTimeout).
+ * /transactions/sync call adds nothing to it: it starts with the first of those
+ * calls and is waited for no longer than one call's limit from that moment
+ * (historyWithin). The screens' own limit is set above it (screenFetchTimeout).
  */
 export const BANK_READ_BUDGET_MS =
   (MAX_TRANSACTION_PAGES + CALLS_BESIDE_PAGES) * PLAID_CALL_TIMEOUT_MS;
@@ -349,6 +358,10 @@ export interface PlaidReadCalls {
     request: TransactionsRecurringGetRequest,
     options?: CallOptions
   ): Promise<{ data: TransactionsRecurringGetResponse }>;
+  transactionsSync(
+    request: TransactionsSyncRequest,
+    options?: CallOptions
+  ): Promise<{ data: TransactionsSyncResponse }>;
 }
 
 export interface BankAdapterDeps {
@@ -858,6 +871,49 @@ function itemLogFields(item: ItemStatusRead): string {
   return `item=${item.state}${code} last_update=${lastUpdate}`;
 }
 
+/**
+ * Whether the bank has sent all of its past transactions, from the status word
+ * of /transactions/sync: true, false while it is still sending them, and null
+ * when the answer does not say. Never rejects: a failure, including one thrown
+ * before the call is made, is null too. Nothing else of the answer is read,
+ * so it is asked for a single transaction.
+ */
+async function readHistoryComplete(
+  plaid: PlaidReadCalls,
+  accessToken: string,
+  options: CallOptions
+): Promise<boolean | null> {
+  try {
+    const response = await plaid.transactionsSync({ access_token: accessToken, count: 1 }, options);
+    switch (response.data.transactions_update_status) {
+      case TransactionsUpdateStatus.HistoricalUpdateComplete:
+        return true;
+      case TransactionsUpdateStatus.NotReady:
+      case TransactionsUpdateStatus.InitialUpdateComplete:
+        return false;
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The answer of readHistoryComplete, or null when it has not come within
+ * `waitMs`. An answer already there is taken even when no time is left; one
+ * that comes later is dropped.
+ */
+function historyWithin(history: Promise<boolean | null>, waitMs: number): Promise<boolean | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), Math.max(0, waitMs));
+    void history.then((complete) => {
+      clearTimeout(timer);
+      resolve(complete);
+    });
+  });
+}
+
 /** The earliest valid date among the transactions, or null. */
 function earliestDate(transactions: ReadTransaction[]): string | null {
   let earliest: string | null = null;
@@ -1202,6 +1258,11 @@ async function readOnce(
  * bank whose /item/get failed gets none, since nothing is known of its
  * updates. A Plaid error ends the connection at once, whichever read it comes
  * in.
+ *
+ * Such a read also asks once, beside its first /item/get, whether the bank has
+ * sent all of its past transactions (readHistoryComplete). Only a connection
+ * that was read waits for that answer; one that failed or was given up returns
+ * without it.
  */
 async function readConnection(
   index: number,
@@ -1266,6 +1327,9 @@ async function readConnection(
   const tally: UpdateTally = { reads: 0, changed: 0, missing: 0, itemFailed: 0 };
   // Whether every /item/get so far answered with no last update.
   let onlyNull = true;
+  // Asked once, not per read: a "still sending" can outlive an import that ends
+  // during a later read, which only holds figures back until the next refresh.
+  let history: Promise<boolean | null> | null = null;
 
   for (;;) {
     tally.reads += 1;
@@ -1281,6 +1345,7 @@ async function readConnection(
     try {
       if (comparing) {
         beforeCall();
+        if (history === null) history = readHistoryComplete(plaid, accessToken, options);
         before = await readItemStatus(plaid, accessToken, options);
       }
       read = await readOnce(
@@ -1352,6 +1417,11 @@ async function readConnection(
       }
     }
 
+    const historyComplete =
+      history === null
+        ? null
+        : await historyWithin(history, PLAID_CALL_TIMEOUT_MS - (Date.now() - startedAtMs));
+
     const { streams, incomeStreams } = read;
     const recurringRead: EngineConnection["recurringRead"] = !want.recurring
       ? null
@@ -1374,7 +1444,9 @@ async function readConnection(
         `stream_pfc=${read.streamsWithCategory} history_days=${historyDays(earliest, range)} ` +
         `card_pay_out=${formatCardPaymentCounts(read.cardPayOut)} ` +
         `card_pay_in=${formatCardPaymentCounts(read.cardPayIn)}` +
-        `${comparing ? updateLogFields(tally, "no", "no") : ""}${origin}`
+        `${comparing ? updateLogFields(tally, "no", "no") : ""}` +
+        // Left out when not known, as the engine's field is.
+        `${historyComplete === null ? "" : ` history=${historyComplete}`}${origin}`
     );
 
     return {
@@ -1386,6 +1458,7 @@ async function readConnection(
         recurringRead,
         transactionsTruncated: read.truncated,
         earliestTransactionDate: earliest,
+        ...(historyComplete === null ? {} : { historicalUpdateComplete: historyComplete }),
       },
       accounts: read.accounts,
       transactions: read.transactions,
@@ -2217,6 +2290,9 @@ export function toPackageInput(
       recurringRead: c.recurringRead,
       transactionsTruncated: c.transactionsTruncated,
       earliestTransactionDate: c.earliestTransactionDate,
+      ...(typeof c.historicalUpdateComplete === "boolean"
+        ? { historicalUpdateComplete: c.historicalUpdateComplete }
+        : {}),
       ...(c.invalidTransactions
         ? {
             invalidTransactions: {
@@ -2522,7 +2598,8 @@ type EngineReason = ReasonCode | NonNullable<CardInterest["reason"]> | "no_incom
  * (InsightMissing). Keyed by every EngineReason, so a reason the package
  * adds or drops fails to compile here. Reasons the insights never meet are
  * folded into data_problem like any other. Read through foldEngineReason
- * only.
+ * only; the insights fold history_incomplete by its cause first
+ * (reasonFoldFor).
  */
 export const ENGINE_REASON_FOLD: Readonly<Record<EngineReason, InsightMissing>> = {
   insufficient_history: "not_enough_history",
@@ -2578,6 +2655,51 @@ export function foldEngineReason(reason: unknown): InsightMissing {
   const code = typeof reason === "string" && LOGGED_REASON.test(reason) ? reason : "other";
   console.warn(`[finance-engine] reason=${code} unfolded`);
   return "data_problem";
+}
+
+/**
+ * Whether the engine calls the history incomplete only because a bank is still
+ * sending its past transactions. The engine's own test for a complete
+ * connection, less that one cause, must hold for every connection: read, no
+ * transactions cut off or unusable, and either its history said to be complete
+ * or still coming, or a transaction received, or no cash or card account that
+ * would have some. `collapsed` holds the accounts the engine left out as
+ * copies, which it does not count there either; null when they could not be
+ * read, and then the answer is no.
+ */
+export function historyStillImporting(read: BankRead, collapsed: Set<string> | null): boolean {
+  if (collapsed === null) return false;
+  const connections = read.engineConnections;
+  return (
+    connections.some((c) => c.historicalUpdateComplete === false) &&
+    connections.every(
+      (c) =>
+        c.state === "ok" &&
+        !c.transactionsTruncated &&
+        (c.invalidTransactions?.invalid ?? 0) < 1 &&
+        (typeof c.historicalUpdateComplete === "boolean" ||
+          c.earliestTransactionDate !== null ||
+          !read.accounts.some(
+            (a) =>
+              a.connectionKey === c.connectionKey &&
+              !collapsed.has(a.accountId) &&
+              (a.type === "depository" || a.type === "credit")
+          ))
+    )
+  );
+}
+
+type ReasonFold = (reason: unknown) => InsightMissing;
+
+/**
+ * foldEngineReason for one read: an incomplete history is not enough history
+ * yet when a bank is only still sending it (historyStillImporting), and a data
+ * problem otherwise.
+ */
+function reasonFoldFor(read: BankRead, collapsed: Set<string> | null): ReasonFold {
+  const importing = historyStillImporting(read, collapsed);
+  return (reason) =>
+    importing && reason === "history_incomplete" ? "not_enough_history" : foldEngineReason(reason);
 }
 
 /**
@@ -2640,10 +2762,14 @@ function monthsOf(value: unknown): string[] | null {
  * One of the engine's indicators: its value when available, its folded
  * reason when not, or unreadable when it is neither.
  */
-function indicator<T>(raw: unknown, read: (value: unknown) => T | null): SectionRead<T> {
+function indicator<T>(
+  raw: unknown,
+  read: (value: unknown) => T | null,
+  fold: ReasonFold
+): SectionRead<T> {
   const record = recordOf(raw);
   if (record === null) return UNREADABLE;
-  if (record.status === "unavailable") return absent(foldEngineReason(record.reason));
+  if (record.status === "unavailable") return absent(fold(record.reason));
   if (record.status !== "available") return UNREADABLE;
   const value = read(record.value);
   return value === null ? UNREADABLE : present(value);
@@ -2738,10 +2864,10 @@ const NO_SAVINGS_ACCOUNT = "no_savings_account";
  * when a bank was not read. When the balance is known but the months it
  * covers are not, the reason is read from the indicator's own issues.
  */
-function emergencyFundOf(raw: unknown): SectionRead<InsightEmergencyFund> {
+function emergencyFundOf(raw: unknown, fold: ReasonFold): SectionRead<InsightEmergencyFund> {
   const record = recordOf(raw);
   if (record === null) return UNREADABLE;
-  if (record.status === "unavailable") return absent(foldEngineReason(record.reason));
+  if (record.status === "unavailable") return absent(fold(record.reason));
   if (record.status !== "available") return UNREADABLE;
   const issues = record.dataIssues;
   if (!Array.isArray(issues)) return UNREADABLE;
@@ -2764,7 +2890,7 @@ function emergencyFundOf(raw: unknown): SectionRead<InsightEmergencyFund> {
   let monthsMissing: InsightMissing = "data_problem";
   for (let i = 0; i < reasons.length; i++) {
     if (MONTHS_COVERED_REASONS.indexOf(reasons[i]) >= 0) {
-      monthsMissing = foldEngineReason(reasons[i]);
+      monthsMissing = fold(reasons[i]);
       break;
     }
   }
@@ -2776,7 +2902,7 @@ function emergencyFundOf(raw: unknown): SectionRead<InsightEmergencyFund> {
  * not applicable, rather than an empty list; insightsOf makes it a data
  * problem when a bank was not read, since a card may sit on that bank.
  */
-function cardInterestOf(raw: unknown): SectionRead<InsightCardInterest[]> {
+function cardInterestOf(raw: unknown, fold: ReasonFold): SectionRead<InsightCardInterest[]> {
   const inputs = recordOf(raw);
   if (inputs === null || !Array.isArray(inputs.cardInterest)) return UNREADABLE;
   if (inputs.cardInterest.length === 0) return absent("not_applicable");
@@ -2787,7 +2913,7 @@ function cardInterestOf(raw: unknown): SectionRead<InsightCardInterest[]> {
     const months = monthsOf(c.months);
     if (months === null) return UNREADABLE;
     if (c.interestCents === null) {
-      cards.push({ accountId: c.accountId, interestCents: null, missing: foldEngineReason(c.reason), months });
+      cards.push({ accountId: c.accountId, interestCents: null, missing: fold(c.reason), months });
       continue;
     }
     const interestCents = centsOf(c.interestCents);
@@ -2876,6 +3002,8 @@ function leftOutOf(raw: unknown): SectionRead<InsightLeftOut> {
 export function insightsOf(answer: unknown, read: BankRead): RouteInsights | null {
   const root = recordOf(answer) ?? {};
   const everyRead = everyConnectionRead(read.connections);
+  const collapsed = collapsedAccountIds(answer);
+  const fold = reasonFoldFor(read, collapsed);
   const sectionOf = <T>(name: string, got: SectionRead<T>): InsightSection<T> => {
     if (!got.ok) {
       console.warn(`[finance-engine] insight=${name} unreadable`);
@@ -2885,23 +3013,20 @@ export function insightsOf(answer: unknown, read: BankRead): RouteInsights | nul
   };
   const insights: RouteInsights = {
     monthlyFlow: {
-      months: sectionOf("monthlyFlow.months", indicator(root.spendingMonthly, monthRowsOf)),
-      average: sectionOf("monthlyFlow.average", indicator(root.monthlyFinances, averageOf)),
+      months: sectionOf("monthlyFlow.months", indicator(root.spendingMonthly, monthRowsOf, fold)),
+      average: sectionOf("monthlyFlow.average", indicator(root.monthlyFinances, averageOf, fold)),
       regularIncome: sectionOf(
         "monthlyFlow.regularIncome",
-        indicator(root.incomeMonthlyRegular, regularIncomeOf)
+        indicator(root.incomeMonthlyRegular, regularIncomeOf, fold)
       ),
       irregularIncome: sectionOf(
         "monthlyFlow.irregularIncome",
-        indicator(root.incomeIrregular, irregularIncomeOf)
+        indicator(root.incomeIrregular, irregularIncomeOf, fold)
       ),
     },
-    emergencyFund: sectionOf("emergencyFund", emergencyFundOf(root.emergencyFund)),
-    cardInterest: sectionOf("cardInterest", cardInterestOf(root.adviceInputs)),
-    recurringDeposits: sectionOf(
-      "recurringDeposits",
-      recurringDepositsOf(read, collapsedAccountIds(answer))
-    ),
+    emergencyFund: sectionOf("emergencyFund", emergencyFundOf(root.emergencyFund, fold)),
+    cardInterest: sectionOf("cardInterest", cardInterestOf(root.adviceInputs, fold)),
+    recurringDeposits: sectionOf("recurringDeposits", recurringDepositsOf(read, collapsed)),
     leftOut: sectionOf("leftOut", leftOutOf(root.cashFlow)),
   };
   // Picked once more, as a whole, so nothing beyond the listed fields is sent.

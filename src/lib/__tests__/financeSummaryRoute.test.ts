@@ -261,6 +261,10 @@ vi.mock("@/lib/plaid", () => ({
       state.plaidCalls += 1;
       return { data: { outflow_streams: [], inflow_streams: [] } };
     },
+    async transactionsSync() {
+      state.plaidCalls += 1;
+      return { data: { transactions_update_status: "HISTORICAL_UPDATE_COMPLETE" } };
+    },
   },
 }));
 
@@ -383,9 +387,9 @@ describe("POST /api/finance/summary — connection reads", () => {
       "failed",
     ]);
     expect(res.json.summary.coverage.safeToSpendShowable).toBe(false);
-    // itemGet, one transactions page, recurring, accountsGet and itemGet again:
-    // the first bank only.
-    expect(state.plaidCalls).toBe(5);
+    // transactionsSync, itemGet, one transactions page, recurring, accountsGet
+    // and itemGet again: the first bank only.
+    expect(state.plaidCalls).toBe(6);
     expect(res.text).not.toContain("not-ciphertext");
   });
 
