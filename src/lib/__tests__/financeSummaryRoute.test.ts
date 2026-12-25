@@ -383,8 +383,9 @@ describe("POST /api/finance/summary — connection reads", () => {
       "failed",
     ]);
     expect(res.json.summary.coverage.safeToSpendShowable).toBe(false);
-    // itemGet, accountsGet, one transactions page and recurring: the first bank only.
-    expect(state.plaidCalls).toBe(4);
+    // itemGet, one transactions page, recurring, accountsGet and itemGet again:
+    // the first bank only.
+    expect(state.plaidCalls).toBe(5);
     expect(res.text).not.toContain("not-ciphertext");
   });
 

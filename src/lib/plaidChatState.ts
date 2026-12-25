@@ -272,11 +272,12 @@ export async function getPlaidChatState(
 // Figures the finance engine computes from the user's own banks.
 //
 // The same read and the same engine run the summary route makes for the
-// screens (accounts, transactions, recurring streams and the Item read of
-// every active connection, then one engine run), for the verified user's own
-// connections only: the rows come from one plaid_connections read filtered by
-// that id, and nothing here asks what another household member shares. The
-// engine is given the safety floor the same user stored, read by the same id.
+// screens (transactions, recurring streams and accounts of every active
+// connection, between two Item reads, then one engine run), for the verified
+// user's own connections only: the rows come from one plaid_connections read
+// filtered by that id, and nothing here asks what another household member
+// shares. The engine is given the safety floor the same user stored, read by
+// the same id.
 // Nothing is stored or cached; every call reads and computes again.
 //
 // What leaves this function is an OwnAggregatesState: amounts, counts, months
@@ -500,7 +501,7 @@ async function readAndComputeOwnAggregates(
   const supabase = createServerClient();
   const { data, error } = await supabase
     .from("plaid_connections")
-    .select("institution_name,status,access_token,item_id")
+    .select("institution_name,status,access_token,item_id,created_at")
     .eq("user_id", userId)
     .order("created_at", { ascending: false })
     .abortSignal(signal);
@@ -511,7 +512,7 @@ async function readAndComputeOwnAggregates(
       typeof code === "string" && code !== "" ? code : "db_read"
     );
   }
-  const rows: ConnectionRow[] = data ?? [];
+  const rows: Array<ConnectionRow & { created_at: unknown }> = data ?? [];
   const adapterRows: StoredConnectionRow[] = [];
   for (const r of rows) {
     if (r.status !== "active") continue;
@@ -519,6 +520,7 @@ async function readAndComputeOwnAggregates(
       access_token: r.access_token as string,
       item_id: r.item_id as string,
       institution_name: typeof r.institution_name === "string" ? r.institution_name : null,
+      created_at: typeof r.created_at === "string" ? r.created_at : null,
     });
   }
   const connections = adapterRows.length;

@@ -400,6 +400,7 @@ describe("full read", () => {
     expect(state.plaidCalls.map((c) => c.call).sort()).toEqual([
       "accountsGet",
       "itemGet",
+      "itemGet",
       "transactionsGet",
       "transactionsRecurringGet",
     ]);

@@ -175,11 +175,11 @@ export function formatInstantDay(value: string, timeZone: string | null): string
 }
 
 /**
- * Said when a bank that was read has no last update time. The cause is not
- * known here (the bank sent none, our read of it failed, or the value was
- * dropped on the way), so the sentence names none. It is said whether one
- * bank or several were read, so it does not count banks. Money and Plan both
- * show it.
+ * Said when a bank that was read has no last update time: the value it sent
+ * was not a usable instant and was dropped on the way. (A bank that sent none,
+ * or whose time could not be read, is not one that was read.) The sentence
+ * names no cause. It is said whether one bank or several were read, so it does
+ * not count banks. Money and Plan both show it.
  */
 export const UPDATE_TIME_UNKNOWN = "Update time unavailable.";
 
