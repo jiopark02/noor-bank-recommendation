@@ -150,10 +150,25 @@ export const ENGINE_CURRENCY = "USD";
 
 export type BankConnectionState = "ok" | "login_required" | "syncing" | "failed";
 
+/**
+ * Why a connection that was given up (readConnection) was not read, for the
+ * screens' sentence only:
+ *   updating        the bank kept updating while it was read. Goes with `failed`.
+ *   update_unknown  the bank never said when it last updated, and the
+ *                   connection is over 24 hours old. Goes with `syncing`.
+ */
+export type UnreadCause = "updating" | "update_unknown";
+
 export interface BankConnectionStatus {
   itemId: string;
   institutionName: string | null;
   status: BankConnectionState;
+  /**
+   * Left out unless one of the two causes is known. The engine is never given
+   * it. A screen must take a body without it, or with a value it does not
+   * know, as the status alone.
+   */
+  cause?: UnreadCause;
 }
 
 /**
@@ -165,7 +180,7 @@ export interface BankConnectionStatus {
  * time, or whose Item read failed, counts as not read (readConnection). The
  * engine may be given the same instant written in the user's zone
  * (toPackageInput); that form is not sent. Only the summary route builds this;
- * every other reader of a bank read gets the status alone.
+ * every other reader of a bank read gets the status without the time.
  */
 export type SummaryConnection = BankConnectionStatus & { lastSuccessfulUpdate: string | null };
 
@@ -1182,8 +1197,11 @@ async function readOnce(
  * BANK_READ_MAX_ATTEMPTS reads in all and only while one more fits
  * (anotherReadFits). A connection given up hands on no data: it is `failed`,
  * or `syncing` when every /item/get answered and none named an update, which
- * is a bank whose first update is not known to have ended. A Plaid error ends
- * the connection at once, whichever read it comes in.
+ * is a bank whose first update is not known to have ended. What the screens
+ * can say about it beyond that goes in the status's `cause` (UnreadCause); a
+ * bank whose /item/get failed gets none, since nothing is known of its
+ * updates. A Plaid error ends the connection at once, whichever read it comes
+ * in.
  */
 async function readConnection(
   index: number,
@@ -1215,7 +1233,8 @@ async function readConnection(
     pages: number,
     item: ItemStatusRead,
     updateFields: string,
-    lastSuccessfulUpdate: string | null
+    lastSuccessfulUpdate: string | null,
+    cause: UnreadCause | null
   ): ConnectionRead => {
     console.warn(
       `[bank-read] idx=${index} status=${state} code=${code} pages=${pages} ` +
@@ -1226,7 +1245,7 @@ async function readConnection(
         `card_pay_in=${formatCardPaymentCounts(emptyCardPaymentCounts())}${updateFields}${origin}`
     );
     return {
-      status: { itemId, institutionName, status: state },
+      status: { itemId, institutionName, status: state, ...(cause === null ? {} : { cause }) },
       engine: {
         connectionKey,
         state,
@@ -1289,7 +1308,8 @@ async function readConnection(
         progress.pages,
         item,
         comparing ? updateLogFields(tally, "no", "no") : "",
-        item.state === "ok" ? item.lastSuccessfulUpdate : null
+        item.state === "ok" ? item.lastSuccessfulUpdate : null,
+        null
       );
     }
 
@@ -1313,6 +1333,9 @@ async function readConnection(
         if (gaveUp === "no") continue;
 
         const age = connectionAge(row.created_at, Date.now());
+        let cause: UnreadCause | null = null;
+        if (onlyNull && age === "over_24h") cause = "update_unknown";
+        if (!onlyNull && tally.itemFailed === 0) cause = "updating";
         return notRead(
           onlyNull ? "syncing" : "failed",
           "none",
@@ -1323,7 +1346,8 @@ async function readConnection(
             gaveUp,
             !onlyNull ? "no" : age === "unknown" ? "age_unknown" : age
           ),
-          null
+          null,
+          cause
         );
       }
     }
@@ -1896,8 +1920,9 @@ export async function readBankData(
 
 /**
  * The read's connections as the finance summary sends them, in the same
- * order: each status with the last update the engine was given for that
- * connection. A connection that was not read carries null.
+ * order: each status, and its cause when it has one, with the last update the
+ * engine was given for that connection. A connection that was not read carries
+ * null.
  *
  * The status at position i and the engine connection keyed
  * connectionKeyOf(i) come from the same stored row (readBankData builds both
@@ -1920,6 +1945,7 @@ export function summaryConnections(read: BankRead): SummaryConnection[] {
       itemId: status.itemId,
       institutionName: status.institutionName,
       status: status.status,
+      ...(status.cause === undefined ? {} : { cause: status.cause }),
       lastSuccessfulUpdate:
         status.status === "ok" && engine !== undefined ? engine.lastSuccessfulUpdate : null,
     };

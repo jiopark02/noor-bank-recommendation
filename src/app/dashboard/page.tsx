@@ -462,6 +462,11 @@ export default function HomePage() {
                 )}
               </div>
             )}
+            {money.notes.map((note) => (
+              <p key={note} className="mb-3 text-[13px] text-ui-muted">
+                {note}
+              </p>
+            ))}
             <StatusCard status={money.status} onFloorSaved={fetchLiveMoneyData} />
           </div>
         )}

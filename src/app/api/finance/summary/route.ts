@@ -53,8 +53,8 @@ function settingsUnavailable(code: string): NextResponse {
  * user's accounts, the finance engine's summary over them, the insights read
  * from the same engine answer, the transactions of the display window, and
  * each bank connection's status with when that bank last sent its
- * transactions. Every amount on
- * those screens comes from here; the screens only format it.
+ * transactions or, for some banks that were not read, why (UnreadCause).
+ * Every amount on those screens comes from here; the screens only format it.
  *
  * The user is the verified token's user. Two body fields are read:
  *   - `timeZone`, the browser's IANA zone: it decides which calendar date is
