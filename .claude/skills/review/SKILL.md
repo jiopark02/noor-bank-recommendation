@@ -20,6 +20,8 @@ If this session has written or edited code on this branch, output only "Not an i
 ## Rules
 
 - Read the diff to the end before opening any repo file.
+- Then read the rules of the areas it touches. A rule file under `.claude/rules/` loads by itself only when a matching file is opened with the file tools, so a review that reads code through the diff or `git show` would miss it. Run `node .claude/skills/review/matching-rules.mjs <diff>` from the repository root: it prints each rule file whose `paths` match a file in the diff. Read every file it prints to the end, and list them in the review. If it fails, or does not end with `end of list`, read every file under `.claude/rules/` instead.
+- The script and the rules come from the working tree. When the diff itself changes a rule file, read that file's changed text in the diff too. When the working tree is not at the commit under review, read each printed file with `git show <commit>:<file>`.
 - This review is read-only. Do not edit, stage or commit anything.
 - The first output is the diffstat: `git apply --stat <diff>`.
 - Evidence comes only from the diff and the real repo. Do not use the implementer's claims — commit messages, PR text, or conversation summaries — as evidence.

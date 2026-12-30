@@ -234,7 +234,7 @@ for p in \
   src/app/api/login src/app/api/forgot-password src/app/api/reset-password \
   src/lib/auth.ts src/middleware.ts next.config.js vercel.json tsconfig.json \
   package.json package-lock.json .github/workflows/test.yml \
-  supabase/migrations CLAUDE.md .claude .claude/agents .claude/skills
+  supabase/migrations CLAUDE.md .claude .claude/agents .claude/rules .claude/skills
 do
   exists "$p"
 done

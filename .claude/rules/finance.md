@@ -1,0 +1,32 @@
+---
+paths:
+  - "package.json"
+  - "src/app/api/finance/**"
+  - "src/app/api/account/residence/**"
+  - "src/app/{dashboard,money,plan}/**"
+  - "src/app/settings/ResidenceStateField.tsx"
+  - "src/hooks/usePlanSummary.ts"
+  - "src/lib/financeEngine/**"
+  - "src/lib/{engineSettings,safetyFloor,firstUse,tax,plannedExpenses,depositAccounts,residence}*.ts"
+  - "src/lib/{userValuesDb,userAmount,plaidEngineAdapter,bankSummaryView,planView,accountExport}.ts"
+  - "supabase/migrations/*{user_engine_settings,user_entered_values,deposit_account,residence_state}*.sql"
+  - "src/lib/__tests__/{finance,engine,cfEngine,safetyFloor,firstUse,tax,userValues,userEntered,userEngine,depositAccount,residence,usersResidence,accountResidence,accountExport,bankReadOrder,keepBreakdown,plan,plaidEngine,summarySafeToSpend}*"
+---
+# Finance engine, values a user enters, deposit accounts
+- A finance engine version that assumes a balance already reflects the posted transactions given with it may only run on a build that reads a connection's balances after its transactions (`readConnection`, `plaidEngineAdapter.ts`), because an older balance still counts money already spent and the engine could tell the user to move it.
+### Other API surfaces
+- **Safety floor** (migration `20261206120000_user_engine_settings.sql`): this code must not be deployed against a database without that file: every summary then answers 503, the chat's figures are all not available, and the account export fails. The order is: apply the file to the development database, push, check the preview deployment, apply it to the production database, then merge.
+- **Values a user enters, and the first use** (migration `20261231120000_user_entered_values.sql`; whether it is applied is live state): without it every account export fails and the tax-answer route answers 500 or 503, while the finance summary still answers and logs `first_use=failed`. The order is the safety floor's.
+  - **The first use** (`user_first_use`) does not mean the same moment for everyone. For a user who existed when the table was created, the migration stored the earlier of the sign-up (`users.created_at`) and the earliest connection still there, or the sign-up when they never connected a bank; for a later user, a trigger on `plaid_connections` stores the moment of the first bank connection. The application never writes the moment.
+  - A failure in that trigger never fails the connection, so its only traces are a warning in the database log and the summary's `first_use=missing` line, which names no user; the migration's header holds the query that lists the users concerned and the insert that fills them in, which can store the sign-up for a later user too.
+  - `first_used_date` is set once and nothing changes it. It is stored only from a time zone the request named, never from the UTC fallback, which can be a day off for good.
+  - `user_first_use` survives a disconnected bank, and the file's reversal keeps it: its moments cannot be worked out again once a connection is gone.
+  - A tax answer is confirmed with the choice and amount the user was shown (`confirmTaxAnswer`), never with values read again for the call: that is what keeps an answer changed elsewhere from being confirmed unseen.
+  - The tax-answer route takes and returns `tax_due` answers only; the kind and the confirmation are never read from a body.
+  - The kind of a question (`TaxQuestionKind`: `tax_due`, `tax_complete`, `confirm`) and the kind of an answer (`TaxKind`: the first two) are different sets that share two spellings; each question kind is counted by itself in `user_tax_question_days`. Never cast one type to the other.
+  - A row that breaks a check comes back whole in the error's `details`, amount and label included. The stores refuse such a value before sending it, and only an error's code may be logged.
+  - `user_tax_question_days` is paged in the export on a column that repeats (`orderColumnRepeats`): a new section whose key within one user takes several columns needs the same flag, or rows are lost at a page's end.
+- **Deposit account evaluation** (`POST /api/finance/deposit-accounts`; `depositAccounts.ts`, `depositAccountsStore.ts`): with its switch off it answers `disabled` and reads nothing. With it on, the route reads the residence state, then the connections, then the catalog: a database without `20261209130000_users_residence_state.sql` answers every call with 503, and one without `20261209120000_deposit_account_catalog.sql` answers 503 to every call from a user with a served residence state (`SUPPORTED_RESIDENCE_STATES`, `depositAccounts.ts`) and an active connection (a user with no residence state is still answered `state_missing`, one whose state is not served `state_unsupported`, and one with no active connection `no_bank`, before the catalog is read). The users file is needed whatever the switch says: the account export reads `users.residence_state` for every user, so the file is applied before that code is deployed to any environment.
+  - The catalog has no write path in the application; records are inserted by hand. The engine refuses its whole input when two records share a productId or one has none, so the table's primary key and its productId check are what keep one bad row from failing every user's evaluation.
+  - The route evaluates only when every active connection of the user was read, and reads the banks the way the finance summary does, on every call, with no limit of its own. The engine's answer is picked field by field (`pickDepositAccountsAnswer`): its input hash, its rejected and excluded lists and its data issues are never sent.
+  - `residence_state` sits on `public.users`, so a signed-in user can read their own value with the browser key; no client role can write it, and the application writes it only through `PUT /api/account/residence`, for the verified user's own row (`residence.ts`, `residenceStore.ts`).
