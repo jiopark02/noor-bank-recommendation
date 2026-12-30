@@ -327,7 +327,7 @@ export async function countPlaidConnections(
  *
  * THIS IS NOT A SCHEMA DEFINITION. It is a view of the row, derived from the
  * call sites rather than from the table: `select("*")` returns every column and
- * this names only the four that are consumed. It is deliberately NOT exported,
+ * this names only the ones that are consumed. It is deliberately NOT exported,
  * so no other module can pick it up and read it as a description of the table.
  * A full-row type copied from supabase/migrations/ is the thing to avoid here —
  * the migrations directory is not the source of truth for this table, and the
@@ -358,12 +358,14 @@ export async function countPlaidConnections(
  * the migration passes NULL. Callers compare it to "active" and that is enough.
  *
  * `created_at` is null-able for the same reason: the column has a default but no
- * NOT NULL. The bank read takes a connection's age from it.
+ * NOT NULL. The bank read takes a connection's age from it. `institution_id` is
+ * null on a row stored without one; the bank read hands it to the finance engine.
  */
 interface PlaidConnectionView {
   access_token: string;
   item_id: string;
   institution_name: string | null;
+  institution_id: string | null;
   status: string | null;
   created_at: string | null;
 }

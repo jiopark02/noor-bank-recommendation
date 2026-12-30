@@ -44,8 +44,10 @@
 //   - Logs carry status, error code (or crypto reason) and counts only: no
 //     item id, token, ciphertext, error message, amount or name.
 //   - The keys handed to the engine (connection key, duplicate key) are
-//     opaque: the duplicate key is a hash, so no name or mask reaches the
-//     engine input. Neither key is part of any response.
+//     opaque: the duplicate key is a hash, so no name reaches the engine
+//     input. Neither key is part of any response. Beside them each account
+//     carries its last digits and the stored id of its institution; that id
+//     is in no response either.
 //   - A transaction that cannot be used (isUsableTransaction) or repeats one
 //     already kept is left out of the engine input and the screens' list
 //     alike, and counted on its connection (invalidTransactions). One such
@@ -383,6 +385,11 @@ export interface StoredConnectionRow {
   access_token: string;
   item_id: string;
   institution_name: string | null;
+  /**
+   * Plaid's id of the institution, as stored. Only the engine input takes it
+   * (BankRead.institutionIds), so a caller that builds none may leave it out.
+   */
+  institution_id?: string | null;
   /**
    * When the row was stored. Its age (connectionAge) picks the age word of the
    * log line and decides whether a bank that never named an update gets the
@@ -1852,6 +1859,13 @@ export interface BankRead {
    * i-th row is keyed connectionKeyOf(i), which summaryConnections pairs by.
    */
   engineConnections: EngineConnection[];
+  /**
+   * The institution id stored on each row, the i-th for the connection keyed
+   * connectionKeyOf(i); null when the row has none or a blank one. Kept off
+   * the accounts, which are also what the screens and the chat are built from.
+   * Without the list every account is given to the engine with a null id.
+   */
+  institutionIds?: Array<string | null>;
   accounts: ReadAccount[];
   transactions: ReadTransaction[];
   streams: EngineRecurringStream[];
@@ -1926,6 +1940,9 @@ export async function readBankData(
   // "constructor" is not read as already seen.
   const keptTransactions = new Map<string, string>();
   const origin = originSuffix(opts);
+  const institutionIds = rows.map((row) =>
+    nonEmpty(row.institution_id) ? row.institution_id : null
+  );
 
   const contract = applyEngineContract(
     reads.map((r) => ({
@@ -1986,11 +2003,28 @@ export async function readBankData(
         `identical_streams_dropped=${n.identicalStreamsDropped} recurring_failed=${n.recurringFailed}` +
         origin
     );
+    // Only for a read the engine is given: the other callers do not hand over
+    // the institution id, and a line would call it blank. Counts only.
+    if (want.accounts && want.transactions) {
+      console.log(
+        `[bank-fields] idx=${i} accounts=${c.accounts.length} ` +
+          `institution_id_blank=${institutionIds[i] === null ? 1 : 0} ` +
+          `mask_blank=${c.accounts.filter((a) => !nonEmpty(a.mask)).length}${origin}`
+      );
+    }
     for (let j = 0; j < c.streams.length; j++) streams.push(c.streams[j]);
     for (let j = 0; j < c.incomeStreams.length; j++) incomeStreams.push(c.incomeStreams[j]);
   }
 
-  return { connections, engineConnections, accounts, transactions, streams, incomeStreams };
+  return {
+    connections,
+    engineConnections,
+    institutionIds,
+    accounts,
+    transactions,
+    streams,
+    incomeStreams,
+  };
 }
 
 // ---- engine input and display -------------------------------------------------
@@ -2239,11 +2273,14 @@ export interface PackageInputOptions {
 }
 
 /**
- * The read as the engine package takes it: only the fields its contract
- * names, with each account's balanceAsOf and each connection's
- * lastSuccessfulUpdate written in the zone today was taken in
- * (engineInstantWriter), plus what `opts` asks for. The read itself is not
- * changed.
+ * The read as the engine package takes it: the fields its contract names,
+ * with each account's balanceAsOf and each connection's lastSuccessfulUpdate
+ * written in the zone today was taken in (engineInstantWriter), plus what
+ * `opts` asks for. The read itself is not changed.
+ *
+ * `institutionId` and `mask` are on every account though the installed engine
+ * uses neither: it pairs copies of an account by `duplicateKey` alone. A blank
+ * one is null. `pendingMoves` is always empty, since the app moves no money.
  */
 export function toPackageInput(
   read: BankRead,
@@ -2251,6 +2288,8 @@ export function toPackageInput(
   opts: PackageInputOptions = {}
 ): CfInput {
   const instants = engineInstantWriter(dates);
+  const institutionIdOf = new Map<string, string | null>();
+  (read.institutionIds ?? []).forEach((id, i) => institutionIdOf.set(connectionKeyOf(i), id));
   const stream = (s: EngineRecurringStream) => ({
     streamId: s.streamId,
     label: s.label,
@@ -2286,6 +2325,8 @@ export function toPackageInput(
       balanceAsOf: instants.write(a.balanceAsOf),
       duplicateKey: a.duplicateKey,
       connectionKey: a.connectionKey,
+      institutionId: institutionIdOf.get(a.connectionKey) ?? null,
+      mask: nonEmpty(a.mask) ? a.mask : null,
     })),
     connections: read.engineConnections.map((c) => ({
       connectionKey: c.connectionKey,
@@ -2323,6 +2364,7 @@ export function toPackageInput(
       streams: read.streams.map(stream),
       incomeStreams: read.incomeStreams.map(stream),
     },
+    pendingMoves: [],
   };
   instants.finish();
   return input;
