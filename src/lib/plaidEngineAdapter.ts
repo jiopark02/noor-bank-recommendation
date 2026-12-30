@@ -386,8 +386,11 @@ export interface StoredConnectionRow {
   item_id: string;
   institution_name: string | null;
   /**
-   * Plaid's id of the institution, as stored. Only the engine input takes it
-   * (BankRead.institutionIds), so a caller that builds none may leave it out.
+   * Plaid's id of the institution, as stored. The engine input takes it
+   * (BankRead.institutionIds), and the [bank-fields] log line says whether it
+   * is blank, never the id itself. That line is written only for a read of
+   * both accounts and transactions, so a caller that makes no such read and
+   * builds no engine input may leave it out.
    */
   institution_id?: string | null;
   /**
@@ -2305,8 +2308,8 @@ export interface PackageInputOptions {
    * true: each transaction also carries `paymentChannel` (an
    * EnginePaymentChannel, or null when unknown). Only the deposit account
    * evaluator reads it. The engine counts every key of its input in the
-   * answer's input hash, read or not, so an input built without this option
-   * carries no such key at all and is the same as before the field existed.
+   * answer's input hash, read or not, so in an input built without this
+   * option no transaction carries the key at all, not even as null.
    */
   paymentChannel?: boolean;
 }

@@ -7,7 +7,8 @@
  * client.
  *
  * Mutations and the test each one turns red:
- *   the institution id left out of the engine's input     -> "the id of its own row"
+ *   the institution id left out of the engine's input     -> "the id of its own row",
+ *                                                            "the same bank connected twice"
  *   the ids matched to the accounts of another row        -> "the id of its own row"
  *   a blank id handed on as it is                         -> "a blank id"
  *   a blank mask handed on as it is, or a mask reshaped   -> "the last digits"
@@ -17,7 +18,8 @@
  *   an id, a digit or a name written to the log           -> "the log line"
  *   on a connection of loans and investments only:
  *     its history word handed on                          -> "no word on its history"
- *     its first date handed on, or set again later        -> "no word on its history"
+ *     its first date handed on, or set again later        -> "no word on its history",
+ *                                                            "the figures of the other bank"
  *     the unsupported recurring read left as failed       -> "is empty when Plaid"
  *     every failure of the recurring read taken as empty  -> "any other failure"
  *   one loan enough to count as such a connection         -> "with a cash account or a card"
@@ -220,8 +222,13 @@ describe("pending moves", () => {
 
 describe("the same bank connected twice", () => {
   const rows = [{ institution_id: "ins_a" }, { institution_id: "ins_a" }];
-  const matching = (input: ReturnType<typeof toPackageInput>, field: string) =>
-    input.accounts[0][field] !== null && input.accounts[0][field] === input.accounts[1][field];
+  // Both copies must carry a value: one that is null or missing fails the
+  // test, and is taken neither as agreeing nor as differing.
+  const matching = (input: ReturnType<typeof toPackageInput>, field: string) => {
+    const values = input.accounts.map((a) => a[field]);
+    expect(values, field).toEqual([expect.any(String), expect.any(String)]);
+    return values[0] === values[1];
+  };
 
   it("gives both copies the same id, digits and duplicate key, and the engine counts one", async () => {
     const got = await read([{ accounts: [account("a")] }, { accounts: [account("b")] }], rows);
@@ -460,6 +467,11 @@ describe("a connection of loans and investments only", () => {
 
     const without = holdingBack([loan("l")], { transactions: [] });
     expect(figures(await read([checkingBank(), without]))).toEqual(alone);
+
+    // With a transaction on the loan, dated well after the other bank's first.
+    const withOne = await read([checkingBank(), holdingBack([loan("l")])]);
+    expect(withOne.transactions.filter((t) => t.accountId === "l").map((t) => t.date)).toEqual(["2026-09-20"]);
+    expect(figures(withOne)).toEqual(alone);
 
     // A bank with the same answers and a cash account still holds them back.
     const held = figures(await read([checkingBank(), { ...without, accounts: [account("c")] }]));

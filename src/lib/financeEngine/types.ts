@@ -126,9 +126,12 @@ export interface EngineConnection {
   /** The transaction pages stopped before the reported total. */
   transactionsTruncated: boolean;
   /**
-   * The earliest transaction date received on this connection, as a measure
-   * of how much history the institution has sent; null when none arrived,
-   * and on a connection of loans and investments only.
+   * The earliest date among the transactions kept from this connection, as a
+   * measure of how much history the institution has sent. The bank read
+   * (readBankData) sets it once every connection has been read, so a
+   * transaction that could not be used, or repeats one already kept, does not
+   * count. null when none was kept, and on a connection of loans and
+   * investments only.
    */
   earliestTransactionDate: IsoDate | null;
   /**
