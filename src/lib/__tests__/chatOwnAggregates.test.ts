@@ -20,6 +20,7 @@
  *   a charge with an assumed or passed date taken as the next one -> "nearest recurring charge"
  *   the engine run twice, or called apart from the adapter        -> "one engine run"
  *   a date decided here instead of the caller's                   -> "the caller's date"
+ *   the institution id not selected, or not handed to the read    -> "the institution id"
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -55,6 +56,8 @@ const state = vi.hoisted(() => ({
   settingsError: null as null | { code?: string; message: string },
   /** The profile of every engine run, in order. */
   engineProfiles: [] as Array<Record<string, unknown>>,
+  /** The input of every engine run, in order. */
+  engineInputs: [] as Array<Record<string, any>>,
 }));
 
 vi.mock("@sungwon0162/cf-engine", async (importOriginal) => {
@@ -64,6 +67,7 @@ vi.mock("@sungwon0162/cf-engine", async (importOriginal) => {
     analyzeCashFlow: (input: Obj, profile: Obj) => {
       state.engineRuns += 1;
       state.engineProfiles.push(profile);
+      state.engineInputs.push(input);
       if (state.engineRefuses !== null) throw new real.EngineInputError(state.engineRefuses);
       if (state.engineAnswer !== undefined) return state.engineAnswer;
       return real.analyzeCashFlow(input as never, profile as never);
@@ -335,6 +339,7 @@ beforeEach(() => {
   state.settingsRows = [];
   state.settingsError = null;
   state.engineProfiles = [];
+  state.engineInputs = [];
   lines = [];
   for (const method of ["log", "info", "warn", "error", "debug"] as const) {
     vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
@@ -475,6 +480,30 @@ describe("one engine run", () => {
     expect(result.state.recurring.value?.next).toEqual({ date: "2026-12-09", cents: 1599 });
     expect(result.readMs).toBeGreaterThanOrEqual(0);
     expect(result.engineMs).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("the institution id", () => {
+  it("stored on a row reaches the engine with that row's accounts, and nothing else", async () => {
+    state.rows = [
+      row(USER, "a1", { institution_id: "ins_first" }),
+      row(USER, "a2", { institution_id: null }),
+      row(USER, "a3", { institution_id: "ins_third" }),
+    ];
+    state.banks = { a1: fullBank("chk-a1"), a2: fullBank("chk-a2"), a3: fullBank("chk-a3") };
+    const result = await getOwnAggregatesForChat(USER, { now: NOW, userToday: UTC_TODAY });
+    expect(result.outcome).toBe("ok");
+    expect(state.engineInputs).toHaveLength(1);
+    expect(
+      state.engineInputs[0].accounts.map((a: Obj) => [a.accountId, a.institutionId, a.mask])
+    ).toEqual([
+      ["chk-a1", "ins_first", "1111"],
+      ["chk-a2", null, "1111"],
+      ["chk-a3", "ins_third", "1111"],
+    ]);
+    // Not in what the prompt is built from, nor in the log.
+    expect(JSON.stringify(result)).not.toContain("ins_");
+    expect(lines.join("\n")).not.toContain("ins_");
   });
 });
 

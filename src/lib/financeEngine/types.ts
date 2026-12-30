@@ -117,7 +117,8 @@ export interface EngineConnection {
   /**
    * The recurring-charges read, apart from the state:
    *   ok     - outflow streams came back
-   *   empty  - the call answered with no outflow streams
+   *   empty  - the call answered with no outflow streams, or Plaid does not
+   *            support it for a connection of loans and investments only
    *   failed - the call failed
    *   null   - not attempted, because the connection was not read
    */
@@ -125,13 +126,18 @@ export interface EngineConnection {
   /** The transaction pages stopped before the reported total. */
   transactionsTruncated: boolean;
   /**
-   * The earliest transaction date received on this connection, as a measure
-   * of how much history the institution has sent; null when none arrived.
+   * The earliest date among the transactions kept from this connection, as a
+   * measure of how much history the institution has sent. The bank read
+   * (readBankData) sets it once every connection has been read, so a
+   * transaction that could not be used, or repeats one already kept, does not
+   * count. null when none was kept, and on a connection of loans and
+   * investments only.
    */
   earliestTransactionDate: IsoDate | null;
   /**
    * Whether the institution has sent all of its past transactions: false
-   * while it is still sending them. Missing or null when not known.
+   * while it is still sending them. Missing or null when not known, and
+   * missing on a connection of loans and investments only.
    */
   historicalUpdateComplete?: boolean | null;
   /**

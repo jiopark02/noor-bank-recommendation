@@ -43,6 +43,7 @@ import type { NextRequest } from "next/server";
  *   - the next step, or its amount, written to the log              -> "is not written to the log"
  *   - the next step read from a candidate's place in the list,
  *     not from the picked id                                        -> "the candidate the picked id names"
+ *   - a bank's institution id put into the response                 -> "a bank's institution id …"
  */
 
 const PLAINTEXT = "access-sandbox-PLAINTEXT-TOKEN-7f3a";
@@ -457,6 +458,42 @@ describe("POST /api/finance/summary — response", () => {
     expect(res.json.summary.cashFlow).toEqual({ period: { completeness: "complete" } });
     // An empty stream list is unknown, not $0.
     expect(res.json.summary.recurring.totalMonthlyCents).toBeNull();
+  });
+
+  it("a bank's institution id is given to the engine, and is in neither the engine's answer nor the body", async () => {
+    const real = await vi.importActual<typeof import("@sungwon0162/cf-engine")>(
+      "@sungwon0162/cf-engine"
+    );
+    state.connections = [
+      conn(1, { institution_id: "ins_SENTINEL_1" }),
+      conn(2, { institution_id: "ins_SENTINEL_2" }),
+    ];
+    const cases: Array<[Record<string, string>, string[]]> = [
+      [{}, ["ins_SENTINEL_1", "ins_SENTINEL_2"]],
+      // A bank that was not read has no account to carry its id.
+      [{ "item-2": "ITEM_LOGIN_REQUIRED" }, ["ins_SENTINEL_1"]],
+    ];
+    for (const [failItems, given] of cases) {
+      state.failItems = failItems;
+      state.engineInputs = [];
+      state.engineProfiles = [];
+      const res = await post({ includeTransactions: true });
+      expect(res.status).toBe(200);
+      expect(res.json.summary).not.toBeNull();
+      expect(res.json.insights).not.toBeNull();
+      expect(res.json.connections).toHaveLength(2);
+      expect(res.json.transactions).toHaveLength(2 * given.length);
+      expect(
+        state.engineInputs[0].accounts.map((a: { institutionId: unknown }) => a.institutionId)
+      ).toEqual(given);
+      // The whole answer of the installed engine to the input it was given.
+      const answer = JSON.stringify(
+        real.analyzeCashFlow(state.engineInputs[0] as never, state.engineProfiles[0] as never)
+      );
+      for (const text of [answer, res.text]) {
+        expect(text).not.toMatch(/ins_SENTINEL|institution_?id/i);
+      }
+    }
   });
 
   // Red if: the app's decision for an all-empty recurring read is dropped
