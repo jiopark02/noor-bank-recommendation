@@ -149,7 +149,35 @@ describe("plaid_connections queries", () => {
     );
     expect(
       dynamic.map((f) => path.relative(SRC, f).split(path.sep).join("/")).sort()
-    ).toEqual(["lib/accountExport.ts"]);
+    ).toEqual([
+      // Every export section; its read of this table is checked above.
+      "lib/accountExport.ts",
+      // readUserRows, whose table can only be one of three others; checked below.
+      "lib/userValuesDb.ts",
+    ]);
+
+    const db = readFileSync(path.join(SRC, "lib/userValuesDb.ts"), "utf8")
+      .replace(/\r\n/g, "\n")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+    // The whole union: a fourth name, or a wider type such as string, fails.
+    const union = /\btype UserValuesTable\s*=([^;]*);/.exec(db);
+    expect(union).not.toBeNull();
+    const names = union![1]
+      .split("|")
+      .map((name) => name.trim())
+      .filter((name) => name !== "");
+    expect(names).toEqual([
+      '"user_tax_answers"',
+      '"user_tax_question_days"',
+      '"user_planned_expenses"',
+    ]);
+    expect(names).not.toContain(`"${TABLE}"`);
+    expect(db).toMatch(/function readUserRows<T>\([^)]*\n  table: UserValuesTable,\n/);
+    // The file's one query, with the filter on the id the caller passes.
+    expect(db.match(/\.from\([^;]*;/g)).toEqual([
+      '.from(table).select(columns).eq("user_id", userId)) as QueryAnswer;',
+    ]);
   });
 
   it("connection rows reached through a database function: each call site, with the id it passes", () => {

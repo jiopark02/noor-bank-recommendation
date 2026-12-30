@@ -44,6 +44,16 @@ export async function rpcWord<W extends string>(
 }
 
 /**
+ * The only tables readUserRows reads. A closed list, not a string, so that no
+ * caller can pass a table whose reads are recorded one by one elsewhere
+ * (plaidConnectionReaders.test.ts).
+ */
+export type UserValuesTable =
+  | "user_tax_answers"
+  | "user_tax_question_days"
+  | "user_planned_expenses";
+
+/**
  * The rows of one user, filtered on user_id by the id given, which a caller
  * takes from the verified token. `parse` turns a row into a value, or null
  * for a row that is not of the expected form; one such row fails the read,
@@ -51,7 +61,7 @@ export async function rpcWord<W extends string>(
  */
 export async function readUserRows<T>(
   client: Pick<SupabaseClient, "from">,
-  table: string,
+  table: UserValuesTable,
   columns: string,
   userId: string,
   parse: (row: Record<string, unknown>) => T | null
