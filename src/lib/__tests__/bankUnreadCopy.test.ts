@@ -22,7 +22,10 @@
  *                                                 -> "the sentences", one needs a sign-in
  *   a bank with a cause also named among the others -> "the sentences", plan
  *   the cause required, or an unknown one refused -> "a body without a cause"
- *   a given-up bank handed to the engine as ok    -> "no amount and no move"
+ *   a given-up bank's state alone handed to the engine as ok
+ *                                                 -> "the engine is told the status only"
+ *   the same, with an update time and recurringRead "ok" as well
+ *                                                 -> that one, and "no amount and no move"
  *   a button drawn for the new kinds              -> "nothing to press"
  *   the dashboard page not drawing the notes      -> "the dashboard page"
  */

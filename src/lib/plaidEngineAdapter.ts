@@ -384,8 +384,12 @@ export interface StoredConnectionRow {
   item_id: string;
   institution_name: string | null;
   /**
-   * When the row was stored, for the age word of the log line only; never
-   * logged or sent itself. Left out, the age is unknown.
+   * When the row was stored. Its age (connectionAge) picks the age word of the
+   * log line and decides whether a bank that never named an update gets the
+   * cause `update_unknown`, which the finance summary sends and the screens
+   * put into words. The bank read never logs the value itself or puts it in
+   * its result. Left out, the age is unknown, so such a bank is `syncing` with
+   * no cause however long ago it was connected.
    */
   created_at?: string | null;
 }
