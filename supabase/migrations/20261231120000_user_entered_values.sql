@@ -1,37 +1,68 @@
--- Migration: the day a user first used the service, and two kinds of values
--- users enter themselves
+-- Migration: the day a user first used the service, two kinds of values users
+-- enter themselves, and the days a user was asked about a tax deadline
 -- Date: 2026-12-31
 --
--- Purpose: three tables, one row or a short list per user.
+-- Purpose: four tables, one row or a short list per user.
 --
 --   user_first_use         when the user first connected a bank. A trigger on
 --                          plaid_connections writes the moment. The calendar
 --                          date in the user's own time zone is filled in
 --                          later, once, by the application, because the
 --                          database does not know the time zone.
---   user_tax_answers       the user's answer about one tax deadline: an
+--   user_tax_answers       the user's answers about one tax deadline, one row
+--                          per user, deadline and kind. Kind tax_due: an
 --                          amount, nothing to pay, a refund, already paid, or
---                          not sure. One row per user and deadline; a row
---                          means the user answered, "not sure" included.
+--                          not sure. Kind tax_complete: an amount, or
+--                          complete. A row means the user answered, "not
+--                          sure" included. confirmed_at is when the user
+--                          confirmed the answer as it stands; it is null until
+--                          then, and again once the answer changes.
+--   user_tax_question_days the days the user was asked about one tax
+--                          deadline, one row per user, deadline and day. Kept
+--                          apart from the answers, so that a user who was
+--                          asked and did not answer is on record too. The day
+--                          is the user's own calendar date, decided by the
+--                          server. Rows are added, never changed.
 --   user_planned_expenses  large expenses the user expects: a label, an
---                          amount and a date. Rows are added and deleted,
---                          never changed.
+--                          amount, a date and whether it is the April tax.
+--                          Rows are added, changed in those four columns, and
+--                          deleted; created_at stays the moment of adding.
 --
 -- Functions, each called by the server only:
 --   user_first_use_fix_date      writes the date where it is still empty.
 --                                'fixed', 'already_fixed' (nothing written),
 --                                or 'missing' (the user has no row).
 --   user_tax_answer_save         stores the answer, replacing an earlier one
---                                for the same deadline. 'saved'.
+--                                of the same deadline and kind. 'saved' (the
+--                                moment is new and any confirmation is gone),
+--                                or 'unchanged' when the choice and the amount
+--                                are the stored ones: nothing is written, so a
+--                                repeated request does not undo a
+--                                confirmation. "Not sure" is the exception: it
+--                                is 'saved' again each time.
+--   user_tax_answer_confirm      records that the user confirmed the answer
+--                                passed in. 'confirmed'; 'already_confirmed'
+--                                (the earlier moment is kept); 'changed' (the
+--                                stored choice or amount is another one);
+--                                'missing' (no such answer). Only 'confirmed'
+--                                writes.
+--   user_tax_question_day_add    'added', or 'already_added' when that user,
+--                                deadline and day are on record; then nothing
+--                                is written.
 --   user_planned_expense_add     'added'; 'already_added' (the same id with
 --                                the same values, so a repeated request leaves
 --                                one row); 'id_conflict' (the same id with
---                                other values); 'limit_reached' (the user
---                                already has 50 rows). Only 'added' writes.
+--                                other values, also when the row was changed
+--                                after it was added); 'limit_reached' (the
+--                                user already has 50 rows). Only 'added'
+--                                writes.
+--   user_planned_expense_update  writes the label, the amount, the date and the
+--                                April tax mark. 'updated' or 'not_found'. The
+--                                id of another user's row is 'not_found' too.
 --   user_planned_expense_delete  'deleted' or 'not_found'. The id of another
 --                                user's row is 'not_found' too.
 -- A null argument is refused with SQLSTATE 22023, except the amount of a tax
--- answer, which is null unless the answer is an amount. A value the table's
+-- answer, which is null unless the choice is 'amount'. A value the table's
 -- checks do not admit is refused with 23514.
 --
 -- Amounts are integer cents, from 1 to 1000000000.
@@ -75,10 +106,12 @@
 -- Access: service role only. RLS is on with no policies. Every privilege on
 -- the tables and EXECUTE on the functions is revoked from PUBLIC, anon and
 -- authenticated. service_role is granted what the functions and the
--- application's reads use: SELECT and INSERT on all three tables, UPDATE on
--- user_first_use.first_used_date only, UPDATE on user_tax_answers, DELETE on
--- user_planned_expenses, and EXECUTE on the four functions above. No role is
--- granted EXECUTE on the trigger function; firing a trigger does not need it.
+-- application's reads use: SELECT and INSERT on all four tables, UPDATE on
+-- user_first_use.first_used_date only, UPDATE on user_tax_answers, UPDATE on
+-- label, amount_cents, expense_date and is_april_tax of user_planned_expenses
+-- only, DELETE on user_planned_expenses, and EXECUTE on the seven functions
+-- above. No role is granted EXECUTE on the trigger function; firing a trigger
+-- does not need it.
 -- All functions are SECURITY INVOKER with an empty search_path.
 --
 -- Deletion: user_id cascades from public.users. Disconnecting a bank deletes
@@ -99,14 +132,15 @@
 -- functions and the trigger are set again. A table of one of these names that
 -- existed before is kept as it was, so the closing DO block compares columns,
 -- defaults and constraints with what this file creates and refuses any other
--- shape.
+-- shape; nothing here converts one.
 --
 -- Order: apply this file to a database before deploying code that reads the
 -- tables or calls the functions against it. Whether it is applied is live
 -- state.
 --
 -- To reverse it, after the application code that uses these objects is
--- reverted and deployed. This deletes every tax answer and planned expense.
+-- reverted and deployed. This deletes every tax answer, every day a user was
+-- asked, and every planned expense.
 -- It keeps user_first_use on purpose: its moments cannot be worked out again
 -- once a connection is gone.
 --   begin;
@@ -114,10 +148,14 @@
 --   drop trigger if exists trg_plaid_connections_first_use on public.plaid_connections;
 --   drop function if exists public.user_first_use_on_connection();
 --   drop function if exists public.user_first_use_fix_date(uuid, date);
---   drop function if exists public.user_tax_answer_save(uuid, date, text, bigint);
+--   drop function if exists public.user_tax_answer_save(uuid, date, text, text, bigint);
+--   drop function if exists public.user_tax_answer_confirm(uuid, date, text, text, bigint);
+--   drop function if exists public.user_tax_question_day_add(uuid, date, date);
 --   drop function if exists public.user_planned_expense_add(uuid, uuid, text, bigint, date, boolean);
+--   drop function if exists public.user_planned_expense_update(uuid, uuid, text, bigint, date, boolean);
 --   drop function if exists public.user_planned_expense_delete(uuid, uuid);
 --   drop table if exists public.user_planned_expenses;
+--   drop table if exists public.user_tax_question_days;
 --   drop table if exists public.user_tax_answers;
 --   commit;
 -- Applying this file again after that finds user_first_use and does not fill
@@ -188,9 +226,11 @@ create table if not exists public.user_tax_answers (
   id            uuid primary key default gen_random_uuid(),
   user_id       uuid not null references public.users(id) on delete cascade,
   due_date      date not null,
+  kind          text not null default 'tax_due',
   choice        text not null,
   amount_cents  bigint,
   answered_at   timestamptz not null default now(),
+  confirmed_at  timestamptz,
   constraint user_tax_answers_amount_rule
     check (
       (choice = 'amount' and amount_cents is not null
@@ -198,8 +238,22 @@ create table if not exists public.user_tax_answers (
       or (choice <> 'amount' and amount_cents is null)
     ),
   constraint user_tax_answers_choice_known
-    check (choice in ('amount', 'none', 'refund', 'paid', 'unsure')),
-  constraint user_tax_answers_user_due_key unique (user_id, due_date)
+    check (
+      (kind = 'tax_due' and choice in ('amount', 'none', 'refund', 'paid', 'unsure'))
+      or (kind = 'tax_complete' and choice in ('amount', 'complete'))
+    ),
+  constraint user_tax_answers_confirmed_not_before_answer
+    check (confirmed_at >= answered_at),
+  constraint user_tax_answers_kind_known
+    check (kind in ('tax_due', 'tax_complete')),
+  constraint user_tax_answers_user_due_kind_key unique (user_id, due_date, kind)
+);
+
+create table if not exists public.user_tax_question_days (
+  user_id   uuid not null references public.users(id) on delete cascade,
+  due_date  date not null,
+  asked_on  date not null,
+  constraint user_tax_question_days_pkey primary key (user_id, due_date, asked_on)
 );
 
 create table if not exists public.user_planned_expenses (
@@ -222,15 +276,20 @@ create table if not exists public.user_planned_expenses (
 -- table privilege at creation; the grants below are then all it holds.
 revoke all on table public.user_first_use from public, anon, authenticated, service_role;
 revoke all on table public.user_tax_answers from public, anon, authenticated, service_role;
+revoke all on table public.user_tax_question_days from public, anon, authenticated, service_role;
 revoke all on table public.user_planned_expenses from public, anon, authenticated, service_role;
 
 grant select, insert on table public.user_first_use to service_role;
 grant update (first_used_date) on table public.user_first_use to service_role;
 grant select, insert, update on table public.user_tax_answers to service_role;
+grant select, insert on table public.user_tax_question_days to service_role;
 grant select, insert, delete on table public.user_planned_expenses to service_role;
+grant update (label, amount_cents, expense_date, is_april_tax)
+  on table public.user_planned_expenses to service_role;
 
 alter table public.user_first_use enable row level security;
 alter table public.user_tax_answers enable row level security;
+alter table public.user_tax_question_days enable row level security;
 alter table public.user_planned_expenses enable row level security;
 
 create or replace function public.user_first_use_on_connection()
@@ -326,6 +385,7 @@ grant execute on function public.user_first_use_fix_date(uuid, date)
 create or replace function public.user_tax_answer_save(
   p_user_id uuid,
   p_due_date date,
+  p_kind text,
   p_choice text,
   p_amount_cents bigint
 )
@@ -336,28 +396,127 @@ security invoker
 set search_path = ''
 as $$
 begin
-  if p_user_id is null or p_due_date is null or p_choice is null then
+  if p_user_id is null or p_due_date is null or p_kind is null
+     or p_choice is null then
     raise exception 'user_tax_answer_save: invalid arguments'
       using errcode = '22023';
   end if;
 
-  -- One statement: the answer, its amount and its moment change together.
+  -- One statement: the answer, its amount and its moments change together, or
+  -- none of them does.
   insert into public.user_tax_answers as t
-    (user_id, due_date, choice, amount_cents, answered_at)
+    (user_id, due_date, kind, choice, amount_cents, answered_at)
   values
-    (p_user_id, p_due_date, p_choice, p_amount_cents, pg_catalog.now())
-  on conflict (user_id, due_date) do update
+    (p_user_id, p_due_date, p_kind, p_choice, p_amount_cents, pg_catalog.now())
+  on conflict (user_id, due_date, kind) do update
      set choice = excluded.choice,
          amount_cents = excluded.amount_cents,
-         answered_at = excluded.answered_at;
-
-  return 'saved';
+         answered_at = excluded.answered_at,
+         confirmed_at = null
+   where t.choice <> excluded.choice
+      or t.amount_cents is distinct from excluded.amount_cents
+      or excluded.choice = 'unsure';
+  if found then
+    return 'saved';
+  end if;
+  return 'unchanged';
 end
 $$;
 
-revoke all on function public.user_tax_answer_save(uuid, date, text, bigint)
+revoke all on function public.user_tax_answer_save(uuid, date, text, text, bigint)
   from public, anon, authenticated;
-grant execute on function public.user_tax_answer_save(uuid, date, text, bigint)
+grant execute on function public.user_tax_answer_save(uuid, date, text, text, bigint)
+  to service_role;
+
+create or replace function public.user_tax_answer_confirm(
+  p_user_id uuid,
+  p_due_date date,
+  p_kind text,
+  p_choice text,
+  p_amount_cents bigint
+)
+returns text
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $$
+declare
+  v_same boolean;
+  v_confirmed_at timestamptz;
+begin
+  if p_user_id is null or p_due_date is null or p_kind is null
+     or p_choice is null then
+    raise exception 'user_tax_answer_confirm: invalid arguments'
+      using errcode = '22023';
+  end if;
+
+  -- The row stays locked to the end, so the answer compared here is the one
+  -- confirmed below.
+  select t.choice = p_choice and t.amount_cents is not distinct from p_amount_cents,
+         t.confirmed_at
+    into v_same, v_confirmed_at
+    from public.user_tax_answers t
+   where t.user_id = p_user_id
+     and t.due_date = p_due_date
+     and t.kind = p_kind
+     for update;
+  if not found then
+    return 'missing';
+  end if;
+  if not v_same then
+    return 'changed';
+  end if;
+  if v_confirmed_at is not null then
+    return 'already_confirmed';
+  end if;
+
+  -- now() is the start of this call's transaction, which can be earlier than
+  -- the answer when an answer saved meanwhile was waited for above.
+  update public.user_tax_answers t
+     set confirmed_at = greatest(pg_catalog.now(), t.answered_at)
+   where t.user_id = p_user_id
+     and t.due_date = p_due_date
+     and t.kind = p_kind;
+  return 'confirmed';
+end
+$$;
+
+revoke all on function public.user_tax_answer_confirm(uuid, date, text, text, bigint)
+  from public, anon, authenticated;
+grant execute on function public.user_tax_answer_confirm(uuid, date, text, text, bigint)
+  to service_role;
+
+create or replace function public.user_tax_question_day_add(
+  p_user_id uuid,
+  p_due_date date,
+  p_asked_on date
+)
+returns text
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $$
+begin
+  if p_user_id is null or p_due_date is null or p_asked_on is null then
+    raise exception 'user_tax_question_day_add: invalid arguments'
+      using errcode = '22023';
+  end if;
+
+  insert into public.user_tax_question_days (user_id, due_date, asked_on)
+  values (p_user_id, p_due_date, p_asked_on)
+  on conflict (user_id, due_date, asked_on) do nothing;
+  if found then
+    return 'added';
+  end if;
+  return 'already_added';
+end
+$$;
+
+revoke all on function public.user_tax_question_day_add(uuid, date, date)
+  from public, anon, authenticated;
+grant execute on function public.user_tax_question_day_add(uuid, date, date)
   to service_role;
 
 create or replace function public.user_planned_expense_add(
@@ -425,6 +584,47 @@ $$;
 revoke all on function public.user_planned_expense_add(uuid, uuid, text, bigint, date, boolean)
   from public, anon, authenticated;
 grant execute on function public.user_planned_expense_add(uuid, uuid, text, bigint, date, boolean)
+  to service_role;
+
+create or replace function public.user_planned_expense_update(
+  p_user_id uuid,
+  p_id uuid,
+  p_label text,
+  p_amount_cents bigint,
+  p_expense_date date,
+  p_is_april_tax boolean
+)
+returns text
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $$
+begin
+  if p_user_id is null or p_id is null or p_label is null
+     or p_amount_cents is null or p_expense_date is null
+     or p_is_april_tax is null then
+    raise exception 'user_planned_expense_update: invalid arguments'
+      using errcode = '22023';
+  end if;
+
+  update public.user_planned_expenses e
+     set label = p_label,
+         amount_cents = p_amount_cents,
+         expense_date = p_expense_date,
+         is_april_tax = p_is_april_tax
+   where e.user_id = p_user_id
+     and e.id = p_id;
+  if found then
+    return 'updated';
+  end if;
+  return 'not_found';
+end
+$$;
+
+revoke all on function public.user_planned_expense_update(uuid, uuid, text, bigint, date, boolean)
+  from public, anon, authenticated;
+grant execute on function public.user_planned_expense_update(uuid, uuid, text, bigint, date, boolean)
   to service_role;
 
 create or replace function public.user_planned_expense_delete(
@@ -495,20 +695,32 @@ begin
         (
           'public.user_tax_answers',
           array['SELECT', 'INSERT', 'UPDATE'],
-          array['id', 'user_id', 'due_date', 'choice', 'amount_cents', 'answered_at'],
-          'id uuid not null default gen_random_uuid(), user_id uuid not null, due_date date not null, choice text not null, amount_cents bigint, answered_at timestamp with time zone not null default now()',
+          array['id', 'user_id', 'due_date', 'kind', 'choice', 'amount_cents', 'answered_at', 'confirmed_at'],
+          'id uuid not null default gen_random_uuid(), user_id uuid not null, due_date date not null, kind text not null default ''tax_due''::text, choice text not null, amount_cents bigint, answered_at timestamp with time zone not null default now(), confirmed_at timestamp with time zone',
           array[
             'user_tax_answers_amount_rule CHECK ((((choice = ''amount''::text) AND (amount_cents IS NOT NULL) AND (amount_cents >= 1) AND (amount_cents <= 1000000000)) OR ((choice <> ''amount''::text) AND (amount_cents IS NULL))))',
-            'user_tax_answers_choice_known CHECK ((choice = ANY (ARRAY[''amount''::text, ''none''::text, ''refund''::text, ''paid''::text, ''unsure''::text])))',
+            'user_tax_answers_choice_known CHECK ((((kind = ''tax_due''::text) AND (choice = ANY (ARRAY[''amount''::text, ''none''::text, ''refund''::text, ''paid''::text, ''unsure''::text]))) OR ((kind = ''tax_complete''::text) AND (choice = ANY (ARRAY[''amount''::text, ''complete''::text])))))',
+            'user_tax_answers_confirmed_not_before_answer CHECK ((confirmed_at >= answered_at))',
+            'user_tax_answers_kind_known CHECK ((kind = ANY (ARRAY[''tax_due''::text, ''tax_complete''::text])))',
             'user_tax_answers_pkey PRIMARY KEY (id)',
-            'user_tax_answers_user_due_key UNIQUE (user_id, due_date)',
+            'user_tax_answers_user_due_kind_key UNIQUE (user_id, due_date, kind)',
             'user_tax_answers_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE'
+          ]
+        ),
+        (
+          'public.user_tax_question_days',
+          array['SELECT', 'INSERT'],
+          array[]::text[],
+          'user_id uuid not null, due_date date not null, asked_on date not null',
+          array[
+            'user_tax_question_days_pkey PRIMARY KEY (user_id, due_date, asked_on)',
+            'user_tax_question_days_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE'
           ]
         ),
         (
           'public.user_planned_expenses',
           array['SELECT', 'INSERT', 'DELETE'],
-          array[]::text[],
+          array['label', 'amount_cents', 'expense_date', 'is_april_tax'],
           'user_id uuid not null, id uuid not null, label text not null, amount_cents bigint not null, expense_date date not null, is_april_tax boolean not null default false, created_at timestamp with time zone not null default now()',
           array[
             'user_planned_expenses_amount_range CHECK (((amount_cents >= 1) AND (amount_cents <= 1000000000)))',
@@ -631,11 +843,20 @@ begin
         ('public.user_first_use_fix_date(uuid, date)',
          array['search_path=""'],
          array['OWNER EXECUTE', 'service_role EXECUTE']),
-        ('public.user_tax_answer_save(uuid, date, text, bigint)',
+        ('public.user_tax_answer_save(uuid, date, text, text, bigint)',
+         array['search_path=""'],
+         array['OWNER EXECUTE', 'service_role EXECUTE']),
+        ('public.user_tax_answer_confirm(uuid, date, text, text, bigint)',
+         array['search_path=""'],
+         array['OWNER EXECUTE', 'service_role EXECUTE']),
+        ('public.user_tax_question_day_add(uuid, date, date)',
          array['search_path=""'],
          array['OWNER EXECUTE', 'service_role EXECUTE']),
         ('public.user_planned_expense_add(uuid, uuid, text, bigint, date, boolean)',
          array['lock_timeout=2s', 'search_path=""'],
+         array['OWNER EXECUTE', 'service_role EXECUTE']),
+        ('public.user_planned_expense_update(uuid, uuid, text, bigint, date, boolean)',
+         array['search_path=""'],
          array['OWNER EXECUTE', 'service_role EXECUTE']),
         ('public.user_planned_expense_delete(uuid, uuid)',
          array['search_path=""'],
