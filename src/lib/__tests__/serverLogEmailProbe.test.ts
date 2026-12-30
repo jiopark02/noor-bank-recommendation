@@ -519,6 +519,12 @@ describe("(d) the Resend client is constructed in exactly one place, inside a tr
 const FORBIDDEN =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
 
+// Read from the folder, so a new rule file is checked without an entry here.
+const RULES_DIR = "../../../.claude/rules";
+const RULE_FILES = (readdirSync(absolute(RULES_DIR), { recursive: true }) as string[])
+  .map((entry) => `${RULES_DIR}/${entry.split(path.sep).join("/")}`)
+  .filter((file) => file.endsWith(".md"));
+
 const TOUCHED_FILES = [
   "../logSafeError.ts",
   "./logSafeError.test.ts",
@@ -530,15 +536,7 @@ const TOUCHED_FILES = [
   FILES.waitlist,
   FILES.syncProfile,
   "../../../CLAUDE.md",
-  "../../../.claude/rules/account.md",
-  "../../../.claude/rules/auth-session.md",
-  "../../../.claude/rules/chat-memory.md",
-  "../../../.claude/rules/finance.md",
-  "../../../.claude/rules/households.md",
-  "../../../.claude/rules/legal-acceptance.md",
-  "../../../.claude/rules/plaid-connections.md",
-  "../../../.claude/rules/shared-bank-data.md",
-  "../../../.claude/rules/signup.md",
+  ...RULE_FILES,
   "../plaidTokenCrypto.ts",
   "./plaidTokenCrypto.test.ts",
   "../../app/api/account/delete/route.ts",
@@ -571,6 +569,10 @@ const TOUCHED_FILES = [
 ];
 
 describe("(e) touched files contain no literal control, bidi or zero-width character", () => {
+  it("finds rule files to check", () => {
+    expect(RULE_FILES.length).toBeGreaterThan(0);
+  });
+
   it.each(TOUCHED_FILES)("%s", (file) => {
     // A missing file fails rather than passing unchecked: a rename or a move
     // must update this list, or the check would silently stop covering it.

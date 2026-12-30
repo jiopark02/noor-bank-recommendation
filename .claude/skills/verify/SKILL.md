@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Check changed files on this machine by running the tests that load, read or scan them, then the type check and lint, and report what ran and what stays unchecked. Use after changing code, tests, migrations, configuration or rule files, before a commit, and whenever the related tests of a file are needed.
+description: Check changed files on this machine by running the tests that load, read, run or scan them, then the type check and lint, and report what ran and what stays unchecked. Use after changing code, tests, migrations, configuration or rule files, before a commit, and whenever the related tests of a file are needed.
 argument-hint: "[changed files] [result-folder]"
 ---
 
@@ -15,7 +15,7 @@ This machine never runs the whole suite; CI does, and CI's result is the verdict
 
 ## Steps
 
-1. See the choice: `node .claude/skills/verify/run-tests.mjs --list <files>`. Each line gives the reason (`changed`, `imports`, `reads`, `scans`) and the test. The rules are in the script's header; do not add or drop a test by hand without saying so in the report.
+1. See the choice: `node .claude/skills/verify/run-tests.mjs --list <files>`. Each line gives the reason (`changed`, `imports`, `reads`, `runs`, `scans`) and the test. The rules are in the script's header; do not add or drop a test by hand without saying so in the report.
 2. Run it: `node .claude/skills/verify/run-tests.mjs <files> > <out>/<unit>-tests.txt 2>&1 && echo exit=0 >> <out>/<unit>-tests.txt || echo exit=1 >> <out>/<unit>-tests.txt`. A long run goes in the background with the same command.
 3. `node_modules/.bin/tsc --noEmit > <out>/<unit>-tsc.txt 2>&1 && echo exit=0 >> <out>/<unit>-tsc.txt || echo exit=1 >> <out>/<unit>-tsc.txt`
 4. `node_modules/.bin/next lint > <out>/<unit>-lint.txt 2>&1 && echo exit=0 >> <out>/<unit>-lint.txt || echo exit=1 >> <out>/<unit>-lint.txt`
@@ -29,6 +29,9 @@ A failure is reported with its message as printed. Do not change a test to make 
 - **Not checked**, always, even when everything passed:
   - the tests that were not picked: how many, left to CI;
   - what the tests skipped, when vitest reports any;
+  - the changed files `tsc` does not see, by name: tests, `scripts/`, and anything but `.ts` and `.tsx` (`include` and `exclude` of `tsconfig.json`). Its `exit=0` says nothing about them;
+  - the changed files lint does not see, by name: `next lint` without a folder reads only `src` here, so not `.claude/`, `scripts/` or the configuration files at the root;
+  - time limits: tests run here with a longer limit than CI's, so one that passes here can still time out in CI;
   - the build, and behavior on a deployment;
   - the live database, when the change touches a migration or a query;
   - anything the script printed as able to change any test;

@@ -3,7 +3,7 @@ paths:
   - "src/app/api/account/**"
   - "src/app/settings/page.tsx"
   - "src/lib/account*.ts"
-  - "supabase/migrations/*account_reauth*.sql"
+  - "supabase/migrations/**"
   - "src/lib/__tests__/{account,signOutOthers,householdInvitesExport}*"
 ---
 # Account deletion, export and reauthentication

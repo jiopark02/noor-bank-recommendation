@@ -2,14 +2,16 @@
 paths:
   - "package.json"
   - "src/app/api/finance/**"
+  - "src/app/api/tax*/**"
   - "src/app/api/account/residence/**"
+  - "src/app/api/plaid/**"
   - "src/app/{dashboard,money,plan}/**"
   - "src/app/settings/ResidenceStateField.tsx"
   - "src/hooks/usePlanSummary.ts"
   - "src/lib/financeEngine/**"
-  - "src/lib/{engineSettings,safetyFloor,firstUse,tax,plannedExpenses,depositAccounts,residence}*.ts"
-  - "src/lib/{userValuesDb,userAmount,plaidEngineAdapter,bankSummaryView,planView,accountExport}.ts"
-  - "supabase/migrations/*{user_engine_settings,user_entered_values,deposit_account,residence_state}*.sql"
+  - "src/lib/{engineSettings,safetyFloor,firstUse,tax,plannedExpenses,depositAccounts,residence,userValues}*.ts"
+  - "src/lib/{userAmount,plaidEngineAdapter,plaidChatState,plaidExchange,plaidApiUtils,bankSummaryView,planView,accountExport}.ts"
+  - "supabase/migrations/**"
   - "src/lib/__tests__/{finance,engine,cfEngine,safetyFloor,firstUse,tax,userValues,userEntered,userEngine,depositAccount,residence,usersResidence,accountResidence,accountExport,bankReadOrder,keepBreakdown,plan,plaidEngine,summarySafeToSpend}*"
 ---
 # Finance engine, values a user enters, deposit accounts

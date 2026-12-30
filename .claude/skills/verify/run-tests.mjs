@@ -7,13 +7,16 @@
 //   changed   is one of the files;
 //   imports   loads one of them, directly or through other modules;
 //   reads     reads files as text and names one of them;
-//   scans     lists a folder and reads what it finds. Every such test is
-//             picked every time: which files it covers is not in its text.
+//   runs      starts a subprocess and names one of them, or its folder;
+//   scans     lists a folder and reads what it finds, or searches with
+//             git grep. Every such test is picked every time: which files it
+//             covers is not in its text.
 // The scanning tests are found by what they call, here and in the helpers they
 // import from their own folder, so a new one needs no entry anywhere.
 //
-// Not seen: a file name built at run time in a test that does not scan, and an
-// import whose path is not a plain string. CI runs every test.
+// Not seen: a file name built at run time in a test that does not scan, an
+// import whose path is not a plain string, and a file that only the subprocess
+// itself loads. CI runs every test.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -66,7 +69,14 @@ function reach(start, keep = () => true) {
   return seen;
 }
 
-const SCAN = /\b(?:readdir(?:Sync)?|opendir(?:Sync)?|glob(?:Sync)?)\s*\(|import\.meta\.glob|["'`]ls-(?:files|tree)["'`]/;
+const SCAN = new RegExp([
+  /\b(?:readdir(?:Sync)?|opendir(?:Sync)?|glob(?:Sync)?)\s*\(/,
+  /import\.meta\.glob/,
+  /["'`]ls-(?:files|tree)["'`]/,
+  /\[\s*["'`]grep["'`]/, // ["grep", ...] handed to git
+  /\bexec(?:Sync)?\s*\(\s*["'`]git (?:grep|ls-files|ls-tree)\b/, // one command string
+].map((r) => r.source).join("|"));
+const RUN = /["'`](?:node:)?child_process["'`]/;
 const READ = /\breadFile(?:Sync)?\s*\(/;
 const word = (s, after = "\\w-") => new RegExp(`(?<![\\w-])${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![${after}])`);
 /** True when `body` names `file`: the file name, and for a name many files share, its folder too. */
@@ -79,6 +89,8 @@ function names(body, file) {
   const folder = path.posix.basename(path.posix.dirname(file));
   return !shared || folder === "app" || word(folder).test(body);
 }
+/** True when `body` names the folder that holds `file`, from the root: git picks a hook by its folder. */
+const namesFolder = (body, file) => file.includes("/") && word(path.posix.dirname(file)).test(body);
 
 const picked = new Map();
 const tests = sources.filter(isTest).sort();
@@ -89,13 +101,14 @@ for (const test of tests) {
   if (changed.includes(test)) why.push("changed");
   if (changed.some((f) => f !== test && loaded.has(f))) why.push("imports");
   if (READ.test(own) && changed.some((f) => f !== test && names(own, f))) why.push("reads");
+  if (RUN.test(own) && changed.some((f) => f !== test && (names(own, f) || namesFolder(own, f)))) why.push("runs");
   if (SCAN.test(own)) why.push("scans");
   if (why.length > 0) picked.set(test, why);
 }
 
 for (const [test, why] of picked) console.log(`${why.join("+").padEnd(20)} ${test}`);
 const count = (reason) => [...picked.values()].filter((why) => why.includes(reason)).length;
-console.log(`picked ${picked.size} of ${tests.length} test files (changed ${count("changed")}, imports ${count("imports")}, reads ${count("reads")}, scans ${count("scans")})`);
+console.log(`picked ${picked.size} of ${tests.length} test files (changed ${count("changed")}, imports ${count("imports")}, reads ${count("reads")}, runs ${count("runs")}, scans ${count("scans")})`);
 const wide = changed.filter((f) => /^(package(-lock)?\.json|tsconfig\.json|vitest\.config\.\w+|\.npmrc)$/.test(f));
 if (wide.length > 0) console.log(`can change any test, and only CI runs them all: ${wide.join(", ")}`);
 if (count("scans") === 0) fail("no scanning test was found; the search in this script no longer fits the tests");

@@ -5,7 +5,8 @@ paths:
   - "src/components/legal/**"
   - "src/middleware.ts"
   - "src/lib/{legal,consent}*.ts"
-  - "supabase/migrations/*user_consents*.sql"
+  - "src/lib/apiAuth.ts"
+  - "supabase/migrations/**"
   - "src/lib/__tests__/{legal,consent,surveyConsent,userConsents,apiConsentGate,middlewareConsentGate}*"
 ---
 # Text, versions and record of the legal documents

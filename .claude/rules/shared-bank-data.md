@@ -2,15 +2,18 @@
 paths:
   - "src/app/api/chat/**"
   - "src/app/api/cron/{extract-facts,summarize}/**"
+  - "src/app/api/cron/*{share,purge,summar}*/**"
   - "src/app/api/household/**"
-  - "src/app/api/plaid/{disconnect,webhook}/**"
+  - "src/app/api/{share,sharing,purge}*/**"
+  - "src/app/api/plaid/{disconnect,webhook,exchange-token}/**"
+  - "src/app/api/account/{delete,export}/**"
   - "src/app/settings/household/**"
   - "src/app/dashboard/{HouseholdCard,SharedAccounts}.tsx"
+  - "src/components/plaid/connectionLimit.ts"
   - "src/hooks/usePlanSharedAccounts.ts"
-  - "src/lib/{aiMemory,memoryCronBatch,cronRetryBound,chatServerHistory,plaidChatState,plaidExchange,plaidRevocation,accountDeletion,sharedAccountsClient}.ts"
-  - "src/lib/household*.ts"
-  - "supabase/migrations/*{household,chat}*.sql"
-  - "supabase/migrations/*integrity_constraints*.sql"
+  - "src/lib/{aiMemory,memoryCronBatch,cronRetryBound,chatServerHistory,plaidChatState,plaidExchange,plaidRevocation,plaidApiUtils,accountDeletion,accountExport}.ts"
+  - "src/lib/{household,share,sharing,purge}*.ts"
+  - "supabase/migrations/**"
   - "src/lib/__tests__/{household,share,chatShared,chatRouteShared,aiMemoryShared,aiMemorySaveShared,aiMemorySession,planShared,summarize,integrityConstraints}*"
 ---
 # Bank data shared between household members

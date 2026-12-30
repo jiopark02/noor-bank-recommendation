@@ -1,11 +1,13 @@
 ---
 paths:
   - "src/app/api/{survey,auth}/**"
-  - "src/app/{survey,auth,login}/**"
-  - "src/lib/{emailSignup,signupCodes,authUserLookup,resendConfirmation,emailConfirmation,confirmationSendLimit,email,passwordSet,passwordMarkerClear,preloginRateLimit,profileSync}.ts"
-  - "src/lib/{survey,syncProfile}*.ts"
-  - "supabase/migrations/*_{auth,email_confirmation,prelogin}_*.sql"
-  - "supabase/migrations/*survey_responses*.sql"
+  - "src/app/api/signup*/**"
+  - "src/app/{survey,auth,login,forgot-password}/**"
+  - "src/app/api/chat/route.ts"
+  - "src/app/chat/page.tsx"
+  - "src/lib/{emailSignup,authUserLookup,resendConfirmation,emailConfirmation,confirmationSendLimit,email,passwordSet,passwordMarkerClear,preloginRateLimit,profileSync,sessionFlow}.ts"
+  - "src/lib/{survey,syncProfile,signup}*.ts"
+  - "supabase/migrations/**"
   - "src/lib/__tests__/{emailSignup,emailConfirmation,resend,survey,setPassword,passwordSet,passwordMarkerClear,authUser,authBeforeUserCreated,prelogin,syncProfile}*"
   - "src/lib/__tests__/{clearPasswordMarkerRoute,authAdminUpdateCallers,confirmationSendLimit,accountExistsEmail,profileSync}.test.ts"
 ---

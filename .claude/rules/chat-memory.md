@@ -1,13 +1,16 @@
 ---
 paths:
-  - "src/app/api/chat/**"
+  - "src/app/api/{chat,memory}/**"
   - "src/app/api/cron/{extract-facts,summarize}/**"
+  - "src/app/api/cron/*{fact,summar,memory}*/**"
   - "src/app/chat/**"
+  - "src/app/demo/chat/**"
   - "src/hooks/useChat.ts"
-  - "src/lib/{aiMemory,noorAIPrompt,summaryCrisisGate,factExtractionValidation,userFactCategories}.ts"
-  - "src/lib/{chat,crisis,cron,memory,llm,openRouter,plaidChat,plaidEgress}*.ts"
-  - "supabase/migrations/*{chat,ai_memory,facts_extracted,active_session,llm_calls}*.sql"
-  - "src/lib/__tests__/{aiMemory,chat,crisis,cron,memory,llm,openRouter,noorAIPrompt,summar,factExtraction,userFactCategories,plaidChat,plaidEgress,financialQuestionMatch,useChat}*"
+  - "src/lib/{aiMemory,noorAIPrompt,summaryCrisisGate,factExtractionValidation,accountExport}.ts"
+  - "src/lib/{chat,crisis,cron,memory,llm,openRouter,plaidChat,plaidEgress,userFact}*.ts"
+  - "vercel.json"
+  - "supabase/migrations/**"
+  - "src/lib/__tests__/{aiMemory,chat,crisis,cron,memory,llm,openRouter,noorAIPrompt,summar,factExtraction,userFactCategories,plaidChat,plaidEgress,financialQuestionMatch,useChat,demoChat}*"
 ---
 # Chat route and AI memory
 - **Turn save** (`persistTurnIfEnabled`; `saveMessages` / `findSavedTurn` in `aiMemory.ts`): the route chooses both row ids before sending, so after an errored or timed-out insert it looks the turn up by id instead of inserting again; not found is 500 `SAVE_FAILED`. `withRetry()` never wraps `saveMessages`. The one re-send: `SessionClosedError` (session closed by the summarize cron, or SQLSTATE `NR001` from `bump_chat_session_on_message`) moves the same pair to the active session. A cancelled insert can still land after the lookup said missing.

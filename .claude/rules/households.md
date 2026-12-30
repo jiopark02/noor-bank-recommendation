@@ -1,11 +1,18 @@
 ---
 paths:
   - "src/app/api/household/**"
+  - "src/app/api/{goal,invite}*/**"
+  - "src/app/api/account/delete/**"
   - "src/app/api/cron/prune-household-invites/**"
   - "src/app/settings/household/**"
   - "src/app/dashboard/HouseholdCard.tsx"
-  - "src/lib/household*.ts"
-  - "supabase/migrations/*household*.sql"
+  - "src/app/money/page.tsx"
+  - "src/app/auth/**"
+  - "src/middleware.ts"
+  - "src/lib/{household,goal,invite}*.ts"
+  - "src/lib/{accountDeletion,accountExport,sessionFlow,supabase-browser}.ts"
+  - "vercel.json"
+  - "supabase/migrations/**"
   - "src/lib/__tests__/{household,sharePrompt,dashboardHousehold,pruneCron}*"
 ---
 # Households and invites

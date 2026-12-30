@@ -2,12 +2,13 @@
 paths:
   - "src/app/api/plaid/**"
   - "src/app/api/account/delete/**"
-  - "src/app/money/{ConnectionManager.tsx,removeFlow.ts}"
+  - "src/app/api/finance/{summary,deposit-accounts}/**"
+  - "src/app/money/{page.tsx,ConnectionManager.tsx,removeFlow.ts}"
   - "src/components/plaid/**"
   - "src/hooks/usePlaidConnections.ts"
   - "src/lib/plaid*.ts"
   - "src/lib/{accountDeletion,relinkNotice}.ts"
-  - "supabase/migrations/*plaid*.sql"
+  - "supabase/migrations/**"
   - "src/lib/__tests__/{plaid,accountDelet,addBankButton,relinkNotice,removeFlow,moneyRemove,connections}*"
 ---
 # Connecting, storing and revoking a bank
