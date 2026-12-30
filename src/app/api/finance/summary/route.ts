@@ -12,6 +12,7 @@ import { isPlaidTokenCryptoConfigured } from "@/lib/plaidTokenCrypto";
 import { DISPLAY_WINDOW_DAYS } from "@/lib/bankSummaryView";
 import { readEngineSettingForUser } from "@/lib/engineSettingsStore";
 import { logSafeCode } from "@/lib/householdInvite";
+import { settleFirstUsedDateForUser } from "@/lib/firstUseStore";
 import {
   EngineContractBreach,
   EngineOutputUnexpected,
@@ -21,6 +22,7 @@ import {
   displayTransactions,
   engineNowIso,
   engineProfileOf,
+  instantInZone,
   liveAdapterDeps,
   loggedErrorName,
   readBankData,
@@ -47,6 +49,29 @@ function settingsUnavailable(code: string): NextResponse {
 }
 
 /**
+ * Stores the calendar date of the user's first use, once, in the zone this
+ * request named. The figures do not depend on it, so nothing here changes the
+ * answer: a failure, or a user with a bank and no record of the first use, is
+ * one log line with no amount, date or id.
+ */
+async function settleFirstUse(userId: string, timeZone: string | null): Promise<void> {
+  const outcome = await settleFirstUsedDateForUser(
+    userId,
+    timeZone === null
+      ? null
+      : (moment) => {
+          const local = instantInZone(moment, timeZone);
+          return local === null ? null : local.slice(0, 10);
+        }
+  );
+  if (outcome.kind === "missing") {
+    console.warn("[finance-summary] first_use=missing");
+  } else if (outcome.kind === "failed") {
+    console.warn(`[finance-summary] first_use=failed code=${logSafeCode(outcome.code)}`);
+  }
+}
+
+/**
  * POST /api/finance/summary
  *
  * The money figures the dashboard and the money screen show: the signed-in
@@ -61,7 +86,8 @@ function settingsUnavailable(code: string): NextResponse {
  *     "today" for every date in the answer, and only for this user's own
  *     answer. A missing or unusable value falls back to the UTC date. The
  *     value is not logged or stored; the log line says only which basis was
- *     used.
+ *     used. The first request that names a usable zone also settles the
+ *     calendar date of the user's first use, which is stored (settleFirstUse).
  *   - `includeTransactions`: exactly `true` adds the transaction list to the
  *     answer, for the screen that shows it. Any other value leaves the field
  *     out. The banks are read the same way either way.
@@ -150,13 +176,19 @@ export async function POST(request: NextRequest) {
 
     const readWindow = bankWindow(today, READ_WINDOW_DAYS);
     const period = bankWindow(today, DISPLAY_WINDOW_DAYS);
-    const read = await readBankData(
-      userId,
-      activeConnections,
-      { accounts: true, transactions: true, recurring: true },
-      readWindow,
-      liveAdapterDeps()
-    );
+    // The first use is settled beside the bank reads, and the answer waits for
+    // both: when the banks are read first, it waits on for the first use, whose
+    // calls stop at a time limit (firstUseStore.ts). It never rejects.
+    const [read] = await Promise.all([
+      readBankData(
+        userId,
+        activeConnections,
+        { accounts: true, transactions: true, recurring: true },
+        readWindow,
+        liveAdapterDeps()
+      ),
+      settleFirstUse(userId, userToday.timeZone),
+    ]);
 
     // With no bank read, there is nothing to compute: an engine run over empty
     // input would show real-looking zeros. The statuses still go back, so the

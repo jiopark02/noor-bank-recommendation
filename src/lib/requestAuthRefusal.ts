@@ -43,6 +43,7 @@ export type AuthRefusalRoute =
   | "plaid-create-link-token"
   | "account-export"
   | "account-residence"
+  | "tax-answer"
   | "auth-sync-profile"
   | "consent";
 
