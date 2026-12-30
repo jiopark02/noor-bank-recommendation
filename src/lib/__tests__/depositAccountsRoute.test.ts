@@ -44,6 +44,7 @@ import { withAcceptedConsent } from "./consentStub";
  *       one missing (one test per branch, each from the beforeEach state)
  *   T24 a result line written for a refused authentication
  *   T25 an outcome the route logs that no T23 case covers
+ *   T26 a bank's institution id put into the response
  * T2, T15 and T19 are in depositAccounts.test.ts; T5, T6 and T7 at the store
  * level in depositAccountsStore.test.ts.
  */
@@ -693,6 +694,32 @@ describe("POST /api/finance/deposit-accounts", () => {
     expect(state.writes).toBe(0);
     expect(res.text).not.toContain("NY");
     expect(consoleLines().join("\n")).not.toContain("NY");
+  });
+
+  it("T26 gives the evaluator a bank's institution id, which is in neither its answer nor the body and changes nothing but the input hash", async () => {
+    const plain = await call();
+    expect(plain.json.status).toBe("evaluated");
+    state.connections = [{ ...connection(1, "user-a"), institution_id: `ins_${SENTINEL}` }];
+    const res = await call();
+    expect(res.json.status).toBe("evaluated");
+    expect(state.engineInputs.map((i) => i.cf.accounts.map((a: Row) => a.institutionId))).toEqual([
+      [null],
+      [`ins_${SENTINEL}`],
+    ]);
+
+    // The evaluator's whole answer, not only the part the route picks.
+    expect(state.engineOutputs).toHaveLength(2);
+    for (const text of [JSON.stringify(state.engineOutputs[1]), res.text]) {
+      expect(text).not.toContain(SENTINEL);
+      expect(text).not.toMatch(/institution_?id/i);
+    }
+    const [without, withId] = state.engineOutputs.map((out) => {
+      const { inputHash, ...rest } = out as { inputHash: string } & Row;
+      return { inputHash, rest };
+    });
+    expect(withId.rest).toEqual(without.rest);
+    expect(withId.inputHash).not.toBe(without.inputHash);
+    expect(res.json).toEqual(plain.json);
   });
 
   it("answers disabled, and reads nothing, with the switch off", async () => {

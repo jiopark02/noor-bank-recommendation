@@ -44,8 +44,10 @@
 //   - Logs carry status, error code (or crypto reason) and counts only: no
 //     item id, token, ciphertext, error message, amount or name.
 //   - The keys handed to the engine (connection key, duplicate key) are
-//     opaque: the duplicate key is a hash, so no name or mask reaches the
-//     engine input. Neither key is part of any response.
+//     opaque: the duplicate key is a hash, so no name reaches the engine
+//     input. Neither key is part of any response. Beside them each account
+//     carries its last digits and the stored id of its institution; that id
+//     is in no response either.
 //   - A transaction that cannot be used (isUsableTransaction) or repeats one
 //     already kept is left out of the engine input and the screens' list
 //     alike, and counted on its connection (invalidTransactions). One such
@@ -383,6 +385,14 @@ export interface StoredConnectionRow {
   access_token: string;
   item_id: string;
   institution_name: string | null;
+  /**
+   * Plaid's id of the institution, as stored. The engine input takes it
+   * (BankRead.institutionIds), and the [bank-fields] log line says whether it
+   * is blank, never the id itself. That line is written only for a read of
+   * both accounts and transactions, so a caller that makes no such read and
+   * builds no engine input may leave it out.
+   */
+  institution_id?: string | null;
   /**
    * When the row was stored. Its age (connectionAge) picks the age word of the
    * log line and decides whether a bank that never named an update gets the
@@ -918,6 +928,33 @@ function historyWithin(history: Promise<boolean | null>, waitMs: number): Promis
   });
 }
 
+/** The account types that hold neither cash to spend nor card charges. */
+const NO_CASH_OR_CARD_TYPES: ReadonlyArray<EngineAccount["type"]> = [
+  "loan",
+  "investment",
+  "brokerage",
+];
+
+/**
+ * Whether a connection that was read holds loans and investments only. Its
+ * history and its recurring charges then have nothing to say about spending,
+ * and must not hold back or shorten the figures of the user's other banks
+ * (readConnection, readBankData). A connection with no account at all is not
+ * one, nor is one with an account of a type not known here ("other"): neither
+ * shows that no cash account is there.
+ */
+function hasNoCashOrCard(accounts: ReadAccount[]): boolean {
+  return accounts.length > 0 && accounts.every((a) => NO_CASH_OR_CARD_TYPES.includes(a.type));
+}
+
+/**
+ * The codes by which Plaid says that a connection's accounts have no recurring
+ * streams to give, as opposed to a call that failed. Only this one: the codes
+ * for a product not enabled, for no open account and for a missing consent say
+ * nothing of what the accounts hold.
+ */
+const RECURRING_NOT_SUPPORTED_CODES: ReadonlyArray<string> = ["PRODUCTS_NOT_SUPPORTED"];
+
 /** The earliest valid date among the transactions, or null. */
 function earliestDate(transactions: ReadTransaction[]): string | null {
   let earliest: string | null = null;
@@ -1267,6 +1304,11 @@ async function readOnce(
  * sent all of its past transactions (readHistoryComplete). Only a connection
  * that was read waits for that answer; one that failed or was given up returns
  * without it.
+ *
+ * A connection of loans and investments only (hasNoCashOrCard) hands on no word
+ * on its history, and its recurring charges as "empty" when Plaid says it does
+ * not support them there; readBankData gives it no earliest date either. The
+ * log line still carries what was answered.
  */
 async function readConnection(
   index: number,
@@ -1427,10 +1469,13 @@ async function readConnection(
         : await historyWithin(history, PLAID_CALL_TIMEOUT_MS - (Date.now() - startedAtMs));
 
     const { streams, incomeStreams } = read;
+    const noCashOrCard = hasNoCashOrCard(read.accounts);
     const recurringRead: EngineConnection["recurringRead"] = !want.recurring
       ? null
       : streams === null
-        ? "failed"
+        ? noCashOrCard && RECURRING_NOT_SUPPORTED_CODES.includes(read.recurringCode)
+          ? "empty"
+          : "failed"
         : streams.length === 0
           ? "empty"
           : "ok";
@@ -1462,7 +1507,9 @@ async function readConnection(
         recurringRead,
         transactionsTruncated: read.truncated,
         earliestTransactionDate: earliest,
-        ...(historyComplete === null ? {} : { historicalUpdateComplete: historyComplete }),
+        ...(historyComplete === null || noCashOrCard
+          ? {}
+          : { historicalUpdateComplete: historyComplete }),
       },
       accounts: read.accounts,
       transactions: read.transactions,
@@ -1852,6 +1899,13 @@ export interface BankRead {
    * i-th row is keyed connectionKeyOf(i), which summaryConnections pairs by.
    */
   engineConnections: EngineConnection[];
+  /**
+   * The institution id stored on each row, the i-th for the connection keyed
+   * connectionKeyOf(i); null when the row has none or a blank one. Kept off
+   * the accounts, which are also what the screens and the chat are built from.
+   * Without the list every account is given to the engine with a null id.
+   */
+  institutionIds?: Array<string | null>;
   accounts: ReadAccount[];
   transactions: ReadTransaction[];
   streams: EngineRecurringStream[];
@@ -1926,6 +1980,9 @@ export async function readBankData(
   // "constructor" is not read as already seen.
   const keptTransactions = new Map<string, string>();
   const origin = originSuffix(opts);
+  const institutionIds = rows.map((row) =>
+    nonEmpty(row.institution_id) ? row.institution_id : null
+  );
 
   const contract = applyEngineContract(
     reads.map((r) => ({
@@ -1969,7 +2026,9 @@ export async function readBankData(
     }
     engineConnections.push({
       ...c.engine,
-      earliestTransactionDate: earliestDate(kept),
+      // Decided here for the engine: from the transactions kept, and none for
+      // a connection of loans and investments only.
+      earliestTransactionDate: hasNoCashOrCard(r.accounts) ? null : earliestDate(kept),
       invalidTransactions: { duplicate, invalid },
     });
     if (duplicate > 0 || invalid > 0) {
@@ -1986,11 +2045,28 @@ export async function readBankData(
         `identical_streams_dropped=${n.identicalStreamsDropped} recurring_failed=${n.recurringFailed}` +
         origin
     );
+    // Only for a read the engine is given: the other callers do not hand over
+    // the institution id, and a line would call it blank. Counts only.
+    if (want.accounts && want.transactions) {
+      console.log(
+        `[bank-fields] idx=${i} accounts=${c.accounts.length} ` +
+          `institution_id_blank=${institutionIds[i] === null ? 1 : 0} ` +
+          `mask_blank=${c.accounts.filter((a) => !nonEmpty(a.mask)).length}${origin}`
+      );
+    }
     for (let j = 0; j < c.streams.length; j++) streams.push(c.streams[j]);
     for (let j = 0; j < c.incomeStreams.length; j++) incomeStreams.push(c.incomeStreams[j]);
   }
 
-  return { connections, engineConnections, accounts, transactions, streams, incomeStreams };
+  return {
+    connections,
+    engineConnections,
+    institutionIds,
+    accounts,
+    transactions,
+    streams,
+    incomeStreams,
+  };
 }
 
 // ---- engine input and display -------------------------------------------------
@@ -2232,18 +2308,21 @@ export interface PackageInputOptions {
    * true: each transaction also carries `paymentChannel` (an
    * EnginePaymentChannel, or null when unknown). Only the deposit account
    * evaluator reads it. The engine counts every key of its input in the
-   * answer's input hash, read or not, so an input built without this option
-   * carries no such key at all and is the same as before the field existed.
+   * answer's input hash, read or not, so in an input built without this
+   * option no transaction carries the key at all, not even as null.
    */
   paymentChannel?: boolean;
 }
 
 /**
- * The read as the engine package takes it: only the fields its contract
- * names, with each account's balanceAsOf and each connection's
- * lastSuccessfulUpdate written in the zone today was taken in
- * (engineInstantWriter), plus what `opts` asks for. The read itself is not
- * changed.
+ * The read as the engine package takes it: the fields its contract names,
+ * with each account's balanceAsOf and each connection's lastSuccessfulUpdate
+ * written in the zone today was taken in (engineInstantWriter), plus what
+ * `opts` asks for. The read itself is not changed.
+ *
+ * `institutionId` and `mask` are on every account though the installed engine
+ * uses neither: it pairs copies of an account by `duplicateKey` alone. A blank
+ * one is null. `pendingMoves` is always empty, since the app moves no money.
  */
 export function toPackageInput(
   read: BankRead,
@@ -2251,6 +2330,8 @@ export function toPackageInput(
   opts: PackageInputOptions = {}
 ): CfInput {
   const instants = engineInstantWriter(dates);
+  const institutionIdOf = new Map<string, string | null>();
+  (read.institutionIds ?? []).forEach((id, i) => institutionIdOf.set(connectionKeyOf(i), id));
   const stream = (s: EngineRecurringStream) => ({
     streamId: s.streamId,
     label: s.label,
@@ -2286,6 +2367,8 @@ export function toPackageInput(
       balanceAsOf: instants.write(a.balanceAsOf),
       duplicateKey: a.duplicateKey,
       connectionKey: a.connectionKey,
+      institutionId: institutionIdOf.get(a.connectionKey) ?? null,
+      mask: nonEmpty(a.mask) ? a.mask : null,
     })),
     connections: read.engineConnections.map((c) => ({
       connectionKey: c.connectionKey,
@@ -2323,6 +2406,7 @@ export function toPackageInput(
       streams: read.streams.map(stream),
       incomeStreams: read.incomeStreams.map(stream),
     },
+    pendingMoves: [],
   };
   instants.finish();
   return input;

@@ -501,7 +501,7 @@ async function readAndComputeOwnAggregates(
   const supabase = createServerClient();
   const { data, error } = await supabase
     .from("plaid_connections")
-    .select("institution_name,status,access_token,item_id,created_at")
+    .select("institution_name,institution_id,status,access_token,item_id,created_at")
     .eq("user_id", userId)
     .order("created_at", { ascending: false })
     .abortSignal(signal);
@@ -512,7 +512,7 @@ async function readAndComputeOwnAggregates(
       typeof code === "string" && code !== "" ? code : "db_read"
     );
   }
-  const rows: Array<ConnectionRow & { created_at: unknown }> = data ?? [];
+  const rows: Array<ConnectionRow & { created_at: unknown; institution_id: unknown }> = data ?? [];
   const adapterRows: StoredConnectionRow[] = [];
   for (const r of rows) {
     if (r.status !== "active") continue;
@@ -520,6 +520,7 @@ async function readAndComputeOwnAggregates(
       access_token: r.access_token as string,
       item_id: r.item_id as string,
       institution_name: typeof r.institution_name === "string" ? r.institution_name : null,
+      institution_id: typeof r.institution_id === "string" ? r.institution_id : null,
       created_at: typeof r.created_at === "string" ? r.created_at : null,
     });
   }

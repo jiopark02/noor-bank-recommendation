@@ -1249,7 +1249,7 @@ describe("displayTransactions", () => {
 });
 
 describe("engine input", () => {
-  it("carries no display fields into the engine", async () => {
+  it("carries no bank name, item id or account name into the engine, and the account's last digits", async () => {
     const { plaid } = fakePlaid({});
     const read = await readBankData(USER, [row(1)], ALL, RANGE, deps(plaid));
     const input = toPackageInput(read, DATES);
@@ -1257,7 +1257,7 @@ describe("engine input", () => {
     expect(text).not.toContain("Bank 1");
     expect(text).not.toContain("item-1");
     expect(text).not.toContain("Checking");
-    expect(text).not.toContain("0000");
+    expect(input.accounts[0].mask).toBe("0000");
     expect(input.period).toEqual(RANGE);
     expect(input.readWindow).toEqual(RANGE);
     expect(input.connections).toEqual(read.engineConnections);
