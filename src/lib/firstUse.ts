@@ -2,10 +2,14 @@ import { dayNumber, fromDayNumber, parseTimestampMs } from "./financeEngine/date
 
 /**
  * Settling the calendar date a user first used the service. The database
- * records the moment when the first bank is connected; the date in the user's
- * own time zone is worked out here, on the first summary request that names a
- * usable zone, and stored once. Pure: the store and the zone's calendar are
- * passed in.
+ * records the moment. For a user who came after the table was created it is
+ * when they first connected a bank. For a user who existed by then it is the
+ * earlier of their sign-up and the earliest connection they still had, and
+ * the sign-up alone when they never connected a bank. A missing record filled
+ * in by hand with the insert in the migration's header can hold the sign-up
+ * too. The date in the user's own time zone is worked out here, on the first
+ * summary request that names a usable zone, and stored once. Pure: the store
+ * and the zone's calendar are passed in.
  */
 
 export type FirstUseRow = { firstUsedAt: string; firstUsedDate: string | null };

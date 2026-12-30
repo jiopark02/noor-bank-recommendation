@@ -4,11 +4,17 @@
 --
 -- Purpose: four tables, one row or a short list per user.
 --
---   user_first_use         when the user first connected a bank. A trigger on
---                          plaid_connections writes the moment. The calendar
---                          date in the user's own time zone is filled in
---                          later, once, by the application, because the
---                          database does not know the time zone.
+--   user_first_use         when the user first used the service. For a user
+--                          who comes after the table is created: when they
+--                          first connected a bank, written by a trigger on
+--                          plaid_connections. For a user who exists by then:
+--                          the earlier of their sign-up (users.created_at)
+--                          and the earliest connection they still have, or
+--                          the sign-up when they never connected a bank,
+--                          written by this file. The calendar date in the
+--                          user's own time zone is filled in later, once, by
+--                          the application, because the database does not
+--                          know the time zone.
 --   user_tax_answers       the user's answers about one tax deadline, one row
 --                          per user, deadline and kind. Kind tax_due: an
 --                          amount, nothing to pay, a refund, already paid, or
@@ -92,8 +98,10 @@
 --
 -- How a missing row is filled in. The user's next new connection does it: the
 -- trigger stores the earliest created_at of the connections the user has at
--- that moment, not only the new one's. This does it for everyone at once, and
--- changes no row that exists:
+-- that moment, not only the new one's. The insert below does it for everyone
+-- at once, and changes no row that exists. Unlike the trigger, it stores the
+-- sign-up (users.created_at) when that is earlier than the connections, also
+-- for a user who came after the table was created:
 --   insert into public.user_first_use (user_id, first_used_at)
 --   select u.id, least(u.created_at, min(c.created_at))
 --     from public.users u

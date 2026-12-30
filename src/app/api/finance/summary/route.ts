@@ -176,8 +176,9 @@ export async function POST(request: NextRequest) {
 
     const readWindow = bankWindow(today, READ_WINDOW_DAYS);
     const period = bankWindow(today, DISPLAY_WINDOW_DAYS);
-    // The first use is settled beside the bank reads, so it adds no wait of its
-    // own; it never rejects.
+    // The first use is settled beside the bank reads, and the answer waits for
+    // both: when the banks are read first, it waits on for the first use, whose
+    // calls stop at a time limit (firstUseStore.ts). It never rejects.
     const [read] = await Promise.all([
       readBankData(
         userId,

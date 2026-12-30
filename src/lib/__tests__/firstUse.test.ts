@@ -13,6 +13,7 @@ import { instantInZone } from "../plaidEngineAdapter";
  *   F4  a user without a record not told apart from a settled one
  *   F5  a date the table refuses sent to it, or an error thrown
  *   F6  anything of an error but its code returned; a read not filtered
+ *   F7  a date one day before, or one day after, the UTC date refused
  */
 
 const MOMENT = "2027-01-02T03:04:05.123456+00:00";
@@ -139,5 +140,21 @@ describe("settling the first-use date", () => {
     };
     expect(await real.read("user-a")).toEqual({ ok: false, code: "23514" });
     expect(await real.fixDate("user-a", "2027-01-01")).toEqual({ ok: false, code: "23514" });
+  });
+
+  it("F7 stores a date one day before and one day after the UTC date", async () => {
+    // At this moment three calendar dates are in use on earth.
+    const row = { firstUsedAt: "2027-01-02T10:30:00+00:00", firstUsedDate: null };
+    for (const [zone, date] of [
+      ["Pacific/Pago_Pago", "2027-01-01"],
+      ["UTC", "2027-01-02"],
+      ["Pacific/Kiritimati", "2027-01-03"],
+    ]) {
+      const { fake, written } = store(row);
+      expect(await settleFirstUsedDate("user-a", fake, dateIn(zone)), zone).toEqual({
+        kind: "settled",
+      });
+      expect(written, zone).toEqual([["user-a", date]]);
+    }
   });
 });
