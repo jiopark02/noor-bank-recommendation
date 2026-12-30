@@ -304,6 +304,10 @@ describe("account export: what each section reads", () => {
     household_invite_issues: "user_id",
     account_reauth_codes: "user_id",
     user_engine_settings: "user_id",
+    user_first_use: "user_id",
+    user_tax_answers: "user_id",
+    user_tax_question_days: "user_id",
+    user_planned_expenses: "user_id",
     joint_goals_created: "created_by",
     household_invites_received: "invitee_email",
   };
@@ -335,6 +339,11 @@ describe("account export: what each section reads", () => {
     household_invite_issues: "user_id",
     account_reauth_codes: "user_id",
     user_engine_settings: "user_id",
+    user_first_use: "user_id",
+    user_tax_answers: "id",
+    // Part of the key; two deadlines can share a day (orderColumnRepeats).
+    user_tax_question_days: "asked_on",
+    user_planned_expenses: "id",
   };
 
   it("E5 the file carries exactly these top-level keys", async () => {
@@ -366,6 +375,10 @@ describe("account export: what each section reads", () => {
         "household_invite_issues",
         "account_reauth_codes",
         "user_engine_settings",
+        "user_first_use",
+        "user_tax_answers",
+        "user_tax_question_days",
+        "user_planned_expenses",
         "joint_goals_created",
         "household_invites_received",
       ].sort()
@@ -621,6 +634,10 @@ describe("account export: explicit column lists match the schema", () => {
     "household_invite_issues",
     "account_reauth_codes",
     "user_engine_settings",
+    "user_first_use",
+    "user_tax_answers",
+    "user_tax_question_days",
+    "user_planned_expenses",
   ];
 
   /**

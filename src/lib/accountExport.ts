@@ -23,6 +23,11 @@ import { normalizeInviteEmail } from "./householdInvite";
  * with fewer rows than EXPORT_PAGE_SIZE is the last one, so a section whose
  * size is an exact multiple of the page size ends on one empty read.
  *
+ * A table whose key within one user takes more than one column is paged on a
+ * column that can repeat (orderColumnRepeats). A full page can then end in the
+ * middle of rows that share a value, so the rows with its last value are left
+ * out and read again, whole, on the next page.
+ *
  * Without paging, PostgREST's server-side row cap would cut a section short
  * and the file would look complete. Paging only closes that gap while
  * EXPORT_PAGE_SIZE is no larger than that cap: a cap below the page size makes
@@ -37,7 +42,7 @@ import { normalizeInviteEmail } from "./householdInvite";
 /** Must not exceed the PostgREST row cap of the deployment (see above). */
 export const EXPORT_PAGE_SIZE = 1000;
 
-export type ExportKeyType = "uuid" | "int8";
+export type ExportKeyType = "uuid" | "int8" | "date";
 
 export type ExportSection = {
   /** The key the rows appear under in the exported file. */
@@ -53,8 +58,10 @@ export type ExportSection = {
   filterBy?: "confirmed_email";
   /** One more fixed equality every page of the section asks for. */
   extraEq?: { column: string; value: string };
-  /** A unique key of the table; the keyset pages on it. */
+  /** A unique key of the table, unless orderColumnRepeats; the keyset pages on it. */
   orderColumn: string;
+  /** True when several rows of one user can share a value of orderColumn. */
+  orderColumnRepeats?: true;
   orderKeyType: ExportKeyType;
 };
 
@@ -245,6 +252,46 @@ export const EXPORT_SECTIONS: readonly ExportSection[] = [
     orderColumn: "user_id",
     orderKeyType: "uuid",
   },
+  // When the user first used the service, and that day on their calendar. One
+  // row per user, keyed by user_id, which the output leaves out.
+  {
+    key: "user_first_use",
+    table: "user_first_use",
+    columns: "first_used_at, first_used_date",
+    filterColumn: "user_id",
+    orderColumn: "user_id",
+    orderKeyType: "uuid",
+  },
+  // The user's answers about their tax deadlines, amounts in cents, with when
+  // each was given and confirmed.
+  {
+    key: "user_tax_answers",
+    table: "user_tax_answers",
+    columns: "id, due_date, kind, choice, amount_cents, answered_at, confirmed_at",
+    filterColumn: "user_id",
+    orderColumn: "id",
+    orderKeyType: "uuid",
+  },
+  // The days the user was asked about a tax deadline. The key is the user,
+  // the deadline and the day together, so two deadlines can share a day.
+  {
+    key: "user_tax_question_days",
+    table: "user_tax_question_days",
+    columns: "due_date, asked_on",
+    filterColumn: "user_id",
+    orderColumn: "asked_on",
+    orderColumnRepeats: true,
+    orderKeyType: "date",
+  },
+  // The large expenses the user expects. id is unique within the user.
+  {
+    key: "user_planned_expenses",
+    table: "user_planned_expenses",
+    columns: "id, label, amount_cents, expense_date, is_april_tax, created_at",
+    filterColumn: "user_id",
+    orderColumn: "id",
+    orderKeyType: "uuid",
+  },
   // One row per user, keyed by user_id, which the output leaves out.
   {
     key: "household_invite_issues",
@@ -346,6 +393,14 @@ export function selectForSection(section: ExportSection): {
   return { select: `${section.columns}, ${section.orderColumn}`, keyAdded: true };
 }
 
+/** The rows of an ordered page before those that share its last value. */
+function withoutLastValue(page: ExportRow[], column: string): ExportRow[] {
+  const last = page[page.length - 1][column];
+  let end = page.length;
+  while (end > 0 && page[end - 1][column] === last) end -= 1;
+  return page.slice(0, end);
+}
+
 async function readSection(
   section: ExportSection,
   identity: ExportIdentity,
@@ -377,8 +432,14 @@ async function readSection(
     const result = await readPage(request);
     if (result.error) return null;
     const page = result.data ?? [];
+    const full = page.length >= pageSize;
+    const keep =
+      full && section.orderColumnRepeats ? withoutLastValue(page, section.orderColumn) : page;
+    // Every row of a full page shares one value: asking after it would skip
+    // the rest of them, and asking again would end nowhere.
+    if (full && keep.length === 0) return null;
 
-    for (const row of page) {
+    for (const row of keep) {
       if (keyAdded) {
         const copy: ExportRow = { ...row };
         delete copy[section.orderColumn];
@@ -388,9 +449,9 @@ async function readSection(
       }
     }
 
-    if (page.length < pageSize) return rows;
+    if (!full) return rows;
 
-    const lastKey = page[page.length - 1][section.orderColumn];
+    const lastKey = keep[keep.length - 1][section.orderColumn];
     // A full page without its key cannot be continued: asking again without a
     // key would restart the section and never end. Fail the export instead.
     if (lastKey === undefined || lastKey === null) return null;
