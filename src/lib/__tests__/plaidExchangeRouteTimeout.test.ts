@@ -44,6 +44,7 @@ vi.mock("@/lib/supabase", () => ({
 vi.mock("@/lib/plaidApiUtils", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plaidApiUtils")>()),
   countPlaidConnections: async () => 0,
+  readPlaidAccountUsage: async () => ({ ok: true, accounts: 1 }),
 }));
 
 vi.mock("@/lib/plaidTokenCrypto", async (importOriginal) => ({

@@ -9,6 +9,7 @@ import {
   PlaidLinkButton,
   usePlaidExchange,
 } from "@/components/plaid";
+import { linkedAccountTotal } from "@/components/plaid/connectionLimit";
 import { usePlaidConnections } from "@/hooks/usePlaidConnections";
 import { buildJsonAuthorizedHeaders } from "@/lib/supabaseAuthHeaders";
 import { getSupabaseBearerHeaders, readSession } from "@/lib/supabase-browser";
@@ -672,6 +673,7 @@ export default function MoneyPage() {
               onConfirmRemove={handleRemoveConnection}
               userId={userId}
               connectionCount={plaidConnections.connections.length}
+              linkedAccountCount={linkedAccountTotal(plaidConnections.connections)}
               exchange={bankExchange}
               shouldShowConnectCard={shouldShowConnectCard}
             />

@@ -96,6 +96,9 @@ function exchangeDeps(): ExchangeDeps & {
 } {
   return {
     countConnections: vi.fn(async () => 1),
+    accountLimitMode: "enforce" as const,
+    readAccountUsage: vi.fn(async () => ({ ok: true as const, accounts: 1 })),
+    countItemAccounts: vi.fn(async () => 2),
     findActiveByInstitution: vi.fn(async () => ({ ok: true as const, connection: null })),
     exchange: vi.fn(async () => ({ accessToken: ACCESS, itemId: ITEM })),
     itemGet: vi.fn(async () => ({

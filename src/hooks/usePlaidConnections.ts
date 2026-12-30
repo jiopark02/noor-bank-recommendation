@@ -20,6 +20,8 @@ export interface PlaidConnection {
   institutionId?: string;
   status: "active" | "error";
   createdAt?: string;
+  /** Accounts recorded for this bank; null when unknown or not limited. */
+  accountCount?: number | null;
 }
 
 /**

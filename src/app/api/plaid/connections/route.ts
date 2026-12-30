@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@/lib/supabase";
 import { resolveRequestAuth } from "@/lib/apiAuth";
 import { authRefusalResponse } from "@/lib/requestAuthRefusal";
+import {
+  resolveAccountLimitMode,
+  storedAccountCount,
+} from "@/lib/plaidAccountCounts";
 
 export const dynamic = "force-dynamic";
 
@@ -40,7 +44,7 @@ async function readConnections(request: NextRequest): Promise<NextResponse> {
   const { data, error } = await supabase
     .from("plaid_connections")
     // access_token intentionally omitted — never expose a bank credential.
-    .select("item_id, institution_name, status, created_at")
+    .select("item_id, institution_name, status, created_at, account_count")
     .eq("user_id", authUserId)
     .order("created_at", { ascending: false });
 
@@ -52,11 +56,17 @@ async function readConnections(request: NextRequest): Promise<NextResponse> {
     );
   }
 
+  // The screen draws the account limit from accountCount. With the limit off it
+  // is sent as null, the same as an unknown count, so the screen neither
+  // disables the add button nor names a number the server does not hold.
+  const enforced =
+    resolveAccountLimitMode(process.env.ACCOUNT_LIMIT_MODE) !== "off";
   const connections = (data ?? []).map((row) => ({
     itemId: row.item_id as string,
     institutionName: (row.institution_name as string) ?? "",
     status: row.status === "active" ? "active" : "error",
     createdAt: row.created_at as string,
+    accountCount: enforced ? storedAccountCount(row.account_count) : null,
   }));
 
   return NextResponse.json({ success: true, connections });

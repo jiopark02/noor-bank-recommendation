@@ -5,7 +5,9 @@ import {
   authenticateWithCause,
   getAllPlaidConnections,
   handlePlaidError,
+  setPlaidConnectionAccountCount,
 } from "@/lib/plaidApiUtils";
+import { reconcileAccountCounts } from "@/lib/plaidAccountCounts";
 import { authRefusalResponse } from "@/lib/requestAuthRefusal";
 import { SERVER_FAULT_MESSAGE } from "@/lib/householdCopy";
 import { isPlaidTokenCryptoConfigured } from "@/lib/plaidTokenCrypto";
@@ -155,6 +157,14 @@ export async function POST(request: NextRequest) {
       readWindow,
       liveAdapterDeps()
     );
+
+    // Each connection read in full has its stored account count brought to
+    // what its bank sent in this read, for the verified user only. Awaited,
+    // because a write left running after the response may never happen; it
+    // never throws, and its outcome changes nothing in the answer.
+    await reconcileAccountCounts(userId, read, allConnections, {
+      write: setPlaidConnectionAccountCount,
+    });
 
     // With no bank read, there is nothing to compute: an engine run over empty
     // input would show real-looking zeros. The statuses still go back, so the

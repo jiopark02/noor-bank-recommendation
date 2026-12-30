@@ -135,7 +135,46 @@ describe("the connection list the exchange is judged by", () => {
     const rows = (body as { connections: Row[] }).connections;
     expect(rows.length).toBe(2);
     for (const sent of rows) {
-      expect(Object.keys(sent).sort()).toEqual(["createdAt", "institutionName", "itemId", "status"]);
+      expect(Object.keys(sent).sort()).toEqual([
+        "accountCount",
+        "createdAt",
+        "institutionName",
+        "itemId",
+        "status",
+      ]);
+    }
+  });
+
+  it("sends each bank's account count, or null when it has none, and never a token", async () => {
+    // MUTATION: `?? 0` in place of null, or the count not selected.
+    state.rows = [
+      { ...stored("item-a", "active"), account_count: 3 },
+      { ...stored("item-b", "active"), account_count: null },
+      { ...stored("item-c", "active"), account_count: -1 },
+      { ...stored("item-d", "active"), account_count: 0 },
+    ];
+    const body = (await listBody()) as { connections: Row[] };
+    expect(body.connections.map((c) => c.accountCount)).toEqual([3, null, null, 0]);
+    expect(JSON.stringify(body)).not.toContain("never-sent");
+  });
+
+  it("sends null counts with the account limit off, and the counts for any other value", async () => {
+    // MUTATION: the switch ignored here, or read any other way than exactly "off".
+    state.rows = [{ ...stored("item-a", "active"), account_count: 8 }];
+    const counts = async (value: string | undefined) => {
+      vi.stubEnv("ACCOUNT_LIMIT_MODE", value);
+      const body = (await listBody()) as { connections: Row[] };
+      return body.connections.map((c) => c.accountCount);
+    };
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await counts("off")).toEqual([null]);
+      for (const value of [undefined, "", "of", "OFF"]) {
+        expect(await counts(value)).toEqual([8]);
+      }
+    } finally {
+      error.mockRestore();
+      vi.unstubAllEnvs();
     }
   });
 

@@ -31,7 +31,7 @@ export const dynamic = "force-dynamic";
  *
  * Deliberately excluded:
  *   - plaid_connections.access_token — a live bank credential; only
- *     institution_name / status / item_id / id are exported.
+ *     institution_name / status / item_id / id / account_count are exported.
  *   - admin_users — internal access-control data, not user-owned content.
  *   - waitlist_signups — pre-signup data with no user_id link.
  *   - user_id in sections with an explicit column list — the payload's

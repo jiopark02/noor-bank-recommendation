@@ -459,12 +459,12 @@ describe("account export: what each section reads", () => {
     expect(result.status).toBe(200);
 
     expect(callsFor(calls, "plaid_connections")[0].select).toBe(
-      "institution_name, status, item_id, id"
+      "institution_name, status, item_id, id, account_count"
     );
     // id is an exported column of plaid_connections, so it stays; the key
     // removed after paging is checked on email_confirmation_sends below.
     for (const row of result.body.plaid_connections as ExportRow[]) {
-      expect(Object.keys(row)).toEqual(["institution_name", "status", "item_id", "id"]);
+      expect(Object.keys(row)).toEqual(["institution_name", "status", "item_id", "id", "account_count"]);
     }
     for (const row of result.body.chat_messages as ExportRow[]) {
       expect(row).toHaveProperty("id");
@@ -940,6 +940,21 @@ describe("account export: explicit column lists match the schema", () => {
     const bankFor = (resourceId: unknown) => banks.find((b) => b.id === resourceId)?.item_id;
     expect(bankFor((result.body.share_grants as ExportRow[])[0].resource_id)).toBe("item8");
     expect(bankFor((result.body.share_prompt_answers as ExportRow[])[0].resource_id)).toBe("item7");
+  });
+
+  it("E24 a bank connection carries its stored account count, null included, and never the access token, executed", async () => {
+    // MUTATION: account_count left out of the section's columns.
+    const [counted, uncounted] = plaidRows([1, 2]);
+    const { result } = await exportOf(
+      { plaid_connections: [{ ...counted, account_count: 3 }, { ...uncounted, account_count: null }] },
+      EXPORT_SECTIONS
+    );
+    expect(result.status).toBe(200);
+    expect(result.body.plaid_connections).toEqual([
+      { institution_name: "bank1", status: "active", item_id: "item1", id: 1, account_count: 3 },
+      { institution_name: "bank2", status: "active", item_id: "item2", id: 2, account_count: null },
+    ]);
+    expect(JSON.stringify(result.body)).not.toContain("v1:secret");
   });
 
   it("E14 users: the export's columns are the table's columns, id included", () => {

@@ -19,6 +19,8 @@ interface ConnectionManagerProps {
   userId: string;
   /** Every connection in the list, whatever its status. */
   connectionCount: number;
+  /** Accounts over those connections; null when the total is not known. */
+  linkedAccountCount: number | null;
   /** The screen's one exchange of a new bank's token. */
   exchange: PlaidExchangeView;
   /** The screen draws the connect card, which says the exchange itself. */
@@ -42,6 +44,7 @@ export default function ConnectionManager({
   onConfirmRemove,
   userId,
   connectionCount,
+  linkedAccountCount,
   exchange,
   shouldShowConnectCard,
 }: ConnectionManagerProps) {
@@ -110,6 +113,7 @@ export default function ConnectionManager({
           key={connectionCount}
           userId={userId}
           connectionCount={connectionCount}
+          linkedAccountCount={linkedAccountCount}
           onSuccess={exchange.onLinkSuccess}
           disabled={exchange.phase === "exchanging" || locked}
         />
