@@ -117,7 +117,8 @@ export interface EngineConnection {
   /**
    * The recurring-charges read, apart from the state:
    *   ok     - outflow streams came back
-   *   empty  - the call answered with no outflow streams
+   *   empty  - the call answered with no outflow streams, or Plaid does not
+   *            support it for a connection of loans and investments only
    *   failed - the call failed
    *   null   - not attempted, because the connection was not read
    */
@@ -126,12 +127,14 @@ export interface EngineConnection {
   transactionsTruncated: boolean;
   /**
    * The earliest transaction date received on this connection, as a measure
-   * of how much history the institution has sent; null when none arrived.
+   * of how much history the institution has sent; null when none arrived,
+   * and on a connection of loans and investments only.
    */
   earliestTransactionDate: IsoDate | null;
   /**
    * Whether the institution has sent all of its past transactions: false
-   * while it is still sending them. Missing or null when not known.
+   * while it is still sending them. Missing or null when not known, and
+   * missing on a connection of loans and investments only.
    */
   historicalUpdateComplete?: boolean | null;
   /**

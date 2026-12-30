@@ -925,6 +925,33 @@ function historyWithin(history: Promise<boolean | null>, waitMs: number): Promis
   });
 }
 
+/** The account types that hold neither cash to spend nor card charges. */
+const NO_CASH_OR_CARD_TYPES: ReadonlyArray<EngineAccount["type"]> = [
+  "loan",
+  "investment",
+  "brokerage",
+];
+
+/**
+ * Whether a connection that was read holds loans and investments only. Its
+ * history and its recurring charges then have nothing to say about spending,
+ * and must not hold back or shorten the figures of the user's other banks
+ * (readConnection, readBankData). A connection with no account at all is not
+ * one, nor is one with an account of a type not known here ("other"): neither
+ * shows that no cash account is there.
+ */
+function hasNoCashOrCard(accounts: ReadAccount[]): boolean {
+  return accounts.length > 0 && accounts.every((a) => NO_CASH_OR_CARD_TYPES.includes(a.type));
+}
+
+/**
+ * The codes by which Plaid says that a connection's accounts have no recurring
+ * streams to give, as opposed to a call that failed. Only this one: the codes
+ * for a product not enabled, for no open account and for a missing consent say
+ * nothing of what the accounts hold.
+ */
+const RECURRING_NOT_SUPPORTED_CODES: ReadonlyArray<string> = ["PRODUCTS_NOT_SUPPORTED"];
+
 /** The earliest valid date among the transactions, or null. */
 function earliestDate(transactions: ReadTransaction[]): string | null {
   let earliest: string | null = null;
@@ -1274,6 +1301,11 @@ async function readOnce(
  * sent all of its past transactions (readHistoryComplete). Only a connection
  * that was read waits for that answer; one that failed or was given up returns
  * without it.
+ *
+ * A connection of loans and investments only (hasNoCashOrCard) hands on no word
+ * on its history, and its recurring charges as "empty" when Plaid says it does
+ * not support them there; readBankData gives it no earliest date either. The
+ * log line still carries what was answered.
  */
 async function readConnection(
   index: number,
@@ -1434,10 +1466,13 @@ async function readConnection(
         : await historyWithin(history, PLAID_CALL_TIMEOUT_MS - (Date.now() - startedAtMs));
 
     const { streams, incomeStreams } = read;
+    const noCashOrCard = hasNoCashOrCard(read.accounts);
     const recurringRead: EngineConnection["recurringRead"] = !want.recurring
       ? null
       : streams === null
-        ? "failed"
+        ? noCashOrCard && RECURRING_NOT_SUPPORTED_CODES.includes(read.recurringCode)
+          ? "empty"
+          : "failed"
         : streams.length === 0
           ? "empty"
           : "ok";
@@ -1469,7 +1504,9 @@ async function readConnection(
         recurringRead,
         transactionsTruncated: read.truncated,
         earliestTransactionDate: earliest,
-        ...(historyComplete === null ? {} : { historicalUpdateComplete: historyComplete }),
+        ...(historyComplete === null || noCashOrCard
+          ? {}
+          : { historicalUpdateComplete: historyComplete }),
       },
       accounts: read.accounts,
       transactions: read.transactions,
@@ -1986,7 +2023,9 @@ export async function readBankData(
     }
     engineConnections.push({
       ...c.engine,
-      earliestTransactionDate: earliestDate(kept),
+      // Decided here for the engine: from the transactions kept, and none for
+      // a connection of loans and investments only.
+      earliestTransactionDate: hasNoCashOrCard(r.accounts) ? null : earliestDate(kept),
       invalidTransactions: { duplicate, invalid },
     });
     if (duplicate > 0 || invalid > 0) {
