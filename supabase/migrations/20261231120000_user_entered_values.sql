@@ -18,11 +18,16 @@
 --                          confirmed the answer as it stands; it is null until
 --                          then, and again once the answer changes.
 --   user_tax_question_days the days the user was asked about one tax
---                          deadline, one row per user, deadline and day. Kept
---                          apart from the answers, so that a user who was
---                          asked and did not answer is on record too. The day
---                          is the user's own calendar date, decided by the
---                          server. Rows are added, never changed.
+--                          deadline, one row per user, deadline, kind of
+--                          question and day. The kinds are tax_due and
+--                          tax_complete, the questions those answers belong
+--                          to, and confirm, whether a stored answer still
+--                          holds; each is counted on its own, so all three
+--                          can be on record for one day. Kept apart from the
+--                          answers, so that a user who was asked and did not
+--                          answer is on record too. The day is the user's own
+--                          calendar date, decided by the server. Rows are
+--                          added, never changed.
 --   user_planned_expenses  large expenses the user expects: a label, an
 --                          amount, a date and whether it is the April tax.
 --                          Rows are added, changed in those four columns, and
@@ -47,8 +52,8 @@
 --                                'missing' (no such answer). Only 'confirmed'
 --                                writes.
 --   user_tax_question_day_add    'added', or 'already_added' when that user,
---                                deadline and day are on record; then nothing
---                                is written.
+--                                deadline, kind and day are on record; then
+--                                nothing is written.
 --   user_planned_expense_add     'added'; 'already_added' (the same id with
 --                                the same values, so a repeated request leaves
 --                                one row); 'id_conflict' (the same id with
@@ -150,7 +155,7 @@
 --   drop function if exists public.user_first_use_fix_date(uuid, date);
 --   drop function if exists public.user_tax_answer_save(uuid, date, text, text, bigint);
 --   drop function if exists public.user_tax_answer_confirm(uuid, date, text, text, bigint);
---   drop function if exists public.user_tax_question_day_add(uuid, date, date);
+--   drop function if exists public.user_tax_question_day_add(uuid, date, text, date);
 --   drop function if exists public.user_planned_expense_add(uuid, uuid, text, bigint, date, boolean);
 --   drop function if exists public.user_planned_expense_update(uuid, uuid, text, bigint, date, boolean);
 --   drop function if exists public.user_planned_expense_delete(uuid, uuid);
@@ -252,8 +257,12 @@ create table if not exists public.user_tax_answers (
 create table if not exists public.user_tax_question_days (
   user_id   uuid not null references public.users(id) on delete cascade,
   due_date  date not null,
+  kind      text not null,
   asked_on  date not null,
-  constraint user_tax_question_days_pkey primary key (user_id, due_date, asked_on)
+  constraint user_tax_question_days_kind_known
+    check (kind in ('tax_due', 'tax_complete', 'confirm')),
+  constraint user_tax_question_days_pkey
+    primary key (user_id, due_date, kind, asked_on)
 );
 
 create table if not exists public.user_planned_expenses (
@@ -490,6 +499,7 @@ grant execute on function public.user_tax_answer_confirm(uuid, date, text, text,
 create or replace function public.user_tax_question_day_add(
   p_user_id uuid,
   p_due_date date,
+  p_kind text,
   p_asked_on date
 )
 returns text
@@ -499,14 +509,15 @@ security invoker
 set search_path = ''
 as $$
 begin
-  if p_user_id is null or p_due_date is null or p_asked_on is null then
+  if p_user_id is null or p_due_date is null or p_kind is null
+     or p_asked_on is null then
     raise exception 'user_tax_question_day_add: invalid arguments'
       using errcode = '22023';
   end if;
 
-  insert into public.user_tax_question_days (user_id, due_date, asked_on)
-  values (p_user_id, p_due_date, p_asked_on)
-  on conflict (user_id, due_date, asked_on) do nothing;
+  insert into public.user_tax_question_days (user_id, due_date, kind, asked_on)
+  values (p_user_id, p_due_date, p_kind, p_asked_on)
+  on conflict (user_id, due_date, kind, asked_on) do nothing;
   if found then
     return 'added';
   end if;
@@ -514,9 +525,9 @@ begin
 end
 $$;
 
-revoke all on function public.user_tax_question_day_add(uuid, date, date)
+revoke all on function public.user_tax_question_day_add(uuid, date, text, date)
   from public, anon, authenticated;
-grant execute on function public.user_tax_question_day_add(uuid, date, date)
+grant execute on function public.user_tax_question_day_add(uuid, date, text, date)
   to service_role;
 
 create or replace function public.user_planned_expense_add(
@@ -711,9 +722,10 @@ begin
           'public.user_tax_question_days',
           array['SELECT', 'INSERT'],
           array[]::text[],
-          'user_id uuid not null, due_date date not null, asked_on date not null',
+          'user_id uuid not null, due_date date not null, kind text not null, asked_on date not null',
           array[
-            'user_tax_question_days_pkey PRIMARY KEY (user_id, due_date, asked_on)',
+            'user_tax_question_days_kind_known CHECK ((kind = ANY (ARRAY[''tax_due''::text, ''tax_complete''::text, ''confirm''::text])))',
+            'user_tax_question_days_pkey PRIMARY KEY (user_id, due_date, kind, asked_on)',
             'user_tax_question_days_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE'
           ]
         ),
@@ -849,7 +861,7 @@ begin
         ('public.user_tax_answer_confirm(uuid, date, text, text, bigint)',
          array['search_path=""'],
          array['OWNER EXECUTE', 'service_role EXECUTE']),
-        ('public.user_tax_question_day_add(uuid, date, date)',
+        ('public.user_tax_question_day_add(uuid, date, text, date)',
          array['search_path=""'],
          array['OWNER EXECUTE', 'service_role EXECUTE']),
         ('public.user_planned_expense_add(uuid, uuid, text, bigint, date, boolean)',

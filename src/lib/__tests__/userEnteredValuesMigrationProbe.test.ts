@@ -27,6 +27,8 @@ import path from "path";
  *   a choice of one kind allowed to the other, or the rules on the
  *   kind, the one answer per kind or the order of moments removed -> V10
  *   created_at or the id written by a changed expense             -> V11
+ *   the kind of a question left out of the key or of the repeat
+ *   check, given a default, or its values changed                 -> V12
  */
 
 const raw = readFileSync(
@@ -46,7 +48,7 @@ const FUNCTIONS = [
   "public.user_first_use_fix_date(uuid, date)",
   "public.user_tax_answer_save(uuid, date, text, text, bigint)",
   "public.user_tax_answer_confirm(uuid, date, text, text, bigint)",
-  "public.user_tax_question_day_add(uuid, date, date)",
+  "public.user_tax_question_day_add(uuid, date, text, date)",
   "public.user_planned_expense_add(uuid, uuid, text, bigint, date, boolean)",
   "public.user_planned_expense_update(uuid, uuid, text, bigint, date, boolean)",
   "public.user_planned_expense_delete(uuid, uuid)",
@@ -178,6 +180,18 @@ describe("user-entered values migration", () => {
     expect(sql).toContain("check (kind in ('tax_due', 'tax_complete'))");
     expect(sql).toContain("check (confirmed_at >= answered_at)");
     expect(sql).toContain("unique (user_id, due_date, kind)");
+  });
+
+  it("V12 each kind of question keeps its own row for a day, and must be named", () => {
+    const start = sql.indexOf("create table if not exists public.user_tax_question_days (");
+    const table = sql.slice(start, sql.indexOf("\n);", start));
+    expect(table).toMatch(/\n  kind +text not null,\n/);
+    expect(table).toContain("check (kind in ('tax_due', 'tax_complete', 'confirm'))");
+    expect(table).toContain("primary key (user_id, due_date, kind, asked_on)");
+    const add = body("user_tax_question_day_add");
+    expect(add).toMatch(
+      /p_kind is null[\s\S]*?insert into public\.user_tax_question_days \(user_id, due_date, kind, asked_on\)\s+values \(p_user_id, p_due_date, p_kind, p_asked_on\)\s+on conflict \(user_id, due_date, kind, asked_on\) do nothing;/
+    );
   });
 
   it("V11 a changed expense keeps its id, its user and the moment it was added", () => {

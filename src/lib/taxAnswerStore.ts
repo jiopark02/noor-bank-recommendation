@@ -10,6 +10,7 @@ import {
   type TaxKind,
 } from "@/lib/taxAnswer";
 import { isTaxDeadline } from "@/lib/taxDeadlines";
+import { isTaxQuestionKind, type TaxQuestionKind } from "@/lib/taxQuestion";
 import { readUserRows, rpcWord, type DbFailure } from "@/lib/userValuesDb";
 
 /**
@@ -110,7 +111,8 @@ export async function readTaxAnswers(
 }
 
 /**
- * Records that the user was asked about a deadline today. The day comes from
+ * Records that the user was asked one kind of question about a deadline today.
+ * Each kind has its own row for a day. The day comes from
  * the server's own reading of the user's calendar (resolveToday), so this
  * takes that answer and not a date: a date a browser sent does not fit.
  */
@@ -118,20 +120,31 @@ export async function addTaxQuestionDay(
   client: Pick<SupabaseClient, "rpc">,
   userId: string,
   dueDate: string,
+  questionKind: TaxQuestionKind,
   userToday: UserToday
 ): Promise<{ ok: true; word: "added" | "already_added" } | DbFailure> {
-  if (!isTaxDeadline(dueDate) || !isIsoDate(userToday.today)) return REFUSED;
+  if (!isTaxDeadline(dueDate) || !isTaxQuestionKind(questionKind)) return REFUSED;
+  if (!isIsoDate(userToday.today)) return REFUSED;
   return rpcWord(
     client,
     "user_tax_question_day_add",
-    { p_user_id: userId, p_due_date: dueDate, p_asked_on: userToday.today },
+    {
+      p_user_id: userId,
+      p_due_date: dueDate,
+      p_kind: questionKind,
+      p_asked_on: userToday.today,
+    },
     ["added", "already_added"]
   );
 }
 
-export type TaxQuestionDay = { dueDate: string; askedOn: string };
+export type TaxQuestionDay = {
+  dueDate: string;
+  questionKind: TaxQuestionKind;
+  askedOn: string;
+};
 
-/** Every day the user was asked, in order of day. */
+/** Every day the user was asked, each kind of question on its own, in order of day. */
 export async function readTaxQuestionDays(
   client: Pick<SupabaseClient, "from">,
   userId: string
@@ -139,14 +152,15 @@ export async function readTaxQuestionDays(
   const read = await readUserRows<TaxQuestionDay>(
     client,
     "user_tax_question_days",
-    "due_date,asked_on",
+    "due_date,kind,asked_on",
     userId,
-    ({ due_date, asked_on }) =>
+    ({ due_date, kind, asked_on }) =>
       typeof due_date === "string" &&
       isIsoDate(due_date) &&
+      isTaxQuestionKind(kind) &&
       typeof asked_on === "string" &&
       isIsoDate(asked_on)
-        ? { dueDate: due_date, askedOn: asked_on }
+        ? { dueDate: due_date, questionKind: kind, askedOn: asked_on }
         : null
   );
   if (read.ok) read.rows.sort((a, b) => (a.askedOn < b.askedOn ? -1 : 1));

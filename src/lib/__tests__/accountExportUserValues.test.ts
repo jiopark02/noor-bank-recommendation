@@ -13,6 +13,7 @@ import {
  * Mutations and the test each one turns red:
  *   Y1  a section or one of its columns left out, or user_id exported
  *   Y2  the rows that share a page's last day skipped, or exported twice
+ *   Y4  a kind of question left out where several share a deadline and a day
  *   Y3  a page of one day alone continued, which would lose rows
  */
 
@@ -45,8 +46,8 @@ function reader(tables: Record<string, ExportRow[]>) {
 
 const DAYS = EXPORT_SECTIONS.filter((s) => s.key === "user_tax_question_days");
 
-function day(due: string, asked: string): ExportRow {
-  return { user_id: USER, due_date: due, asked_on: asked };
+function day(due: string, asked: string, kind = "tax_due"): ExportRow {
+  return { user_id: USER, due_date: due, kind, asked_on: asked };
 }
 
 describe("account export: values the user entered", () => {
@@ -65,7 +66,7 @@ describe("account export: values the user entered", () => {
           confirmed_at: "2027-01-03T03:04:05+00:00",
         },
       ],
-      [{ due_date: "2027-04-15", asked_on: "2027-01-03" }],
+      [{ due_date: "2027-04-15", kind: "confirm", asked_on: "2027-01-03" }],
       [
         {
           id,
@@ -101,6 +102,26 @@ describe("account export: values the user entered", () => {
     ];
     const text = (list: ExportRow[]) => list.map((r) => `${r.due_date} ${r.asked_on}`).sort();
     for (const pageSize of [3, 4, 5, 6, 7]) {
+      const result = await buildAccountExport(IDENTITY, reader({ user_tax_question_days: rows }), {
+        sections: DAYS,
+        pageSize,
+      });
+      expect(result.status, String(pageSize)).toBe(200);
+      const out = (result.body as Record<string, ExportRow[]>).user_tax_question_days;
+      expect(text(out), String(pageSize)).toEqual(text(rows));
+    }
+  });
+
+  it("Y4 exports every kind of question asked about one deadline on one day", async () => {
+    const kinds = ["tax_due", "tax_complete", "confirm"];
+    const rows: ExportRow[] = [];
+    for (const asked of ["2027-01-01", "2027-01-02", "2027-01-03"]) {
+      for (const kind of kinds) rows.push(day("2027-04-15", asked, kind));
+    }
+    const text = (list: ExportRow[]) =>
+      list.map((r) => `${r.due_date} ${r.asked_on} ${r.kind}`).sort();
+    // Page ends fall before, inside and after the rows of a day.
+    for (const pageSize of [4, 5, 6, 7, 8, 9, 10]) {
       const result = await buildAccountExport(IDENTITY, reader({ user_tax_question_days: rows }), {
         sections: DAYS,
         pageSize,

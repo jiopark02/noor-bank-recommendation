@@ -272,12 +272,13 @@ export const EXPORT_SECTIONS: readonly ExportSection[] = [
     orderColumn: "id",
     orderKeyType: "uuid",
   },
-  // The days the user was asked about a tax deadline. The key is the user,
-  // the deadline and the day together, so two deadlines can share a day.
+  // The days the user was asked about a tax deadline. The key is the user, the
+  // deadline, the kind of question and the day together, so several rows can
+  // share a day.
   {
     key: "user_tax_question_days",
     table: "user_tax_question_days",
-    columns: "due_date, asked_on",
+    columns: "due_date, kind, asked_on",
     filterColumn: "user_id",
     orderColumn: "asked_on",
     orderColumnRepeats: true,

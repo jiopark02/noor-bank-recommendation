@@ -20,6 +20,7 @@ import {
   readTaxQuestionDays,
   saveTaxAnswer,
 } from "../taxAnswerStore";
+import { TaxQuestionKind } from "../taxQuestion";
 import { USER_AMOUNT_MAX_CENTS } from "../userAmount";
 
 /**
@@ -33,6 +34,8 @@ import { USER_AMOUNT_MAX_CENTS } from "../userAmount";
  *   S4  a read without the user filter, or a bad row skipped
  *   S5  the asked day taken from anything but the server's today
  *   S6  a limit of the application and of the tables made to differ
+ *   S8  the kind of a question left out, merged with another, or mixed with
+ *       the kind of an answer
  *   S7  the kind left out of a save or a confirmation, or a stored kind or
  *       confirmation dropped or accepted in another form
  */
@@ -136,6 +139,7 @@ describe("stores of user-entered values", () => {
       { kind: "tax_complete", choice: "complete" },
       { kind: "tax_complete", amountCents: null },
       { kind: "other" },
+      { kind: "confirm" },
       { kind: undefined },
       { kind: "toString" },
       { choice: "none" },
@@ -151,10 +155,16 @@ describe("stores of user-entered values", () => {
         expect(result, JSON.stringify(over)).toEqual({ ok: false, code: "refused" });
       }
     }
-    expect(await addTaxQuestionDay(client, "user-a", "2027-04-16", TODAY)).toEqual({
-      ok: false,
-      code: "refused",
-    });
+    const due = TaxQuestionKind.TaxDue;
+    const none = { ...TODAY, today: "2027-02-30" };
+    for (const result of [
+      await addTaxQuestionDay(client, "user-a", "2027-04-16", due, TODAY),
+      await addTaxQuestionDay(client, "user-a", "2027-04-15", due, none),
+      await addTaxQuestionDay(client, "user-a", "2027-04-15", "other" as never, TODAY),
+      await addTaxQuestionDay(client, "user-a", "2027-04-15", undefined as never, TODAY),
+    ]) {
+      expect(result).toEqual({ ok: false, code: "refused" });
+    }
     expect(await deletePlannedExpense(client, "user-a", "x")).toEqual({
       ok: false,
       code: "refused",
@@ -190,7 +200,7 @@ describe("stores of user-entered values", () => {
       () => saveTaxAnswer(client, "user-a", TAX),
       () => confirmTaxAnswer(client, "user-a", TAX),
       () => readTaxAnswers(client, "user-a"),
-      () => addTaxQuestionDay(client, "user-a", "2027-04-15", TODAY),
+      () => addTaxQuestionDay(client, "user-a", "2027-04-15", TaxQuestionKind.Confirm, TODAY),
       () => readTaxQuestionDays(client, "user-a"),
     ];
     for (const call of calls) {
@@ -217,7 +227,14 @@ describe("stores of user-entered values", () => {
         ok: false,
         code: "bad_answer",
       });
-      expect((await addTaxQuestionDay(client, "user-a", "2027-04-15", TODAY)).ok).toBe(false);
+      const asked = await addTaxQuestionDay(
+        client,
+        "user-a",
+        "2027-04-15",
+        TaxQuestionKind.TaxDue,
+        TODAY
+      );
+      expect(asked.ok).toBe(false);
     }
     const args = {
       p_user_id: "user-a",
@@ -254,12 +271,15 @@ describe("stores of user-entered values", () => {
     answer = { data: [row, { ...row, amount_cents: null }], error: null };
     expect(await readPlannedExpenses(client, "user-a")).toEqual({ ok: false, code: "bad_row" });
 
-    answer = { data: [{ due_date: "2027-04-15", asked_on: "2027-04-01" }], error: null };
+    const asked = { due_date: "2027-04-15", kind: "confirm", asked_on: "2027-04-01" };
+    answer = { data: [asked], error: null };
     expect(await readTaxQuestionDays(client, "user-a")).toEqual({
       ok: true,
-      rows: [{ dueDate: "2027-04-15", askedOn: "2027-04-01" }],
+      rows: [
+        { dueDate: "2027-04-15", questionKind: TaxQuestionKind.Confirm, askedOn: "2027-04-01" },
+      ],
     });
-    answer = { data: [{ due_date: "2027-04-15", asked_on: null }], error: null };
+    answer = { data: [asked, { ...asked, asked_on: null }], error: null };
     expect((await readTaxQuestionDays(client, "user-a")).ok).toBe(false);
 
     for (const made of reads) expect(made.filters).toEqual([["user_id", "user-a"]]);
@@ -273,16 +293,46 @@ describe("stores of user-entered values", () => {
 
   it("S5 the asked day is the server's reading of the user's today", async () => {
     answer = { data: "already_added", error: null };
-    expect(await addTaxQuestionDay(client, "user-a", "2027-04-15", TODAY)).toEqual({
-      ok: true,
-      word: "already_added",
-    });
+    expect(
+      await addTaxQuestionDay(client, "user-a", "2027-04-15", TaxQuestionKind.TaxDue, TODAY)
+    ).toEqual({ ok: true, word: "already_added" });
     expect(rpcCalls).toEqual([
       [
         "user_tax_question_day_add",
-        { p_user_id: "user-a", p_due_date: "2027-04-15", p_asked_on: "2027-04-01" },
+        {
+          p_user_id: "user-a",
+          p_due_date: "2027-04-15",
+          p_kind: "tax_due",
+          p_asked_on: "2027-04-01",
+        },
       ],
     ]);
+  });
+
+  it("S8 three kinds of question about one deadline on one day are three records", async () => {
+    const kinds = [TaxQuestionKind.TaxDue, TaxQuestionKind.TaxComplete, TaxQuestionKind.Confirm];
+    answer = { data: "added", error: null };
+    for (const kind of kinds) {
+      expect(await addTaxQuestionDay(client, "user-a", "2027-04-15", kind, TODAY)).toEqual({
+        ok: true,
+        word: "added",
+      });
+    }
+    expect(rpcCalls.map(([, args]) => args.p_kind)).toEqual(["tax_due", "tax_complete", "confirm"]);
+
+    const rows = kinds.map((kind) => ({
+      due_date: "2027-04-15",
+      kind,
+      asked_on: "2027-04-01",
+    }));
+    answer = { data: rows, error: null };
+    const read = await readTaxQuestionDays(client, "user-a");
+    expect(read.ok && read.rows.map((r) => r.questionKind).sort()).toEqual(kinds.slice().sort());
+
+    for (const kind of [null, undefined, "other"]) {
+      answer = { data: [{ ...rows[0], kind }], error: null };
+      expect(await readTaxQuestionDays(client, "user-a")).toEqual({ ok: false, code: "bad_row" });
+    }
   });
 
   it("S7 a save and a confirmation carry the kind, and a read carries both moments", async () => {
@@ -363,6 +413,8 @@ describe("stores of user-entered values", () => {
       const list = choices.map((c) => `'${c}'`).join(", ");
       expect(sql).toContain(`(kind = '${kind}' and choice in (${list}))`);
     }
+    const questions = Object.values(TaxQuestionKind).map((k) => `'${k}'`).join(", ");
+    expect(sql).toContain(`check (kind in (${questions}))`);
     expect(sql).toContain("label !~ '[\\u0001-\\u001F\\u007F-\\u009F]'");
     for (const unit of [0x01, 0x1f, 0x7f, 0x9f]) {
       expect(isPlannedExpenseLabel(`a${String.fromCharCode(unit)}`), String(unit)).toBe(false);
