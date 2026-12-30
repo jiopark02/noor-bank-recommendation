@@ -37,9 +37,11 @@ import {
   creditUsedCents,
   formatCents,
   isNoActiveConnectionMessage,
+  joinNames,
   parseFinanceSummaryResponse,
   parseSummaryInsights,
   pickFields,
+  unreadCauseNotes,
   type FieldsOf,
   type InsightMissing,
   type ScreenInsights,
@@ -884,20 +886,21 @@ export function selectedSpendingRow(rows: SpendingRow[], month: string): Spendin
 
 // ---- the top line -------------------------------------------------------------------
 
-function joinNames(names: string[]): string {
-  if (names.length === 1) return names[0];
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
-
-/** The one line at the top: banks not read, else a data problem, else none. */
+/**
+ * The one line at the top: banks not read, else a data problem, else none. A
+ * bank the summary gives a cause for is told by that cause's sentence
+ * (unreadCauseNotes), after the sentence naming the other banks, if any.
+ */
 export function planTopNote(
   connections: ScreenSummaryResponse["connections"],
   dataProblem: boolean
 ): string | null {
-  const banks = banksNotRead(connections);
-  if (banks.length > 0) {
-    return `We couldn't read ${joinNames(banks)}, so parts of this page are missing.`;
-  }
+  const { notes, others } = unreadCauseNotes(connections);
+  const sentences =
+    others.length > 0
+      ? [`We couldn't read ${joinNames(others)}, so parts of this page are missing.`].concat(notes)
+      : notes;
+  if (sentences.length > 0) return sentences.join(" ");
   return dataProblem ? PLAN_DATA_PROBLEM_NOTE : null;
 }
 

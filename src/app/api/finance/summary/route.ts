@@ -19,6 +19,7 @@ import {
   READ_WINDOW_DAYS,
   bankWindow,
   displayTransactions,
+  engineNowIso,
   engineProfileOf,
   liveAdapterDeps,
   loggedErrorName,
@@ -52,8 +53,8 @@ function settingsUnavailable(code: string): NextResponse {
  * user's accounts, the finance engine's summary over them, the insights read
  * from the same engine answer, the transactions of the display window, and
  * each bank connection's status with when that bank last sent its
- * transactions. Every amount on
- * those screens comes from here; the screens only format it.
+ * transactions or, for some banks that were not read, why (UnreadCause).
+ * Every amount on those screens comes from here; the screens only format it.
  *
  * The user is the verified token's user. Two body fields are read:
  *   - `timeZone`, the browser's IANA zone: it decides which calendar date is
@@ -124,7 +125,8 @@ export async function POST(request: NextRequest) {
     }
 
     // Read the clock and decide "today" once: the read window, the cash-flow
-    // period and every date the engine works out come from this one date.
+    // period and every date the engine works out come from this one date. Only
+    // the engine's `now` is taken later, after the banks are read (engineNowIso).
     const now = new Date();
     const userToday = resolveToday(auth.body.timeZone, now);
     const { today } = userToday;
@@ -168,7 +170,7 @@ export async function POST(request: NextRequest) {
           read,
           {
             ...userToday,
-            nowIso: now.toISOString(),
+            nowIso: engineNowIso(now),
             readWindow,
             period,
           },

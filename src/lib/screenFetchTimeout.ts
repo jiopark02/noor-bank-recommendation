@@ -20,11 +20,15 @@
  *
  * It must be longer than the sum of the summary route's per-call waits for
  * Plaid's response headers. One connection makes its Plaid calls one after
- * another (the accounts, every transactions page up to the adapter's page
- * limit, and the recurring streams), and the adapter's per-call limit bounds
- * each call's wait for the response headers; connections are read side by
- * side, so their number does not add to it. That sum does not bound the route:
- * after the headers a call is limited only per idle gap while its body
+ * another (the Item, every transactions page up to the adapter's page limit,
+ * the recurring streams, the accounts, and the Item again), and the adapter's
+ * per-call limit bounds each call's wait for the response headers; connections
+ * are read side by side, so their number does not add to it. A connection read
+ * again stays inside the same sum: the adapter starts another read only while
+ * that read's calls still fit in it (BANK_READ_BUDGET_MS). The one call made
+ * beside them, /transactions/sync, starts with the first and is waited for no
+ * longer than one call's limit, so it adds nothing. That sum does not bound the
+ * route: after the headers a call is limited only per idle gap while its body
  * arrives, and the route's own authentication and database reads have no limit
  * in code, so the margin this value adds over the sum leaves room for them
  * without bounding them. A test holds the relation, so raising the page limit

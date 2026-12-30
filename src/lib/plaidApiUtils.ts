@@ -356,12 +356,16 @@ export async function countPlaidConnections(
  * `status` is deliberately left as `string | null` rather than narrowed to
  * "active" | "error": the live schema is unverified, and the CHECK constraint in
  * the migration passes NULL. Callers compare it to "active" and that is enough.
+ *
+ * `created_at` is null-able for the same reason: the column has a default but no
+ * NOT NULL. The bank read takes a connection's age from it.
  */
 interface PlaidConnectionView {
   access_token: string;
   item_id: string;
   institution_name: string | null;
   status: string | null;
+  created_at: string | null;
 }
 
 /**

@@ -130,6 +130,11 @@ export interface EngineConnection {
    */
   earliestTransactionDate: IsoDate | null;
   /**
+   * Whether the institution has sent all of its past transactions: false
+   * while it is still sending them. Missing or null when not known.
+   */
+  historicalUpdateComplete?: boolean | null;
+  /**
    * Transactions the caller received on this connection but left out of
    * `transactions`: `duplicate` repeats a transaction already kept for the
    * same account, `invalid` could not be used at all. Optional; a missing or

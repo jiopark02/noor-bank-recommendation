@@ -13,7 +13,9 @@
 //     connection was read (a bank that could not be read may hold a card
 //     balance the number would miss) and the figure was computed.
 //   - Each connection that was not read gets one action: re-link for a login
-//     problem, wait while Plaid is still importing, retry otherwise.
+//     problem, wait while Plaid is still importing, retry otherwise. A bank
+//     that kept updating, or whose last update is not known, is told as that
+//     instead when the body says so (unreadCauseOf), with nothing to press.
 //   - Unknown recurring charges render as "Unknown", never as $0.00.
 //   - Figures or a transaction list over a period that may be incomplete
 //     carry one line saying so.
@@ -42,6 +44,7 @@ import type {
   DisplayTransaction,
   FinanceSummaryResponse,
   RouteInsights,
+  UnreadCause,
 } from "./plaidEngineAdapter";
 import { relinkNoticeMessage, type RelinkNotice } from "./relinkNotice";
 
@@ -56,7 +59,7 @@ export type MoneyDisplayState = "ready" | "none" | "unavailable" | "loading";
 export type SummaryFetchState = "idle" | "loading" | "loaded" | "failed";
 
 export interface BankAction {
-  kind: "relink" | "wait" | "retry";
+  kind: "relink" | "wait" | "retry" | "updating" | "unconfirmed";
   itemId: string;
   institutionName: string;
 }
@@ -175,11 +178,11 @@ export function formatInstantDay(value: string, timeZone: string | null): string
 }
 
 /**
- * Said when a bank that was read has no last update time. The cause is not
- * known here (the bank sent none, our read of it failed, or the value was
- * dropped on the way), so the sentence names none. It is said whether one
- * bank or several were read, so it does not count banks. Money and Plan both
- * show it.
+ * Said when a bank that was read has no last update time: the value it sent
+ * was not a usable instant and was dropped on the way. (A bank that sent none,
+ * or whose time could not be read, is not one that was read.) The sentence
+ * names no cause. It is said whether one bank or several were read, so it does
+ * not count banks. Money and Plan both show it.
  */
 export const UPDATE_TIME_UNKNOWN = "Update time unavailable.";
 
@@ -254,8 +257,23 @@ export function browserTimeZone(): string | null {
   }
 }
 
+/**
+ * The cause a summary gives for a connection that was not read, or null. A
+ * cause counts only beside the status it goes with. A body without one, or
+ * with a value this module does not know, gives null, and the screens say
+ * what the status alone says.
+ */
+export function unreadCauseOf(c: { status: string; cause?: unknown }): UnreadCause | null {
+  if (c.status === "failed" && c.cause === "updating") return "updating";
+  if (c.status === "syncing" && c.cause === "update_unknown") return "update_unknown";
+  return null;
+}
+
 function actionFor(c: BankConnectionStatus): BankAction | null {
   const institutionName = c.institutionName || UNNAMED_BANK;
+  const cause = unreadCauseOf(c);
+  if (cause === "updating") return { kind: "updating", itemId: c.itemId, institutionName };
+  if (cause === "update_unknown") return { kind: "unconfirmed", itemId: c.itemId, institutionName };
   switch (c.status) {
     case "ok":
       return null;
@@ -317,6 +335,45 @@ export function banksNotRead(connections: BankConnectionStatus[]): string[] {
     if (names.indexOf(name) < 0) names.push(name);
   }
   return names;
+}
+
+/** Names as one phrase: "A", "A and B", "A, B and C". */
+export function joinNames(names: string[]): string {
+  if (names.length === 1) return names[0];
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+function updatingSentence(names: string[]): string {
+  return names.length === 1
+    ? `${names[0]} is updating its information right now. Check back in a few minutes.`
+    : `${joinNames(names)} are updating their information right now. Check back in a few minutes.`;
+}
+
+function updateUnknownSentence(names: string[]): string {
+  return names.length === 1
+    ? `We can't tell when ${names[0]} last updated, so its accounts aren't included here.`
+    : `We can't tell when ${joinNames(names)} last updated, so their accounts aren't included here.`;
+}
+
+/**
+ * The connections that were not read, by whether the summary says why:
+ *   notes   one sentence for the banks that kept updating, then one for the
+ *           banks whose last update is not known; none for a cause no bank has
+ *   others  the names of the rest (banksNotRead's names and order)
+ * Each name is said once in a sentence and once in `others`.
+ */
+export function unreadCauseNotes(connections: BankConnectionStatus[]): {
+  notes: string[];
+  others: string[];
+} {
+  const having = (cause: UnreadCause | null) =>
+    banksNotRead(connections.filter((c) => unreadCauseOf(c) === cause));
+  const updating = having("updating");
+  const unknown = having("update_unknown");
+  const notes: string[] = [];
+  if (updating.length > 0) notes.push(updatingSentence(updating));
+  if (unknown.length > 0) notes.push(updateUnknownSentence(unknown));
+  return { notes, others: having(null) };
 }
 
 export function decideBankView(input: {
@@ -426,6 +483,10 @@ export function describeBankAction(action: BankAction): string {
       return `${action.institutionName} needs you to sign in again.`;
     case "wait":
       return `${action.institutionName} is still importing your transactions. Check back shortly.`;
+    case "updating":
+      return updatingSentence([action.institutionName]);
+    case "unconfirmed":
+      return updateUnknownSentence([action.institutionName]);
     default:
       return `We couldn't reach ${action.institutionName} just now. Try again in a moment.`;
   }
@@ -465,13 +526,19 @@ export const CONNECTION_STATUS_LABEL_OK = "Connected";
 export const CONNECTION_STATUS_LABEL_LOGIN_REQUIRED = "Sign-in needed";
 export const CONNECTION_STATUS_LABEL_SYNCING = "Importing";
 export const CONNECTION_STATUS_LABEL_FAILED = "Couldn't reach";
+export const CONNECTION_STATUS_LABEL_UPDATING = "Updating";
+export const CONNECTION_STATUS_LABEL_UPDATE_UNKNOWN = "Not included";
 
 /**
- * The short label for what a summary said about one connection, or null for
- * any value that is not one of the summary's statuses. Decided by a switch,
- * never by a lookup in an object: a value such as "constructor" has no label.
+ * The short label for what a summary said about one connection, its cause
+ * (unreadCauseOf) before its status, or null for any value that is not one of
+ * the summary's statuses. Decided by a switch, never by a lookup in an
+ * object: a value such as "constructor" has no label.
  */
-export function connectionStatusLabel(status: string): string | null {
+export function connectionStatusLabel(status: string, cause?: unknown): string | null {
+  const known = unreadCauseOf({ status, cause });
+  if (known === "updating") return CONNECTION_STATUS_LABEL_UPDATING;
+  if (known === "update_unknown") return CONNECTION_STATUS_LABEL_UPDATE_UNKNOWN;
   switch (status) {
     case "ok":
       return CONNECTION_STATUS_LABEL_OK;
@@ -515,8 +582,9 @@ export function linkedBankRows(
     let statusLabel: string | null = null;
     if (response !== null) {
       for (let j = 0; j < response.connections.length; j++) {
-        if (response.connections[j].itemId !== itemId) continue;
-        statusLabel = connectionStatusLabel(response.connections[j].status);
+        const c: BankConnectionStatus = response.connections[j];
+        if (c.itemId !== itemId) continue;
+        statusLabel = connectionStatusLabel(c.status, c.cause);
         break;
       }
     }
@@ -536,7 +604,9 @@ export function linkedBankRows(
 //     failed read (null), never something drawn as $NaN or a crash;
 //   - a field the screens read that is not listed is a type error, because
 //     the screens only ever see the listed type;
-//   - fields that are not listed may be present and are ignored.
+//   - fields that are not listed may be present and are ignored, except a
+//     connection's `cause`: it is optional, so it is not listed, and it is
+//     read only through unreadCauseOf, which takes anything unknown as none.
 // RouteBodiesSatisfyScreenFields fails to compile when a listed field
 // disagrees with what the routes declare they send.
 

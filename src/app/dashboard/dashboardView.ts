@@ -26,6 +26,10 @@
 //     Plan (connectionsUpdatedLine). A bank that needs signing in again adds
 //     one Reconnect link to that line, whatever the status says, and to the
 //     sentence drawn when no bank could be read.
+//   - A bank that was not read for a cause the summary gives is told by that
+//     cause's sentence (unreadCauseNotes): under the update line when other
+//     banks were read, and in place of the sentence for no bank read when
+//     every bank has such a cause.
 //   - What the user owns and owes is the Plan screen's figure, from the same
 //     function (planNetWorth), as one number (netWorthFigure). When that
 //     figure has no line to draw, a sentence here says why, and the accounts
@@ -40,6 +44,7 @@ import {
   connectionsUpdatedLine,
   dashboardStatus,
   missingBanksNote,
+  unreadCauseNotes,
   type BankView,
   type ComingUpRow,
   type DashboardLink,
@@ -114,8 +119,8 @@ export type NetWorthBlock = Exclude<NetWorthFigure, { kind: "hidden" }> | { kind
  *   none        - no bank connected: draw `line` and `link`, no amount
  *   unavailable - the load failed, or no bank could be read: draw `line`
  *                 and its Reconnect link when not null, no amount
- *   ready       - draw the update line with its Reconnect link and the
- *                 status card
+ *   ready       - draw the update line with its Reconnect link, each of
+ *                 `notes` under it, and the status card
  * Every kind carries `comingUp` and `netWorth`, drawn in their own frames
  * under the status. Only unavailable and ready carry a Reconnect link: while
  * loading and with no bank connected there is no bank to sign in to again.
@@ -137,6 +142,8 @@ export type DashboardMoney =
       updated: string | null;
       /** Drawn at the end of the update line while a bank needs signing in again. */
       reconnect: DashboardLink | null;
+      /** Why some banks were not read, one sentence per cause; usually empty. */
+      notes: string[];
       status: DashboardStatus;
       comingUp: ComingUpBlock;
       netWorth: NetWorthBlock;
@@ -157,6 +164,17 @@ export interface DashboardInput {
 
 function comingUpSays(line: string): ComingUpBlock {
   return { kind: "line", line, link: null };
+}
+
+/**
+ * What is said when no figure could be drawn: DASHBOARD_NOT_READ, or the
+ * causes' own sentences when banks answered and every one has a cause. A
+ * failed load lists no action, so it is always DASHBOARD_NOT_READ.
+ */
+function notReadLine(view: BankView, response: ScreenSummaryResponse | null): string {
+  if (view.actions.length === 0 || response === null) return DASHBOARD_NOT_READ;
+  const { notes, others } = unreadCauseNotes(response.connections);
+  return notes.length > 0 && others.length === 0 ? notes.join(" ") : DASHBOARD_NOT_READ;
 }
 
 function netWorthSays(line: string, notCounted: string[] = []): NetWorthBlock {
@@ -183,7 +201,7 @@ export function dashboardMoney(input: DashboardInput): DashboardMoney {
   if (view.figures !== "ready" || response === null || response.summary === null) {
     return {
       kind: "unavailable",
-      line: DASHBOARD_NOT_READ,
+      line: notReadLine(view, response),
       reconnect,
       comingUp: comingUpSays(COMING_UP_NOT_READ),
       netWorth: netWorthSays(NET_WORTH_NOT_READ),
@@ -197,6 +215,7 @@ export function dashboardMoney(input: DashboardInput): DashboardMoney {
     kind: "ready",
     updated: connectionsUpdatedLine(response.connections, input.timeZone),
     reconnect,
+    notes: unreadCauseNotes(response.connections).notes,
     status: dashboardStatus(view, summary, input.nextAction),
     comingUp:
       coming === null

@@ -246,7 +246,7 @@ function fakePlaid(scripts: Record<string, Script>) {
       const s = scripts[req.access_token] ?? {};
       if (s.item === "throw") throw new Error("thrown before the call");
       if (s.item instanceof Error) return Promise.reject(s.item);
-      const last = s.item ? s.item.lastSuccessfulUpdate : null;
+      const last = s.item ? s.item.lastSuccessfulUpdate : "2026-11-11T03:00:00Z";
       const data: ItemGetResponse = {
         item: { ...ITEM, available_products: [], billed_products: [] },
         status: { transactions: { last_successful_update: last, last_failed_update: null } },
@@ -891,7 +891,7 @@ describe("connection status", () => {
  *   - inflow streams dropped or mixed into the outflow list  -> "inflow streams …"
  *   - a stream's category, account or transaction ids dropped -> "a stream carries …"
  *   - merchant_entity_id dropped                             -> "a transaction carries …"
- *   - an /item/get failure turned into a connection status   -> "the Item's last update …"
+ *   - an /item/get failure read as an unchanged bank         -> "the Item's last update …"
  *   - a duplicate key built from part of the description     -> "the duplicate key …"
  *   - the duplicate key built from readable text             -> "the duplicate key …"
  *   - the recurring-without-accounts guard removed           -> "refuses recurring without accounts …"
@@ -962,10 +962,10 @@ describe("engine input fields", () => {
     expect(toDisplayTransaction(read.transactions[0])).not.toHaveProperty("merchantEntityId");
   });
 
-  it("the Item's last update is carried, and its failure changes no status", async () => {
+  it("the Item's last update is carried, and its failure fails the connection with no data", async () => {
     const ok = fakePlaid({ TOKEN_1: { item: { lastSuccessfulUpdate: "2026-11-11T03:00:00Z" } } });
     const read = await readBankData(USER, [row(1)], ALL, RANGE, deps(ok.plaid));
-    expect(ok.calls.item).toEqual([{ access_token: "TOKEN_1" }]);
+    expect(ok.calls.item).toEqual([{ access_token: "TOKEN_1" }, { access_token: "TOKEN_1" }]);
     expect(read.engineConnections[0]).toMatchObject({
       state: "ok",
       lastSuccessfulUpdate: "2026-11-11T03:00:00Z",
@@ -974,9 +974,9 @@ describe("engine input fields", () => {
     for (const item of [plaidError("INTERNAL_SERVER_ERROR"), "throw" as const]) {
       const failing = fakePlaid({ TOKEN_1: { item } });
       const r = await readBankData(USER, [row(1)], ALL, RANGE, deps(failing.plaid));
-      expect(r.connections[0].status).toBe("ok");
-      expect(r.engineConnections[0]).toMatchObject({ state: "ok", lastSuccessfulUpdate: null });
-      expect(r.transactions).toHaveLength(1);
+      expect(r.connections[0].status).toBe("failed");
+      expect(r.engineConnections[0]).toMatchObject({ state: "failed", lastSuccessfulUpdate: null });
+      expect(r.transactions).toHaveLength(0);
     }
   });
 
@@ -1539,10 +1539,10 @@ describe("transaction filter", () => {
 // ---- read options ---------------------------------------------------------------
 //
 // The summary route calls readBankData with no options. These hold that its
-// reads are then made as before the options existed: the Item read alongside
-// the accounts, request options of exactly { timeout } on every call, and no
-// origin on any log line. Each option is then shown to do what it says, on
-// its own and together.
+// reads are then made in full: the Item read before and after the data,
+// request options of exactly { timeout } on every call, and no origin on any
+// log line. Each option is then shown to do what it says, on its own and
+// together.
 
 type RecordedCall = { method: string; token: string; options: unknown };
 
@@ -1601,6 +1601,7 @@ describe("read options", () => {
     await readBankData(USER, OPTION_ROWS, ALL, RANGE, deps(plaid));
 
     expect(recorded.filter((c) => c.method === "itemGet").map((c) => c.token).sort()).toEqual([
+      "TOKEN_1",
       "TOKEN_1",
       "TOKEN_2",
     ]);

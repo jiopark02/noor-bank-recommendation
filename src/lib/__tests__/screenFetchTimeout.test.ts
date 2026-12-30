@@ -81,13 +81,14 @@ describe("withFetchTimeout", () => {
 
 describe("the screens' limit", () => {
   it("outlasts the sum of one connection's per-call Plaid header waits", () => {
-    // One connection's calls run one after another: the accounts, up to the
-    // page limit of transactions pages, and the recurring streams, each with
-    // its wait for the response headers under the adapter's per-call limit.
+    // One connection's calls run one after another: the Item, up to the page
+    // limit of transactions pages, the recurring streams, the accounts, and
+    // the Item again, each with its wait for the response headers under the
+    // adapter's per-call limit. Reading again stays inside that sum.
     // Connections run side by side. The sum leaves out each body's time after
     // its headers, limited only per idle gap, and the route's own reads, which
     // have no limit in code.
-    const longestPlaidWait = (MAX_TRANSACTION_PAGES + 2) * PLAID_CALL_TIMEOUT_MS;
+    const longestPlaidWait = (MAX_TRANSACTION_PAGES + 4) * PLAID_CALL_TIMEOUT_MS;
     expect(BANK_SCREEN_FETCH_TIMEOUT_MS).toBeGreaterThan(longestPlaidWait);
   });
 

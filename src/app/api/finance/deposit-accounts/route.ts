@@ -16,6 +16,7 @@ import { logSafeCode } from "@/lib/householdInvite";
 import {
   READ_WINDOW_DAYS,
   bankWindow,
+  engineNowIso,
   everyConnectionRead,
   liveAdapterDeps,
   loggedErrorName,
@@ -173,8 +174,9 @@ async function evaluateFor(userId: string, timeZone: unknown): Promise<NextRespo
     return failed(503, "CATALOG_UNAVAILABLE");
   }
 
-  // The clock is read once: the read window, the cash-flow period and every
-  // date the engine works out come from this one date.
+  // "Today" is decided once: the read window, the cash-flow period and every
+  // date the engine works out come from this one date. Only the engine's `now`
+  // is taken later, after the banks are read (engineNowIso).
   const now = new Date();
   const userToday = resolveToday(timeZone, now);
   const readWindow = bankWindow(userToday.today, READ_WINDOW_DAYS);
@@ -205,7 +207,7 @@ async function evaluateFor(userId: string, timeZone: unknown): Promise<NextRespo
     read,
     {
       ...userToday,
-      nowIso: now.toISOString(),
+      nowIso: engineNowIso(now),
       readWindow,
       period,
     },

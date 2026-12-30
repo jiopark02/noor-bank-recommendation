@@ -175,6 +175,10 @@ vi.mock("../plaid", () => ({
         data: { outflow_streams: bank.outflow ?? [], inflow_streams: bank.inflow ?? [] },
       };
     },
+    async transactionsSync(request: Obj, options?: Obj) {
+      plaidCall("transactionsSync", request, options);
+      return { data: { transactions_update_status: "HISTORICAL_UPDATE_COMPLETE" } };
+    },
   },
 }));
 
@@ -400,8 +404,10 @@ describe("full read", () => {
     expect(state.plaidCalls.map((c) => c.call).sort()).toEqual([
       "accountsGet",
       "itemGet",
+      "itemGet",
       "transactionsGet",
       "transactionsRecurringGet",
+      "transactionsSync",
     ]);
     for (const c of state.plaidCalls) {
       expect(c.options?.timeout, c.call).toBe(10_000);
