@@ -7,7 +7,8 @@
 #   by omission: an inventory nobody enumerated contains no claim to check.
 #   So this pass is mostly census -- routes, pages, directories, dependencies,
 #   table references -- plus a few grep-level checks and a verbatim copy of
-#   CLAUDE.md, so that later passes interpret facts instead of producing them.
+#   CLAUDE.md and the rule files under .claude/rules/, so that later passes
+#   interpret facts instead of producing them.
 #
 # GUARANTEES
 #   Reads the repository; writes only audit/L0b-evidence.txt and the scratch
@@ -142,7 +143,7 @@ deps_of() {
 
 printf '%s\n' \
   "LOCAL EVIDENCE - DO NOT SHARE, COMMIT OR PUBLISH." \
-  "It holds verbatim repository content (grep hits, CLAUDE.md, file listings), which can include secret values." \
+  "It holds verbatim repository content (grep hits, CLAUDE.md, the rule files, file listings), which can include secret values." \
   "A complete run ends with a FAILURES line and a closing banner; a file without them is incomplete." >> "$OUT"
 
 
@@ -283,13 +284,17 @@ fi
 
 
 # ---------------------------------------------------------------------------
-section "27. CLAUDE.md VERBATIM"
+section "27. CLAUDE.md AND .claude/rules/*.md VERBATIM"
 # ---------------------------------------------------------------------------
-sub "CLAUDE.md with line numbers"
-if [ -f CLAUDE.md ]; then cat -n CLAUDE.md >> "$OUT" || fail_note "cat CLAUDE.md" "$?"; else printf '%s\n' "[absent]" >> "$OUT"; fi
+# An unmatched glob stays as its own text, which is then reported as absent.
+for f in CLAUDE.md .claude/rules/*.md
+do
+  sub "$f with line numbers"
+  if [ -f "$f" ]; then cat -n "$f" >> "$OUT" || fail_note "cat $f" "$?"; else printf '%s\n' "[absent]" >> "$OUT"; fi
+done
 
-sub "every backticked identifier-shaped token in CLAUDE.md (candidates to verify against code)"
-gr "$TMP" -oE '`[A-Za-z_][A-Za-z0-9_.]{2,}`' CLAUDE.md
+sub "every backticked identifier-shaped token in CLAUDE.md and the rule files (candidates to verify against code)"
+gr "$TMP" -ohE '`[A-Za-z_][A-Za-z0-9_.]{2,}`' CLAUDE.md .claude/rules/*.md
 tr -d '`' < "$GR_OUT" | sort -u >> "$OUT"
 printf '%s\n' "[end]" >> "$OUT"
 

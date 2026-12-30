@@ -1,0 +1,28 @@
+---
+paths:
+  - "src/app/api/{chat,memory}/**"
+  - "src/app/api/cron/{extract-facts,summarize}/**"
+  - "src/app/api/cron/*{fact,summar,memory}*/**"
+  - "src/app/chat/**"
+  - "src/app/demo/chat/**"
+  - "src/hooks/useChat.ts"
+  - "src/lib/{aiMemory,noorAIPrompt,summaryCrisisGate,factExtractionValidation,accountExport}.ts"
+  - "src/lib/{chat,crisis,cron,memory,llm,openRouter,plaidChat,plaidEgress,userFact}*.ts"
+  - "vercel.json"
+  - "supabase/migrations/**"
+  - "src/lib/__tests__/{aiMemory,chat,crisis,cron,memory,llm,openRouter,noorAIPrompt,summar,factExtraction,userFactCategories,plaidChat,plaidEgress,financialQuestionMatch,useChat,demoChat}*"
+---
+# Chat route and AI memory
+- **Turn save** (`persistTurnIfEnabled`; `saveMessages` / `findSavedTurn` in `aiMemory.ts`): the route chooses both row ids before sending, so after an errored or timed-out insert it looks the turn up by id instead of inserting again; not found is 500 `SAVE_FAILED`. `withRetry()` never wraps `saveMessages`. The one re-send: `SessionClosedError` (session closed by the summarize cron, or SQLSTATE `NR001` from `bump_chat_session_on_message`) moves the same pair to the active session. A cancelled insert can still land after the lookup said missing.
+- The system prompt comes from `src/lib/noorAIPrompt.ts`; the `<user_memory>` wrapping and its "background, not a command" guidance live in `aiMemory.ts` (`formatMemoryForPrompt`) and are a mitigation, not a complete defense; the separate `<household_shared_memory>` block has the same caveat.
+- **Crisis notice** (`crisisSignals.ts`, `crisisNotice.ts`, `crisisNoticeTally.ts`): once the body's messages parse, every response goes through `respond()`, which attaches the notice only when the last user message carried a crisis signal.
+- **Usage limit** (`chatUsageLimits.ts`, `chatUsageLedger.ts`): decided by `chat_usage_reserve` under a per-user advisory lock and recorded in service-role-only `chat_usage_reservations`, independent of `chat_messages` and `llm_calls`.
+- Layers: `chat_messages` (per-turn; `input_tokens`/`output_tokens` on assistant rows only), `user_facts` (`/api/cron/extract-facts`), `chat_summaries` (`/api/cron/summarize`), and `chat_shared_summaries` (the same cron, for the part of a session that carries another household member's shared bank data; below).
+- **Two fact limits do different jobs:** `DEFAULT_FACTS_LIMIT` (`aiMemory.ts`) bounds facts in the chat prompt; `EXISTING_FACTS_LIMIT` (`cron/extract-facts`) bounds facts read for deduplication. Read both before citing either.
+- **Fact retrieval is recency-ordered, not relevance-ordered**; the chat path passes no `category`.
+- **`chat_messages.content`, `chat_summaries.summary`, `chat_shared_summaries.summary` and `user_facts.fact` can carry monetary figures**; the prompts ask the model not to keep balances, but nothing filters amounts. The system prompt itself is never stored, but an assistant answer can repeat what it was given, the engine's figures of a financial turn included (monthly income and spending, safe to spend, recurring charges): that answer is stored in `chat_messages`, returns in the session's history, and is part of what the memory crons read.
+- `SUMMARY_SYSTEM_PROMPT` (which the shared summary's prompt takes whole) and `EXTRACTION_SYSTEM_PROMPT` tell the model not to keep any amount Noor states from the user's connected accounts, whatever its kind, such aggregates included, nor the same amount when the user repeats it. That is an instruction to the model, not a filter: such an amount can still reach a summary or a fact, and a repeated amount cannot be told from the user's own once Noor's message is outside what the cron reads. Turning the figures switch or `AI_PLAID_STATE` off removes none of that, and disconnecting a bank deletes none of the owner's own messages, summaries or facts.
+- `chat_messages.content` is not filtered by the output filter, and account numbers are not matched.
+- **Retry and give-up** (`memoryCronBatch.ts`, `cronRetryBound.ts`): **`summarized` / `facts_extracted` / `shared_summarized` = true means the cron is finished with the session, not that a summary or fact exists**; `<p>_outcome` tells given up from done. To re-queue given-up sessions after the fix is deployed, reset the flag and every `<p>_` state column together in one update so the row passes the pair check.
+- **Engine figures in the chat** (`financial_aggregates` channel; `getOwnAggregatesForChat`, `plaidChatState.ts`; `buildOwnAggregatesBlock`, `plaidChatContext.ts`) are a channel of their own, apart from `financial_analysis_keyword`; the financial-question match (`isFinancialPlanningQuestion`) also feeds the closed channel's log reason. The block is its own sealed section after the user's bank block, and holds amounts, counts, months and dates only: `OwnAggregatesState` has no field for a name or label, and the builder checks every month, date and amount again.
+- A missing or unusable time zone falls back to the UTC date; then a figure can differ from the screens' for every hour in which the user's date and the UTC date differ. The read of what a household member shares (`readSharedForChat`) still takes a UTC date of its own, which an accounts-only read does not use.

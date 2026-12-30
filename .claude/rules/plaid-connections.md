@@ -1,0 +1,23 @@
+---
+paths:
+  - "src/app/api/plaid/**"
+  - "src/app/api/account/delete/**"
+  - "src/app/api/finance/{summary,deposit-accounts}/**"
+  - "src/app/money/{page.tsx,ConnectionManager.tsx,removeFlow.ts}"
+  - "src/components/plaid/**"
+  - "src/hooks/usePlaidConnections.ts"
+  - "src/lib/plaid*.ts"
+  - "src/lib/{accountDeletion,relinkNotice}.ts"
+  - "supabase/migrations/**"
+  - "src/lib/__tests__/{plaid,accountDelet,addBankButton,relinkNotice,removeFlow,moneyRemove,connections}*"
+---
+# Connecting, storing and revoking a bank
+- Account deletion checks the request's remaining time before each connection and starts no new revocation when too little is left; that is the only time limit: no call in the path is bounded in code, and `itemRemove` runs without a time limit on purpose.
+- **Account deletion reads the connections again after revoking**, before it deletes the `users` row: a failed re-read is `CONNECTION_READ_FAILED`, a row still present (one stored by a concurrent request) is `REVOKE_INCOMPLETE`, and nothing is revoked at that step; a retry starts over from the first read.
+- The webhook answers 503, which Plaid retries, when the service-role key or the token encryption key is not configured, before it reads the row; relink answers a failed connection read with 500 `CONNECTION_READ_FAILED` and keeps 404 for an absent row.
+- **The browser side of a new connection** (`plaidConnectFlow.ts`, `usePlaidExchange.ts`): both requests go out only with a session's access token, and Link's public token is held in memory only, until the exchange is known to have ended. An exchange whose outcome is unknown is not sent again unchecked: the connection list is read, and only an active `itemId` that was not in the screen's list when the token was received counts as connected.
+- **Error logs from the `plaid_connections` helpers** (`plaidApiUtils.ts`) on these paths carry the error code only, through `postgrestErrorCode` (a code of an unexpected shape logs as `invalid`); `getAllPlaidConnections` still logs the error object.
+- A `compensate=failed` or `recheck_read_failed` line is the only record of an Item `/api/plaid/exchange-token` could not revoke.
+- Migration `20261116120000_unique_active_institution_per_user_on_plaid_connections.sql` backs the duplicate check with a partial unique index whose condition must stay the same as that filter (`institution_id is not null and status = 'active'`); `CONNECTION_LIMIT` counts every row.
+- **The index must only exist on a database whose every writer tells the two causes of a 23505 apart.** So deploy the code that tells them apart before applying the index to the database it writes to, and to roll the code back to a version that reads every 23505 as the row for this Item, drop the index first: older code on a database with the index stops on an institution conflict without revoking the Item it just minted. Where the index is applied, a write that sets `status` back to `active` or changes `institution_id` can fail with 23505 too.
+- **Storing a connection** (migration `20261214120000_plaid_connection_store.sql`): the exchange stores every new connection through `plaid_connection_store`, so the file is applied to a database before the code that calls the function is deployed against it; to reverse it, revert and deploy that code first, then drop the function. The file applies only to a database where `plaid_connections.user_id` is uuid; anywhere else its DO block rolls the whole file back. The code treats a failed database call that `isDefiniteDbRejection` (`plaidExchange.ts`) does not judge a definite rejection (no code, a code that is not a SQLSTATE, a SQLSTATE that can arrive after a commit, or an answer of the function that is neither of its two words) as a store that may have committed: it reads the row again, and with no row it revokes the new Item and answers 500 `CONNECTION_SAVE_FAILED` (when both reads fail it revokes nothing and answers the same 500). A token that fails to encrypt never reaches the database, so the new Item is revoked without that read. Against a database without the function, every new connection therefore fails until the file is applied.
