@@ -43,11 +43,12 @@ describe("fonts are local to the repository", () => {
     }
   });
 
-  it("the landing and waitlist pages keep the weights they used before", () => {
+  it("the landing and waitlist pages load no font of their own", () => {
     const code = codeBySourceFile();
-    const weights = (file: string) =>
-      (code.get(file) ?? "").match(/weight:\s*'(\d+)'/g)?.map((w) => w.replace(/\D/g, "")) ?? [];
-    expect(weights("app/landing/page.tsx")).toEqual(["400", "500", "700"]);
-    expect(weights("app/waitlist/page.tsx")).toEqual(["400", "500", "600", "700", "800"]);
+    for (const file of ["app/landing/page.tsx", "app/waitlist/page.tsx"]) {
+      const source = code.get(file);
+      expect(source, file).toBeDefined();
+      expect(source, file).not.toMatch(/next\/font|\.woff2|@font-face|fonts\.googleapis/);
+    }
   });
 });

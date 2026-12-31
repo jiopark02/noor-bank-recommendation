@@ -36,6 +36,7 @@ Type
 - Display: Newsreader, regular or medium, upright only. Used for page titles (30px), lead sentences (24–28px) and block titles (20px). Nothing else.
 - UI: Schibsted Grotesk for everything else — numbers, lists, labels, buttons, tabs. Body 15px, secondary 13–14px, small labels 12px, tab labels 11px.
 - Numbers use the UI face's default figures, never tabular figures: its tabular set widens the comma and period to a digit's width. Amounts carry the `ui-amount` class, the one place their figures are set.
+- Exception: the public pages `/landing` and `/waitlist` set large titles and statements in the UI face, above the sizes here. Newsreader appears there only inside the drawn app screens.
 - Lead sentences stay one weight. Do not bold or color a word or number inside a sentence.
 
 Spacing and touch

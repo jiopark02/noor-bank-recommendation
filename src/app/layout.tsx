@@ -39,7 +39,7 @@ const uiFont = localFont({
 
 export const metadata: Metadata = {
   title: 'Noor - Your Money, Your Goal, Your Companions',
-  description: 'Your money, your goals, your companions — simple, friendly financial guidance.',
+  description: "See an estimate of what's left to spend before your next paycheck.",
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',
