@@ -598,7 +598,7 @@ describe("the next step", () => {
     for (const line of [NEXT_STEP_NONE, NEXT_STEP_NOT_READ]) {
       expect(line).not.toMatch(/nothing|no need|all set|all good|on track|you're fine/i);
     }
-    // Short with no move to link: the cells show the shortfall; the step
+    // Nothing free to spend and no move to link: the cells say so; the step
     // sentence must not contradict it.
     const short = summary({ amountCents: -4_000 });
     expect(planNextStep(answerOf([CHECKING], short, { reason: "nothing_to_do", pick: null }), "UTC", NOW)).toEqual({

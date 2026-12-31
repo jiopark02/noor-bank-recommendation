@@ -19,6 +19,7 @@ import {
  * Mutations that turn this file red:
  *   - drawn for a figure that was not computed, that the engine does not
  *     allow to be shown, or under a shortfall pick                  -> "hidden"
+ *   - drawn for a figure below 0                                    -> "lines", "arithmetic"
  *   - a part of 0 drawn, or the safety floor left out at 0          -> "lines"
  *   - the kept-back line given the sum of its parts instead of
  *     keepCents                                                     -> "total"
@@ -226,12 +227,10 @@ describe("lines", () => {
     ]);
   });
 
-  it("a figure below 0 is the amount short, its cents kept as sent", () => {
-    expect(shown(summary({ amountCents: -5000 })).result).toEqual({
-      label: "Short by",
-      cents: -5000,
-      amount: "$50.00",
-    });
+  it("a figure below 0 has no breakdown: its lines would give its size back", () => {
+    for (const amountCents of [-1, -5000]) {
+      expect(keepBreakdown(summary({ amountCents }), null), String(amountCents)).toBeNull();
+    }
   });
 
   it("a figure of 0 is free to spend $0.00", () => {
@@ -270,7 +269,8 @@ describe("arithmetic", () => {
       amountCents: 200000 - TOTALS.pendingMovesCents - KEEP_CENTS,
     });
     expect(short.safeToSpend.amountCents).toBeLessThan(0);
-    for (const s of [summary(), noMoves, short]) {
+    expect(keepBreakdown(short, null)).toBeNull();
+    for (const s of [summary(), noMoves]) {
       const b = shown(s);
       const moves = b.approvedMoves === null ? 0 : b.approvedMoves.cents;
       expect(b.spendable.cents - moves - b.keptBack.cents).toBe(b.result.cents);
@@ -279,7 +279,7 @@ describe("arithmetic", () => {
   });
 
   it("every amount drawn is one the summary sent, formatted once", () => {
-    for (const s of [summary(), summary({ amountCents: -5000 })]) {
+    for (const s of [summary(), summary({ amountCents: 0 })]) {
       const t = s.safeToSpend.totals!;
       const sent = [
         ...Object.keys(t).map((k) => t[k as keyof typeof t]),
@@ -307,7 +307,7 @@ describe("note", () => {
 
 describe("taken away", () => {
   it("approved moves and what is kept back are taken away; no other line is", () => {
-    for (const s of [summary(), summary({ amountCents: -5000 })]) {
+    for (const s of [summary(), summary({ amountCents: 0 })]) {
       const b = shown(s);
       expect(b.approvedMoves?.takenAway).toEqual({ shown: "− ", spoken: "minus " });
       expect(b.keptBack.takenAway).toEqual({ shown: "− ", spoken: "minus " });
@@ -335,9 +335,9 @@ describe("words", () => {
     );
     expect(b.kept).toHaveLength(10);
     const words = [b.spendable, b.approvedMoves!, b.keptBack, ...b.kept, b.result].map((l) => l.label);
-    words.push(b.note, shown(summary({ amountCents: -5000 })).result.label);
+    words.push(b.note);
     expect(words).toContain("Free to spend");
-    expect(words).toContain("Short by");
+    expect(words).not.toContain("Short by");
     for (const w of words) expect(w).not.toMatch(/\bsafe(?:ly)?\b|guarantee|\bnever\b/i);
   });
 });

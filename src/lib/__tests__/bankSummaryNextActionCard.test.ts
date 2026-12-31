@@ -13,15 +13,16 @@ import {
 } from "../bankSummaryView";
 
 /**
- * The dashboard's status card (dashboardStatus), executed: which of its three
+ * The dashboard's status card (dashboardStatus), executed: which of its four
  * states it is in, and what each may say.
  *
  * Mutations that turn this file red:
  *   - the short amount taken from safe-to-spend while the engine picked a
- *     shortfall in checking, or from the pick when it did not  -> T2
+ *     shortfall in checking, or a figure below 0 with no such
+ *     pick called short or given an amount                     -> T2
  *   - an action row given to the free state for a pick that is
  *     not a move into savings                                   -> T3
- *   - a move into savings given to the short state              -> T2
+ *   - a move into savings given to a figure below 0             -> T2
  *   - a move into savings left off the free state, drawn with
  *     no amount or 0, drawn above the free-to-spend amount,
  *     left off when equal to it, or worded with an account or
@@ -134,17 +135,16 @@ describe("T2: short, with the engine's shortfall pick as the one amount", () => 
     }
   });
 
-  it("a negative safe-to-spend figure with no shortfall pick is short by its absolute value, with no action", () => {
+  it("a negative safe-to-spend figure with no shortfall pick is nothing free to spend, with no amount and no action", () => {
     for (const kind of ["pay_card", "move_to_emergency", "review_recurring", "safe_spend"] as const) {
       expect(dashboardStatus(READY, computed({ amountCents: -5000 }), picked(kind))).toEqual({
-        kind: "short",
-        line: "$50.00 short by Nov 30",
-        action: null,
-        breakdown: keepBreakdown(computed({ amountCents: -5000 }), picked(kind)),
+        kind: "nothing",
+        line: "Nothing free to spend through Nov 30",
+        floor: null,
       });
-      expect(keepBreakdown(computed({ amountCents: -5000 }), picked(kind))).not.toBeNull();
+      expect(keepBreakdown(computed({ amountCents: -5000 }), picked(kind))).toBeNull();
     }
-    expect(dashboardStatus(READY, computed({ amountCents: -5000 }), null).kind).toBe("short");
+    expect(dashboardStatus(READY, computed({ amountCents: -5000 }), null).kind).toBe("nothing");
   });
 });
 

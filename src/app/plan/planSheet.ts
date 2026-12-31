@@ -30,7 +30,8 @@
 //   - The right column ("until the next cycle") draws only amounts the
 //     summary sent (dashboardStatus and keepBreakdown), formatted once;
 //     nothing is projected here. Moves the user approved are listed under
-//     what is left over, not under what goes out. When the figure is held
+//     what is left over, not under what goes out. When nothing is free to
+//     spend, both cells are sentences with no amount. When the figure is held
 //     back, the answer carried no summary, or no bank is connected, every
 //     cell of both columns keeps its frame and says why.
 //   - The next step is what the dashboard draws as links for the same answer
@@ -147,13 +148,16 @@ export const OWN_DATA_ONLY =
   "From your accounts only. Shared accounts don't carry income, bills or this plan's figures.";
 export const SHORTFALL_NOT_BROKEN_DOWN =
   "Your checking is short of what's due, so this stretch isn't broken down here.";
+/** The Going out cell when nothing is free to spend: the parts would give back the figure's size. */
+export const NOTHING_FREE_NOT_BROKEN_DOWN =
+  "There's nothing free to spend in this stretch, so it isn't broken down here.";
 export const PARTS_NOT_SENT = "The parts of this figure weren't sent, so they aren't listed.";
 export const KEPT_BACK_TOTAL_LABEL = "Kept back in total";
 
 /**
  * The next-step cell when the dashboard draws no link and the engine's next
  * step was read. It says only that no step is linked, never that there is
- * nothing to do: the cells beside it may show a shortfall.
+ * nothing to do: the cells beside it may say nothing is free to spend.
  */
 export const NEXT_STEP_NONE = "No step is linked here for these figures.";
 /**
@@ -731,11 +735,20 @@ export function nextCycle(response: ScreenSummaryResponse, next: ScreenNextActio
   const comingIn = comingInLine(summary);
   // The engine picked a shortfall in checking: the card states it, and the
   // breakdown of what is kept back does not explain it (dashboardStatus).
-  if (status.kind === "short" && status.action !== null) {
+  if (status.kind === "short") {
     return {
       title,
       comingIn,
       goingOut: { kind: "line", line: SHORTFALL_NOT_BROKEN_DOWN },
+      leftOver: { kind: "line", line: status.line },
+    };
+  }
+  // Below 0 the figure's size is not said, and its parts would give it back.
+  if (status.kind === "nothing") {
+    return {
+      title,
+      comingIn,
+      goingOut: { kind: "line", line: NOTHING_FREE_NOT_BROKEN_DOWN },
       leftOver: { kind: "line", line: status.line },
     };
   }

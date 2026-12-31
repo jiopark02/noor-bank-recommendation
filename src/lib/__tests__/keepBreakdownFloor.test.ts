@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  dashboardStatus,
   keepBreakdown,
   type KeepBreakdown,
   type ScreenNextAction,
@@ -10,7 +11,7 @@ import { currentFloorChoice } from "../safetyFloorClient";
 /**
  * The floor in use on the keep-back breakdown's safety floor line
  * (keepBreakdown), executed: where it comes from, which line carries it, and
- * that there is none to choose from when the breakdown is not drawn.
+ * that without the breakdown only a figure below 0 still offers the choice.
  *
  * Mutations and the test each one turns red:
  *   the floor in use read from the kept total instead of the figure's
@@ -19,7 +20,8 @@ import { currentFloorChoice } from "../safetyFloorClient";
  *   default                                                        -> V1, V2
  *   the floor carried by another line, or by every line            -> V3
  *   a floor carried when the summary sent no inputs                -> V4
- *   a floor offered under a shortfall pick or a held-back figure   -> V5
+ *   a floor offered under a shortfall pick or a held-back figure,
+ *   or not offered when nothing is free to spend                   -> V5
  */
 
 const TOTALS = {
@@ -137,10 +139,16 @@ describe("the floor in use on the breakdown", () => {
     expect(keepBreakdown(summary(stored), pick("cover_bills"))).toBeNull();
     expect(keepBreakdown(summary(stored), pick("move_to_checking"))).toBeNull();
     expect(keepBreakdown(summary(stored, { showable: false }), null)).toBeNull();
-    // A figure below zero with no shortfall pick still draws the breakdown,
-    // so a floor set too high can be changed from the same place.
-    const short = shown(summary({ cents: 400000, source: "user", asOf: null }, { amountCents: -113502 }));
-    expect(short.result.label).toBe("Short by");
-    expect(floorLine(short).floor).toEqual({ cents: 400000, source: "user" });
+    // A figure below zero with no shortfall pick has no breakdown either, but
+    // the status keeps the floor, so one set too high can still be changed.
+    const below = summary({ cents: 400000, source: "user", asOf: null }, { amountCents: -113502 });
+    expect(keepBreakdown(below, null)).toBeNull();
+    const status = dashboardStatus(
+      { figures: "ready", showSafeToSpend: true, actions: [], missingFrom: [] },
+      below,
+      null
+    );
+    if (status.kind !== "nothing") throw new Error("expected nothing free to spend");
+    expect(status.floor?.line.floor).toEqual({ cents: 400000, source: "user" });
   });
 });

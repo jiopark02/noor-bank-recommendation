@@ -17,9 +17,10 @@ import {
 } from "@/lib/safetyFloorClient";
 
 /**
- * The choice of safety floor, drawn under the breakdown's "Safety floor"
- * line. The option in use comes from the floor the figure was computed with
- * (currentFloorChoice). Choosing a preset or the default saves at once;
+ * The choice of safety floor, drawn under the status card's "Safety floor"
+ * line, with the rest of the breakdown or alone when nothing is free to spend.
+ * `spendableCents` is only compared with, never drawn. The option in use comes
+ * from the floor the figure was computed with (currentFloorChoice). Choosing a preset or the default saves at once;
  * Custom opens a field for an amount in dollars. When the floor chosen is
  * higher than the floor in use and more than the spendable cash, it asks once
  * before saving; lowering it or keeping the same amount saves at once.
@@ -96,7 +97,7 @@ export default function SafetyFloorPicker({
       notice = afterFloorRefetch(outcome, figuresCurrent);
     }
     savingRef.current = false;
-    // The read can take the breakdown, and this with it, off the screen.
+    // The read can take the floor's line, and this with it, off the screen.
     if (!mountedRef.current) return;
     setSaving(false);
     setNotice(notice);
