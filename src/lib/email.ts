@@ -206,13 +206,10 @@ export async function sendWaitlistConfirmationEmail(
                 ${greeting},
               </p>
               <p style="margin: 0 0 20px; font-size: 15px; line-height: 1.6; color: #666666;">
-                Thanks for signing up. We're rolling out access carefully so every new user gets the best experience possible.
+                Thanks for signing up. Noor isn't open yet.
               </p>
-              <p style="margin: 0 0 30px; font-size: 15px; line-height: 1.6; color: #666666;">
-                When it's your turn, we'll send an invite so you can start chatting with noor — your AI money coach. Set savings goals and get plain-language guidance on your spending. No lectures, no judgment.
-              </p>
-              <p style="margin: 0; font-size: 13px; line-height: 1.6; color: #999999;">
-                No spam — we'll only reach out when it matters.
+              <p style="margin: 0; font-size: 15px; line-height: 1.6; color: #666666;">
+                When it opens, we'll email you. Noor reads the bank accounts you connect and shows an estimate of what's left after your bills and usual spending.
               </p>
             </td>
           </tr>
