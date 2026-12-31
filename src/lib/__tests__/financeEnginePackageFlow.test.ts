@@ -1219,11 +1219,12 @@ describe("safe-to-spend held back for the pay cycle", () => {
     expect(summary.safeToSpend.amountCents).toBe(engineSafe.amountCents);
     expect(summary.coverage.safeToSpendShowable).toBe(true);
     expect(hiddenLines).toEqual([]);
-    // The figure for this input is below zero, so the dashboard shows the
-    // shortfall as an amount.
+    // The figure for this input is below zero, so the dashboard says nothing
+    // is free to spend and names no size.
     const cents = summary.safeToSpend.amountCents as number;
     expect(cents).toBeLessThan(0);
-    expect(status.kind).toBe("short");
-    expect((status as { line: string }).line).toContain(`$${(-cents / 100).toFixed(2)}`);
+    expect(status.kind).toBe("nothing");
+    expect(status.line).toMatch(/^Nothing free to spend (?:until|through) [A-Z][a-z]{2} \d{1,2}$/);
+    expect(JSON.stringify(status)).not.toContain((-cents / 100).toFixed(2));
   });
 });

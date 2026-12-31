@@ -976,11 +976,10 @@ function renderSafeToSpendLine(figure: OwnAggregatesState["safeToSpend"]): strin
     return notAvailableLine(prefix, figure.reason);
   }
   const until = isAggregateDate(v.until) ? ` until ${v.until}` : "";
-  // Below zero the screens say "$X short by <day>" (dashboardStatus,
-  // bankSummaryView.ts); here the size follows the words, with no minus sign.
-  if (v.amountCents < 0) {
-    return `${prefix}: nothing, short by ${formatAggregateSize(v.amountCents)}${until}`;
-  }
+  // Below zero the line names no size, as the screens do (dashboardStatus,
+  // bankSummaryView.ts): the figure also keeps back everyday spending, a
+  // buffer and the safety floor, so its size is not money the user lacks.
+  if (v.amountCents < 0) return `${prefix}: nothing${until}`;
   return `${prefix}: ${formatAggregateSize(v.amountCents)}${until}`;
 }
 
@@ -1027,11 +1026,12 @@ const OWN_AGGREGATES_STATEMENT =
   "than was spent, in that month or group, so it is not an amount the user " +
   "spent; overall after those words means the refunds of that month's " +
   "groups together were more than their spending together; spending was more than income by an amount means the user spent " +
-  "that much more than came in; short by an amount means nothing is safe " +
-  "to spend and that much more than the available cash is expected to be " +
-  "needed. A line or a figure marked not available this turn means you do " +
-  "not have that figure: say so plainly, and never estimate it or replace " +
-  "it with a user-reported figure.";
+  "that much more than came in. Safe to spend: nothing means no money is " +
+  "free to spend until the date shown; it does not by itself mean the user " +
+  "cannot pay their bills. The size is not given, so never state, work out " +
+  "or estimate one. A line or a figure marked not available this turn means " +
+  "you do not have that figure: say so plainly, and never estimate it or " +
+  "replace it with a user-reported figure.";
 
 /**
  * The system-prompt block of the figures the finance engine computed from the
@@ -1063,7 +1063,7 @@ export function countMissingOwnAggregates(state: OwnAggregatesState): number {
  * A line of the figures block, for the log: the words it starts with and
  * whether it carries a figure, nothing else. The amount rule below would
  * leave the shape of a date and the words that say which way an amount goes
- * (refunds above spending, spending above income, short); this leaves
+ * (refunds above spending, spending above income, nothing); this leaves
  * neither, so a written line reads the same whatever it says.
  */
 function maskAggregateLine(line: string): string | null {

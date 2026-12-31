@@ -13,9 +13,10 @@
 //     empty block says what is missing; while loading it is blank. With no
 //     bank connected only the status card says how to connect one, and the
 //     two blocks share one short sentence, so the ask is not repeated.
-//   - The status card is dashboardStatus's: one amount the summary sent, in
-//     one of three states, and the breakdown of that amount it opens to,
-//     every amount in it one the summary sent.
+//   - The status card is dashboardStatus's: one amount the summary sent and
+//     the breakdown it may open to, every amount in it one the summary sent;
+//     or a sentence with no amount, when nothing is free to spend (it then
+//     opens to the safety floor alone) or the figure is held back.
 //   - The charges coming up are comingUp's, over the figure's period, counted
 //     from today on the calendar of the zone the request carried. When it
 //     lists none, comingUpEmpty says whether there are none, none listed

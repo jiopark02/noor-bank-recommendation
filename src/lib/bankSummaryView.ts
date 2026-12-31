@@ -1492,8 +1492,8 @@ export interface BreakdownLine {
   /** The amount as the summary sent it, sign included. */
   cents: number;
   /**
-   * `cents`, formatted once. The bottom line of a figure below 0, and a line
-   * that carries a mark, format its absolute value, so the sign is drawn once.
+   * `cents`, formatted once. A line that carries a mark formats its absolute
+   * value, so the sign is drawn once.
    */
   amount: string;
   /** Present only on a line whose amount is taken away: what to draw before the amount. */
@@ -1541,9 +1541,8 @@ export type TakenAwayLine = BreakdownLine & { takenAway: TakenAwayMark };
  *                   The safety floor's line also carries `floor`, the floor
  *                   in use and its source, when the summary sent the
  *                   figure's inputs
- *   result        - the safe-to-spend amount: "Free to spend" and the amount
- *                   when it is 0 or more, "Short by" and its absolute value
- *                   below 0. `cents` keeps the amount as sent, sign included
+ *   result        - the safe-to-spend amount, "Free to spend"; it is 0 or
+ *                   more, since a figure below 0 has no breakdown
  *   note          - said under the lines whenever they are drawn: each part
  *                   is rounded on its own, so the parts need not add up to
  *                   keptBack to the cent
@@ -1563,6 +1562,8 @@ export interface KeepBreakdown {
 
 export const KEEP_BREAKDOWN_NOTE =
   "Each line is rounded on its own, so the lines can add up to a few cents more or less than the total.";
+
+const SAFETY_FLOOR_LINE_LABEL = "Safety floor";
 
 /** The parts of what is kept back, in the order they are drawn. */
 const KEPT_PARTS: ReadonlyArray<{
@@ -1585,7 +1586,7 @@ const KEPT_PARTS: ReadonlyArray<{
   { cents: (t) => t.plannedExpensesCents, label: "Planned expenses", always: false },
   { cents: (t) => t.nextCycleDeficitCents, label: "What your next paycheck won't cover", always: false },
   { cents: (t) => t.detectedTransfersCents, label: "Transfers that look like they repeat", always: false },
-  { cents: (t) => t.cushionFloorCents, label: "Safety floor", always: true, floor: true },
+  { cents: (t) => t.cushionFloorCents, label: SAFETY_FLOOR_LINE_LABEL, always: true, floor: true },
 ];
 
 type KeptTotals = NonNullable<ScreenSummary["safeToSpend"]["totals"]>;
@@ -1617,6 +1618,28 @@ function floorInUse(inputs: unknown): FloorInUse | null {
   if (typeof cents !== "number" || !Number.isSafeInteger(cents) || cents < 0) return null;
   if (source !== "user" && source !== "default") return null;
   return { cents, source };
+}
+
+/**
+ * What the card keeps when it says nothing is free to spend: the safety floor
+ * alone, so a floor set too high can still be changed.
+ *   line           - the floor in use: the user's own setting or the default
+ *   spendableCents - for the choice of floor to compare with, never drawn: the
+ *                    lines beside it would give back the size of the figure
+ */
+export interface FloorSetting {
+  line: BreakdownLine & { floor: FloorInUse };
+  spendableCents: number;
+}
+
+/** The floor setting of a computed figure, or null when the summary sent no floor in use. */
+function floorSetting(totals: KeptTotals, inputs: unknown): FloorSetting | null {
+  const floor = floorInUse(inputs);
+  if (floor === null) return null;
+  return {
+    line: { ...breakdownLine(SAFETY_FLOOR_LINE_LABEL, floor.cents), floor },
+    spendableCents: totals.spendableCashCents,
+  };
 }
 
 /**
@@ -1654,8 +1677,10 @@ function savingsMoveCents(next: ScreenNextAction | null): number | null {
 /**
  * The keep-back breakdown under the status line, or null when none is drawn:
  * the figure was not computed, the engine does not allow it to be shown, any
- * amount it needs was not sent, or the engine picked a shortfall in checking
- * (the card then states the shortfall, which the breakdown does not explain).
+ * amount it needs was not sent, the engine picked a shortfall in checking
+ * (the card then states the shortfall, which the breakdown does not explain),
+ * or the figure is below 0 (its size is not said, and the lines would give it
+ * back).
  */
 export function keepBreakdown(
   summary: ScreenSummary,
@@ -1664,7 +1689,7 @@ export function keepBreakdown(
   const s = summary.safeToSpend;
   if (s.status !== "computed" || !summary.coverage.safeToSpendShowable) return null;
   if (s.amountCents === null || s.keepCents === null || s.totals === null) return null;
-  if (shortfallPick(next) !== null) return null;
+  if (s.amountCents < 0 || shortfallPick(next) !== null) return null;
   const totals = s.totals;
   const kept: BreakdownLine[] = [];
   for (let i = 0; i < KEPT_PARTS.length; i++) {
@@ -1688,10 +1713,7 @@ export function keepBreakdown(
         : takenAwayLine("Moves you've approved", totals.pendingMovesCents),
     keptBack: takenAwayLine("Kept back", s.keepCents),
     kept,
-    result:
-      s.amountCents >= 0
-        ? breakdownLine("Free to spend", s.amountCents)
-        : { label: "Short by", cents: s.amountCents, amount: formatCents(-s.amountCents) },
+    result: breakdownLine("Free to spend", s.amountCents),
     note: KEEP_BREAKDOWN_NOTE,
   };
 }
@@ -1699,18 +1721,22 @@ export function keepBreakdown(
 /**
  * The status card at the top of the dashboard. Every amount in it is one
  * amount the summary sent, formatted once; nothing is added or taken away.
- *   short     - draw a status dot and `line`; `action`, when not null, is a
- *               link row under it to where the move can be made
+ *   short     - draw a status dot and `line`; `action` is a link row under it
+ *               to where the move can be made
  *   free      - draw a status dot and `line`; `action`, present only when the
  *               engine picked a move into savings whose amount is above zero
  *               and not above the free-to-spend amount, is a link row under
  *               it to where the user can make that move themselves
+ *   nothing   - draw a grey dot and `line`, which names no amount; `floor`,
+ *               when not null, is what the status line opens to: the safety
+ *               floor and the choice of it, and no other amount
  *   held_back - draw a grey dot and `line`, which names no amount
  * `breakdown`, when not null, is what the status line opens to (keepBreakdown).
  */
 export type DashboardStatus =
-  | { kind: "short"; line: string; action: DashboardLink | null; breakdown: KeepBreakdown | null }
+  | { kind: "short"; line: string; action: DashboardLink; breakdown: null }
   | { kind: "free"; line: string; action?: DashboardLink; breakdown: KeepBreakdown | null }
+  | { kind: "nothing"; line: string; floor: FloorSetting | null }
   | { kind: "held_back"; line: string };
 
 /**
@@ -1721,13 +1747,14 @@ export type DashboardStatus =
  *      move_to_checking) with an amount above zero: short by that amount,
  *      with the move as the action. It is the one shortfall amount on the
  *      card; the safe-to-spend amount is not drawn beside it.
- *   3. Otherwise the safe-to-spend amount: 0 or more is free to spend, below
- *      0 is short by its absolute value, with no action. Free to spend
+ *   3. Otherwise the safe-to-spend amount. Below 0, nothing is free to
+ *      spend, said with no amount and no action: the figure also keeps back
+ *      everyday spending, a buffer and the safety floor, so its size is not
+ *      money the user lacks for bills. 0 or more is free to spend, which
  *      carries the engine's move into savings (move_to_emergency) as its
  *      action when the move's amount is above zero and not above the
  *      free-to-spend amount; a larger move would contradict the line above
- *      it, so it is left out, never cut down to fit. Short by never carries
- *      it.
+ *      it, so it is left out, never cut down to fit.
  * The engine picks a shortfall only when it computed the figure, so rule 1
  * never hides a shortfall the figure would have shown.
  *
@@ -1764,11 +1791,15 @@ export function dashboardStatus(
       breakdown: null,
     };
   }
-  const breakdown = keepBreakdown(summary, next);
-  if (s.amountCents < 0) {
-    return { kind: "short", line: `${formatCents(-s.amountCents)} short by ${day}`, action: null, breakdown };
-  }
   const word = s.horizon.rule === "next_income_date" ? "until" : "through";
+  if (s.amountCents < 0) {
+    return {
+      kind: "nothing",
+      line: `Nothing free to spend ${word} ${day}`,
+      floor: floorSetting(s.totals, s.inputs),
+    };
+  }
+  const breakdown = keepBreakdown(summary, next);
   const line = `${formatCents(s.amountCents)} free to spend ${word} ${day}`;
   const toSavings = savingsMoveCents(next);
   // Compared only: the two amounts come from different parts of the

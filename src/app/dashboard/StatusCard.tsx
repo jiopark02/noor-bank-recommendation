@@ -10,12 +10,14 @@ import SafetyFloorPicker from "./SafetyFloorPicker";
 const SURFACE: Record<DashboardStatus["kind"], string> = {
   short: "bg-ui-dangerSoft",
   free: "bg-ui-accentSoft/40",
+  nothing: "bg-ui-surface",
   held_back: "bg-ui-surface",
 };
 
 const DOT: Record<DashboardStatus["kind"], string> = {
   short: "bg-ui-danger",
   free: "bg-ui-accent",
+  nothing: "bg-ui-chart2",
   held_back: "bg-ui-chart2",
 };
 
@@ -45,50 +47,85 @@ function Row({ line, sub, children }: { line: BreakdownLine; sub: boolean; child
 }
 
 /**
- * How the figure was reached: the lines keepBreakdown gives, in its order.
- * The line that carries the floor in use (the safety floor's) also draws the
- * choice of floor under it; no other line does, and without a breakdown there
- * is no choice to draw.
+ * What the status line opens to: the whole breakdown, or, when nothing is free
+ * to spend, only the safety floor's line. `spendableCents` is for the choice of
+ * floor to compare with; it is not drawn from here.
+ */
+interface Opening {
+  breakdown: KeepBreakdown | null;
+  kept: BreakdownLine[];
+  spendableCents: number;
+}
+
+function openingOf(status: DashboardStatus): Opening | null {
+  if (status.kind === "held_back") return null;
+  if (status.kind === "nothing") {
+    const floor = status.floor;
+    return floor === null
+      ? null
+      : { breakdown: null, kept: [floor.line], spendableCents: floor.spendableCents };
+  }
+  const breakdown = status.breakdown;
+  return breakdown === null
+    ? null
+    : { breakdown, kept: breakdown.kept, spendableCents: breakdown.spendable.cents };
+}
+
+/**
+ * How the figure was reached: the lines keepBreakdown gives, in its order, or
+ * the safety floor's line alone when there is no breakdown. The line that
+ * carries the floor in use (the safety floor's) also draws the choice of floor
+ * under it; no other line does. That line keeps its place in the list in both
+ * forms, so a save that turns one into the other leaves the choice, and what
+ * it says about the save, on the screen.
  */
 function Breakdown({
-  breakdown,
+  opening,
   onFloorSaved,
 }: {
-  breakdown: KeepBreakdown;
+  opening: Opening;
   onFloorSaved: (mode: "quiet") => Promise<boolean>;
 }) {
+  const { breakdown, kept, spendableCents } = opening;
   return (
     <div className="px-4 pb-4 pl-9">
       <ul className="space-y-1">
-        <Row line={breakdown.spendable} sub={false} />
-        {breakdown.approvedMoves !== null && <Row line={breakdown.approvedMoves} sub={false} />}
-        <Row line={breakdown.keptBack} sub={false} />
-        {breakdown.kept.map((line) => (
-          <Row key={line.label} line={line} sub>
+        {breakdown !== null && <Row line={breakdown.spendable} sub={false} />}
+        {breakdown !== null && breakdown.approvedMoves !== null && (
+          <Row line={breakdown.approvedMoves} sub={false} />
+        )}
+        {breakdown !== null && <Row line={breakdown.keptBack} sub={false} />}
+        {kept.map((line) => (
+          <Row key={line.label} line={line} sub={breakdown !== null}>
             {line.floor !== undefined && (
               <SafetyFloorPicker
                 floor={line.floor}
-                spendableCents={breakdown.spendable.cents}
+                spendableCents={spendableCents}
                 onSaved={onFloorSaved}
               />
             )}
           </Row>
         ))}
       </ul>
-      <ul className="mt-2 border-t border-ui-line pt-2">
-        <Row line={breakdown.result} sub={false} />
-      </ul>
-      <p className="mt-2 text-[13px] text-ui-muted">{breakdown.note}</p>
+      {breakdown !== null && (
+        <>
+          <ul className="mt-2 border-t border-ui-line pt-2">
+            <Row line={breakdown.result} sub={false} />
+          </ul>
+          <p className="mt-2 text-[13px] text-ui-muted">{breakdown.note}</p>
+        </>
+      )}
     </div>
   );
 }
 
 /**
  * The status card at the top of the dashboard: one dot and one line. When
- * the status carries a breakdown, the status line opens it. A short or free
- * status may carry one link row to where the move can be made; it only goes
- * somewhere, it changes nothing. The open breakdown offers the choice of
- * safety floor on its own line (SafetyFloorPicker); `onFloorSaved` is called
+ * the status carries a breakdown, the status line opens it; when nothing is
+ * free to spend it opens the safety floor alone. A short status carries, and a
+ * free one may carry, one link row to where the move can be made; it only goes
+ * somewhere, it changes nothing. What is opened offers the choice of safety
+ * floor on the floor's own line (SafetyFloorPicker); `onFloorSaved` is called
  * after a save, for the screen to read the figures again without dropping
  * what it shows, and answers whether they are now up to date.
  */
@@ -100,7 +137,7 @@ export default function StatusCard({
   onFloorSaved: (mode: "quiet") => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
-  const breakdown = status.kind === "held_back" ? null : status.breakdown;
+  const opening = openingOf(status);
   const action =
     status.kind === "short" ? status.action : status.kind === "free" ? status.action ?? null : null;
 
@@ -113,7 +150,7 @@ export default function StatusCard({
 
   return (
     <div className={`rounded-ui-lg ${SURFACE[status.kind]}`}>
-      {breakdown !== null ? (
+      {opening !== null ? (
         <button
           type="button"
           onClick={() => setOpen((was) => !was)}
@@ -125,7 +162,7 @@ export default function StatusCard({
       ) : (
         <div className="flex items-start gap-3 px-4 py-4">{head}</div>
       )}
-      {breakdown !== null && open && <Breakdown breakdown={breakdown} onFloorSaved={onFloorSaved} />}
+      {opening !== null && open && <Breakdown opening={opening} onFloorSaved={onFloorSaved} />}
       {action !== null && (
         <Link
           href={action.href}

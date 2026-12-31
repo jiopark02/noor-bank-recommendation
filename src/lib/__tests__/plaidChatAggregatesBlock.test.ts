@@ -58,7 +58,7 @@ const LINE_FORMS: RegExp[] = [
     `^Month ${MONTH}: (?:${REFUNDS} overall; )?${group("essential")}, ${group("irregular large")}, ` +
       `${group("discretionary")}, ${group("debt payments")}$`
   ),
-  new RegExp(`^Safe to spend: (?:nothing, short by )?${MONEY}(?: until ${DATE})?$`),
+  new RegExp(`^Safe to spend: (?:nothing|${MONEY})(?: until ${DATE})?$`),
   new RegExp(
     `^Recurring charges: \\d+ charges?, ` +
       `(?:${MONEY} per month in total|total per month not available this turn)` +
@@ -383,7 +383,7 @@ describe("no minus sign", () => {
     expect(averageLine(0, 0, 0)).toBe(`${span}income $0.00, spending $0.00, left over $0.00`);
   });
 
-  it("writes safe to spend below zero as short by its size", () => {
+  it("writes safe to spend below zero as nothing, with no size", () => {
     const line = (amountCents: number, until: string | null): string => {
       const lines = renderOwnAggregateLines({
         ...FULL,
@@ -391,8 +391,8 @@ describe("no minus sign", () => {
       });
       return lines[lines.length - 2];
     };
-    expect(line(-120000, "2026-12-31")).toBe("Safe to spend: nothing, short by $1,200.00 until 2026-12-31");
-    expect(line(-1, null)).toBe("Safe to spend: nothing, short by $0.01");
+    expect(line(-120000, "2026-12-31")).toBe("Safe to spend: nothing until 2026-12-31");
+    expect(line(-1, null)).toBe("Safe to spend: nothing");
     expect(line(0, "2026-12-31")).toBe("Safe to spend: $0.00 until 2026-12-31");
   });
 
@@ -442,7 +442,8 @@ describe("no minus sign", () => {
     expect(statement).toContain("refunds were more than spending means");
     expect(statement).toContain("overall after those words means");
     expect(statement).toContain("spending was more than income by an amount means");
-    expect(statement).toContain("short by an amount means");
+    expect(statement).toContain("Safe to spend: nothing means");
+    expect(statement).not.toMatch(/short by/i);
     expect(statement).toContain("A line or a figure marked not available this turn");
   });
 

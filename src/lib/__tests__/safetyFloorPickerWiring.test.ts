@@ -8,8 +8,7 @@ import { describe, expect, it } from "vitest";
  * safetyFloorClient.test.ts and keepBreakdownFloor.test.ts.
  *
  * Mutations and the test each one turns red:
- *   the picker drawn outside the breakdown, so it shows when the
- *   breakdown is not drawn                                          -> W1
+ *   the picker drawn outside what the status line opens to          -> W1
  *   the picker drawn on a line that carries no floor                -> W1
  *   the card deciding the option, the amount or the request itself  -> W2
  *   the picker or its decisions writing browser storage, signing
@@ -57,13 +56,13 @@ describe("the choice of safety floor on the dashboard", () => {
     const breakdown = functionSource(CARD, "Breakdown");
     expect(breakdown).toContain("<SafetyFloorPicker");
     expect(breakdown).toMatch(
-      /\{line\.floor !== undefined && \(\s*<SafetyFloorPicker\s+floor=\{line\.floor\}\s+spendableCents=\{breakdown\.spendable\.cents\}\s+onSaved=\{onFloorSaved\}\s*\/>\s*\)\}/
+      /\{line\.floor !== undefined && \(\s*<SafetyFloorPicker\s+floor=\{line\.floor\}\s+spendableCents=\{spendableCents\}\s+onSaved=\{onFloorSaved\}\s*\/>\s*\)\}/
     );
-    // The breakdown itself is drawn only when the status carries one and it is open.
+    // It is drawn only when the status has something to open and it is open.
     const card = functionSource(CARD, "StatusCard");
     expect(card).not.toContain("<SafetyFloorPicker");
     expect(card).toContain(
-      "{breakdown !== null && open && <Breakdown breakdown={breakdown} onFloorSaved={onFloorSaved} />}"
+      "{opening !== null && open && <Breakdown opening={opening} onFloorSaved={onFloorSaved} />}"
     );
     expect(card.match(/<Breakdown\b/g) ?? []).toHaveLength(1);
   });
