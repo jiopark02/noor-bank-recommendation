@@ -64,13 +64,6 @@ export default function WelcomePage() {
           </motion.div>
         </div>
       </main>
-
-      {/* Minimal footer */}
-      <footer className="py-6 text-center">
-        <p className="text-xs text-gray-300">
-          Your data stays private. Always.
-        </p>
-      </footer>
     </div>
   );
 }

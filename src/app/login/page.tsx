@@ -571,13 +571,6 @@ export default function LoginPage() {
           </button>
         </div>
       </main>
-
-      {/* Footer */}
-      <footer className="py-6 text-center">
-        <p className="text-xs text-gray-300">
-          Your data stays private. Always.
-        </p>
-      </footer>
     </div>
   );
 }

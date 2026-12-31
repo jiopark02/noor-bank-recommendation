@@ -128,7 +128,7 @@ export default function LandingPage() {
       answer: 'About $2,960 a month on average, over the last three full months.',
     },
     {
-      ask: 'can I do cabo in march?',
+      ask: 'can I afford cabo in march?',
       answer: `I can’t tell yet. I can see about ${usd(free)} left until September 11, but not what March looks like. What would the trip cost?`,
     },
     {

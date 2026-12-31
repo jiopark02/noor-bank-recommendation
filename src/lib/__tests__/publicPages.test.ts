@@ -20,6 +20,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  *   an early-access link elsewhere, or unstyled       -> L6
  *   an always-on transition or smooth scroll          -> L7
  *   the request, or a state's sentence, changed       -> W2, W3
+ *   an example question the chat gives no figures for -> L9
+ *   the focus not moved to the message, or moved again
+ *     on every render                                 -> W5
  */
 
 const store = vi.hoisted(() => ({ slots: [] as unknown[], at: 0 }));
@@ -47,6 +50,7 @@ vi.mock("next/link", async () => {
 
 import LandingPage from "@/app/landing/page";
 import WaitlistPage from "@/app/waitlist/page";
+import { isFinancialPlanningQuestion } from "@/lib/plaidChatContext";
 import tailwindConfig from "../../../tailwind.config";
 
 type Page = () => ReactElement;
@@ -156,7 +160,7 @@ const FLOORS = [
 const QUESTIONS = [
   "how much can I spend right now?",
   "what do I spend in a month?",
-  "can I do cabo in march?",
+  "can I afford cabo in march?",
   "how much are my recurring charges?",
 ];
 
@@ -379,6 +383,17 @@ describe("/landing", () => {
   });
 });
 
+describe("/landing's example questions", () => {
+  it("L9 each one is a question the chat may be given figures for", () => {
+    const group = elements(LandingPage).filter(
+      (e) => e.props["aria-label"] === "Questions to try"
+    )[0];
+    const asked = lines(renderToStaticMarkup(createElement("div", null, group.props.children)));
+    expect(asked).toHaveLength(4);
+    expect(asked.filter((q) => !isFinancialPlanningQuestion(q))).toEqual([]);
+  });
+});
+
 const WAITLIST_TOP = [
   "NOOR",
   "Money, finally on your side.",
@@ -484,6 +499,27 @@ describe("/waitlist", () => {
     await submit();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(lines(html(WaitlistPage))).toEqual(withMessage("Please enter a valid email address"));
+  });
+
+  it("W5 a saved address moves the focus to the message, once", async () => {
+    const targets = () => elements(WaitlistPage).filter((e) => typeof e.props.ref === "function");
+    expect(targets()).toEqual([]);
+    vi.stubGlobal("fetch", vi.fn(answer(200, { success: true })));
+    type("person@example.com");
+    await submit();
+
+    const [message, ...others] = targets();
+    expect(others).toEqual([]);
+    expect(message.props.role).toBe("status");
+    expect(message.props.tabIndex).toBe(-1);
+    const ref = message.props.ref as (el: unknown) => void;
+    const focus = vi.fn();
+    ref({ focus });
+    expect(focus).toHaveBeenCalledTimes(1);
+    // React calls a ref with null when the element goes away.
+    expect(() => ref(null)).not.toThrow();
+    // The same function on the next render, so React does not call it again.
+    expect(targets()[0].props.ref).toBe(ref);
   });
 
   it("W4 promises nothing the app does not do", () => {

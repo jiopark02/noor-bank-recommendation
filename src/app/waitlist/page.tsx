@@ -13,6 +13,14 @@ const SECONDARY = 'border-ui-chart3 bg-white text-ui-ink hover:text-ui-muted';
 
 type Status = 'idle' | 'loading' | 'success' | 'error' | 'duplicate';
 
+// The form that held the focus is gone once the address is saved, so the
+// focus goes to the message that replaces it. As a ref made outside the
+// component it stays the same function, so it runs when the message appears
+// and not again on a later render.
+const focusOnMount = (el: HTMLElement | null) => {
+  el?.focus();
+};
+
 export default function WaitlistPage() {
   const [email, setEmail] = useState('');
   const [status, setStatus] = useState<Status>('idle');
@@ -89,7 +97,12 @@ export default function WaitlistPage() {
           </p>
 
           {status === 'success' ? (
-            <div role="status" className="border-t border-ui-ink pt-5">
+            <div
+              ref={focusOnMount}
+              tabIndex={-1}
+              role="status"
+              className={`border-t border-ui-ink pt-5 ${FOCUS}`}
+            >
               <p className="text-[28px] font-bold leading-[1.2] tracking-[-0.02em]">
                 You’re on the list.
               </p>
