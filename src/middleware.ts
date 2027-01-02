@@ -1,5 +1,6 @@
 import { createServerClient, type SetAllCookies } from "@supabase/ssr";
-import { NextResponse, type NextRequest } from "next/server";
+import { createClient } from "@supabase/supabase-js";
+import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import {
   SESSION_ONLY_COOKIE,
   applySessionPersistence,
@@ -11,6 +12,7 @@ import {
   readConsent,
 } from "@/lib/consentState";
 import { ADMIN_ROLE_READ_TIMEOUT_MS, readOwnAdminRole } from "@/lib/adminRole";
+import { createOpsCache, isAppScreenPath, parseAppStopped } from "@/lib/opsSwitches";
 
 // The cookies `from` holds (a token the session refresh rotated, among them)
 // copied onto `to`, so a response other than the pass-through does not drop
@@ -41,6 +43,30 @@ function isAdminPath(pathname: string): boolean {
   return pathname === "/admin" || pathname.startsWith("/admin/");
 }
 
+// The app switch, read with the browser key and no session. The read carries no
+// cookie and no token of the visitor: a session client would send an expired
+// user token with it, and the server would refuse the read. Its answer is
+// only logged here; nothing in this file acts on it. The cache is per
+// instance (opsSwitches.ts), so a log line appears only when a read is made.
+const appSwitchCache = createOpsCache(parseAppStopped, { source: "middleware" });
+
+async function observeAppSwitch(supabaseUrl: string, supabaseAnonKey: string): Promise<void> {
+  try {
+    const read = await appSwitchCache.read(() =>
+      createClient(supabaseUrl, supabaseAnonKey, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      }).rpc("ops_app_stopped")
+    );
+    if (read.trace.performed) {
+      console.info(
+        `[ops-switch] read source=middleware ms=${read.trace.ms} result=${read.trace.result}`
+      );
+    }
+  } catch {
+    // Observing must never reach the request.
+  }
+}
+
 // When DEMO_DOMAIN is set, that hostname serves only the /demo experience
 // (plus /waitlist, its one allowed exit) — visitors there must never see the
 // main site (landing, login, dashboard, etc). Everything else keeps
@@ -48,7 +74,7 @@ function isAdminPath(pathname: string): boolean {
 const DEMO_DOMAIN = process.env.DEMO_DOMAIN;
 const DEMO_DOMAIN_ALLOWED_PREFIXES = ["/demo", "/waitlist", "/_next", "/api"];
 
-export async function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest, event?: NextFetchEvent) {
   const pathname = request.nextUrl.pathname;
 
   if (
@@ -64,6 +90,17 @@ export async function middleware(request: NextRequest) {
       headers: request.headers,
     },
   });
+
+  // On the app's own pages the app switch is read after the response is sent
+  // (waitUntil), so the read adds no wait and no failure to the request. With
+  // no event from the runtime nothing is read.
+  if (event && isAppScreenPath(pathname)) {
+    const switchUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const switchAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (switchUrl && switchAnonKey) {
+      event.waitUntil(observeAppSwitch(switchUrl, switchAnonKey));
+    }
+  }
 
   // Only protected paths need auth resolution + session refresh. Non-protected
   // paths (/, /landing, /login, /waitlist, ...) fall through to passthrough,
